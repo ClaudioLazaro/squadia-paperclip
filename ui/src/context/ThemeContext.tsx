@@ -65,32 +65,38 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const [hasExplicitChoice, setHasExplicitChoice] = useState(hasStoredTheme);
   const preference = hasExplicitChoice ? theme : "system";
 
+  const persistThemePreference = useCallback((preferenceToStore: ThemePreference) => {
+    try {
+      // Persist "system" as an explicit preference so a reload can follow the
+      // OS again instead of falling back to the app's default theme.
+      localStorage.setItem(THEME_STORAGE_KEY, preferenceToStore);
+    } catch {
+      // Ignore local storage write failures in restricted environments.
+    }
+  }, []);
+
   const setTheme = useCallback((nextTheme: ThemePreference) => {
     setHasExplicitChoice(nextTheme !== "system");
+    persistThemePreference(nextTheme);
     if (nextTheme === "system") {
       setThemeState(window.matchMedia?.(DARK_MEDIA_QUERY).matches ? "dark" : "light");
     } else {
       setThemeState(nextTheme);
     }
-  }, []);
+  }, [persistThemePreference]);
 
   const toggleTheme = useCallback(() => {
     setHasExplicitChoice(true);
-    setThemeState((current) => (current === "dark" ? "light" : "dark"));
-  }, []);
+    setThemeState((current) => {
+      const next = current === "dark" ? "light" : "dark";
+      persistThemePreference(next);
+      return next;
+    });
+  }, [persistThemePreference]);
 
   useEffect(() => {
     applyTheme(theme);
   }, [theme]);
-
-  useEffect(() => {
-    try {
-      if (preference === "system") localStorage.removeItem(THEME_STORAGE_KEY);
-      else localStorage.setItem(THEME_STORAGE_KEY, preference);
-    } catch {
-      // Ignore local storage write failures in restricted environments.
-    }
-  }, [preference]);
 
   // When the user has not made an explicit choice, follow OS-level
   // `prefers-color-scheme` changes so the UI flips alongside the OS theme.

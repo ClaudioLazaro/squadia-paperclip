@@ -31,14 +31,22 @@
     <script>
       (() => {
         const key = "paperclip.theme";
-        const lightThemeColor = "#ffffff";
+        const lightThemeColor = "#f2f6fb";
         try {
           const refreshed = window.localStorage.getItem("paperclip.legacy-ui") !== "true";
           document.documentElement.toggleAttribute("data-ui-refresh", refreshed);
           const darkThemeColor = "#0B101C";
           const stored = window.localStorage.getItem(key);
-          // SquadIA is dark-first; keep a stored user choice when present.
-          const theme = stored === "light" || stored === "dark" ? stored : "dark";
+          // SquadIA is dark-first. A stored explicit choice always wins;
+          // "system" follows the OS preference, otherwise dark is the default.
+          const prefersDark =
+            typeof window.matchMedia === "function" &&
+            window.matchMedia("(prefers-color-scheme: dark)").matches;
+          const theme = stored === "light" || stored === "dark"
+            ? stored
+            : stored === "system"
+              ? (prefersDark ? "dark" : "light")
+              : "dark";
           const isDark = theme === "dark";
           document.documentElement.classList.toggle("dark", isDark);
           document.documentElement.style.colorScheme = isDark ? "dark" : "light";

@@ -340,6 +340,7 @@ export function SidebarAccountMenu({
             </FlyoutOptions>
           </FlyoutContent>
         </Popover>
+        <ThemeToggle variant="icon" className="shrink-0" />
         {hasPluginFooterAction
           ? footerActionSlots.map((slot, index) => (
             <PluginSlotMount

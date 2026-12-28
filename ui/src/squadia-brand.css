@@ -146,6 +146,120 @@ html.dark aside a[aria-current="page"] {
   color: var(--squadia-white);
 }
 
+/* ---------------------------------------------------------------------------
+ * Light theme (SquadIA brand kit light surface).
+ * Higher specificity than the base :root / refresh tokens so it wins without
+ * !important. Cool white background, white cards, Night text and deeper
+ * cyan/blue/violet accents for AA contrast on light surfaces.
+ * ------------------------------------------------------------------------- */
+html:not(.dark) {
+  --squadia-blue-deep: #2f62d6;
+  --squadia-cyan-deep: #0b7580;
+  --squadia-violet-deep: #6d3fc0;
+  --background: #f2f6fb;
+  --background-alt: #e9eff8;
+  --foreground: #0b101c;
+  --card: #ffffff;
+  --card-foreground: #0b101c;
+  --popover: #ffffff;
+  --popover-foreground: #0b101c;
+  --primary: #3b6fe0;
+  --primary-foreground: #ffffff;
+  --primary-hover: #2f5fcc;
+  --secondary: #e9eff8;
+  --secondary-foreground: #0b101c;
+  --muted: #e9eff8;
+  --muted-highlight: #dce6f3;
+  --muted-foreground: #51627a;
+  --accent: #e9eff8;
+  --accent-foreground: #0b101c;
+  --destructive: #c0263e;
+  --destructive-foreground: #ffffff;
+  --border: #d6dfec;
+  --input: #c3d1e4;
+  --ring: #3b6fe0;
+  --focus-ring-halo: color-mix(in srgb, #3b6fe0 18%, transparent);
+  --scrollbar-thumb: #c3d0e3;
+  --scrollbar-thumb-hover: #a7b8d1;
+  --chart-1: #1aa7b3;
+  --chart-2: #3b6fe0;
+  --chart-3: #8b55e0;
+  --chart-4: #64748b;
+  --chart-5: #94a3b8;
+  --sidebar: #ffffff;
+  --primary-sidebar-background: #ffffff;
+  --sidebar-foreground: #0b101c;
+  --sidebar-primary: #3b6fe0;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #eaf1fb;
+  --sidebar-accent-foreground: #0b101c;
+  --sidebar-border: #dde5f0;
+  --sidebar-ring: #3b6fe0;
+  --bubble-agent: #e9eff8;
+  --collection-filter-active: #2f62d6;
+  --selection: rgba(92, 148, 242, 0.22);
+  --selected: #dce6f3;
+  --decision-surface: #ffffff;
+  --decision-inset: #f2f6fb;
+  --decision-edge: #d6dfec;
+  --shadow-decision: 0 2px 6px rgba(11, 16, 28, 0.05), 0 10px 28px rgba(11, 16, 28, 0.07);
+  --composer-surface: #ffffff;
+  --interactive: #2f62d6;
+  --info: #2f62d6;
+  --info-surface: rgba(92, 148, 242, 0.12);
+  --success: #0b7580;
+  --success-surface: rgba(89, 228, 234, 0.18);
+  --warning: #9a5b00;
+  --warning-surface: #fdf3dc;
+  --review: #6d3fc0;
+  --review-surface: #f1ebfd;
+  --danger-surface: #fdecef;
+  --priority-high: #b24a12;
+  --scrim: rgba(11, 16, 28, 0.35);
+  --shadow-dialog: 0 18px 60px rgba(11, 16, 28, 0.18), 0 2px 6px rgba(11, 16, 28, 0.08);
+  --shadow-menu: 0 10px 28px rgba(11, 16, 28, 0.12), 0 2px 5px rgba(11, 16, 28, 0.06);
+  --status-task-todo: #a86400;
+  --status-task-in_progress: #2563eb;
+  --status-task-in_review: #7c3aed;
+  --status-task-done: #0b7a84;
+  --status-task-blocked: #c0263e;
+  --status-task-label-todo: #8f5600;
+  --status-task-label-in_progress: #1f53c9;
+  --status-task-label-in_review: #6a2fd0;
+  --status-task-label-done: #0b6770;
+  --status-task-label-blocked: #a81f33;
+  --status-task-icon-in_progress: #2563eb;
+  --status-task-icon-in_review: #7c3aed;
+  --status-task-icon-done: #0b7a84;
+  --side-panel-bg: #f2f6fb;
+  --streamlined-task-detail-bg: #f2f6fb;
+  --side-panel-streamlined-tab-hover-bg: #e9eff8;
+  --side-panel-streamlined-tab-active-bg: #dce6f3;
+  --artifact-tile-hover: #e9eff8;
+  --artifact-pill: #e9eff8;
+  --artifact-pill-hover: #dce6f3;
+  --artifact-row: #e9eff8;
+  --artifact-row-hover: #dce6f3;
+}
+
+html:not(.dark) body {
+  background-color: var(--background);
+}
+
+html:not(.dark) .paperclip-app-shell {
+  background-image:
+    radial-gradient(55% 45% at 100% 0%, rgba(92, 148, 242, 0.09) 0%, transparent 62%),
+    radial-gradient(45% 45% at 0% 100%, rgba(163, 106, 241, 0.06) 0%, transparent 68%);
+  background-attachment: fixed;
+}
+
+html:not(.dark) aside a[aria-current="page"] {
+  background-color: #e9f0fd;
+  background-image: var(--squadia-gradient-soft);
+  box-shadow: inset 0 0 0 1px rgba(59, 111, 224, 0.35);
+  color: var(--squadia-night);
+}
+
 .squadia-wizard {
   border-color: rgba(92, 148, 242, 0.4);
   box-shadow:
@@ -312,4 +426,58 @@ html.dark .squadia-badge-published {
 
 .squadia-loading-symbol {
   animation: squadia-breathe 1.9s ease-in-out infinite;
+}
+
+/* Light-theme adjustments for the SquadIA brand helpers. */
+html:not(.dark) .squadia-brand-card {
+  border-color: var(--border);
+  box-shadow:
+    0 1px 2px rgba(11, 16, 28, 0.04),
+    0 8px 24px rgba(11, 16, 28, 0.07);
+}
+
+html:not(.dark) .squadia-brand-link {
+  color: var(--squadia-blue-deep);
+}
+
+html:not(.dark) .squadia-brand-link:hover {
+  color: var(--squadia-cyan-deep);
+}
+
+html:not(.dark) .squadia-brand-pill svg {
+  color: var(--squadia-blue-deep);
+}
+
+html:not(.dark) .squadia-agent-tile {
+  box-shadow: 0 4px 12px rgba(11, 16, 28, 0.16);
+}
+
+html:not(.dark) .squadia-quick-card:hover {
+  border-color: var(--squadia-blue-deep);
+  box-shadow:
+    0 0 0 1px rgba(59, 111, 224, 0.22),
+    0 8px 22px rgba(11, 16, 28, 0.1);
+}
+
+html:not(.dark) .squadia-wizard {
+  border-color: rgba(59, 111, 224, 0.4);
+  box-shadow:
+    0 0 0 1px rgba(92, 148, 242, 0.08),
+    0 14px 36px rgba(11, 16, 28, 0.1);
+}
+
+html:not(.dark) .squadia-step-active {
+  border-color: var(--squadia-blue-deep);
+}
+
+html:not(.dark) .squadia-metric-cyan {
+  color: var(--squadia-cyan-deep);
+}
+
+html:not(.dark) .squadia-metric-blue {
+  color: var(--squadia-blue-deep);
+}
+
+html:not(.dark) .squadia-metric-violet {
+  color: var(--squadia-violet-deep);
 }

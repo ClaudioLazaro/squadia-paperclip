@@ -81,7 +81,7 @@ describe("ThemeContext", () => {
     document.body.innerHTML = "";
   });
 
-  it("follows OS prefers-color-scheme changes while no explicit choice has been made", () => {
+  it("follows OS prefers-color-scheme changes while preference is System", () => {
     document.documentElement.classList.add("dark");
     const mql = installMatchMedia(true);
 
@@ -97,6 +97,7 @@ describe("ThemeContext", () => {
     expect(observedTheme).toBe("dark");
     expect(document.documentElement.classList.contains("dark")).toBe(true);
     expect(mql.listenerCount()).toBe(1);
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBeNull();
 
     act(() => {
       mql.dispatch(false);
@@ -154,7 +155,7 @@ describe("ThemeContext", () => {
     });
   });
 
-  it("restores System immediately and follows later changes without saving the resolved theme", () => {
+  it("restores System immediately and follows later changes while saving the preference", () => {
     window.localStorage.setItem(THEME_STORAGE_KEY, "light");
     const mql = installMatchMedia(true);
     const root = createRoot(container);
@@ -165,12 +166,12 @@ describe("ThemeContext", () => {
     expect(preference).toBe("system");
     expect(observedTheme).toBe("dark");
     expect(document.documentElement.style.colorScheme).toBe("dark");
-    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBeNull();
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("system");
 
     act(() => mql.dispatch(false));
     expect(observedTheme).toBe("light");
     expect(preference).toBe("system");
-    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBeNull();
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("system");
 
     act(() => setTheme?.("light"));
     expect(preference).toBe("light");
