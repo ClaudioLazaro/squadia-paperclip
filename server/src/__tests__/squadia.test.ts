@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { squadiaRoutes } from "../routes/squadia.js";
 import { loadBusinessContext, loadIntegrations } from "../routes/squadia/storage.js";
 import { resetOAuthStates } from "../routes/squadia/oauth.js";
+import { pluginAppGalleryKey } from "../routes/squadia/plugin-sync.js";
 
 function makeApp() {
   const app = express();
@@ -50,6 +51,7 @@ describe("SquadIA API", () => {
     process.env.SQUADIA_CONTEXT_DIR = path.join(tmpDir, "context");
     delete process.env.SQUADIA_SYNC_ENV;
     process.env.SQUADIA_DISABLE_SCHEDULER = "1";
+    process.env.SQUADIA_DISABLE_PLUGIN_SYNC = "1";
     delete process.env.SQUADIA_SESSION_TOKEN;
     delete process.env.SQUADIA_MASTER_KEY;
     for (const key of [
@@ -70,6 +72,20 @@ describe("SquadIA API", () => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  describe("plugin sync helpers", () => {
+    it("namespaces plugin connector gallery keys like Paperclip does", () => {
+      expect(pluginAppGalleryKey("meta-ads")).toBe(
+        "plugin-737175616469612e6d6574612d737461636b-meta-ads",
+      );
+      expect(pluginAppGalleryKey("instagram")).toBe(
+        "plugin-737175616469612e6d6574612d737461636b-instagram",
+      );
+      expect(pluginAppGalleryKey("whatsapp")).toBe(
+        "plugin-737175616469612e6d6574612d737461636b-whatsapp",
+      );
+    });
   });
 
   describe("context and wizard", () => {

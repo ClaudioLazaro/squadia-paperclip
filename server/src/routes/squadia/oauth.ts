@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { SquadiaError, fetchJson } from "./errors.js";
-import { appendAudit, loadIntegrations, saveIntegrations } from "./storage.js";
+import { syncStackPluginConnections } from "./plugin-sync.js";
+import { appendAudit, loadIntegrations, recordError, saveIntegrations } from "./storage.js";
 import {
   GA4_SCOPE,
   GOOGLE_ADS_SCOPE,
@@ -211,6 +212,11 @@ export async function handleMetaCallback(query: Record<string, unknown>): Promis
 
   saveIntegrations(fresh);
   appendAudit("oauth.meta.callback", { expiresIn });
+  try {
+    await syncStackPluginConnections({ force: true });
+  } catch (err) {
+    recordError("oauth.plugin-sync", err);
+  }
   return {
     title: "Meta conectada",
     message: "Token da Meta salvo. Volte ao SquadIA, preencha Conta de Anúncios/Instagram se necessário e clique em Testar.",

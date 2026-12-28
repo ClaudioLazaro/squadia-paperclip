@@ -11,6 +11,7 @@ import {
   testProvider,
 } from "./providers.js";
 import { timingSafeEquals } from "./routes-oauth.js";
+import { pluginAppGalleryKey, syncStackPluginConnections } from "./plugin-sync.js";
 import {
   crmValuesSchema,
   ga4ValuesSchema,
@@ -183,13 +184,22 @@ export function registerCoreRoutes(router: Router): void {
     }
   });
 
-  router.post("/integrations", (req: Request, res: Response) => {
+  router.post("/integrations", async (req: Request, res: Response) => {
     try {
       const payload = parseBody(integrationPayloadSchema, req.body);
       const cfg = loadIntegrations();
       applyIntegrationUpdate(cfg, payload.provider, payload.values ?? {});
       saveIntegrations(cfg);
       appendAudit("integrations.save", { provider: payload.provider });
+      if (payload.provider === "meta" || payload.provider === "whatsapp") {
+        // Keep the Paperclip plugin connections (Meta Ads/Instagram/WhatsApp) in
+        // sync with what the Wizard/Connections tab just saved.
+        try {
+          await syncStackPluginConnections({ force: true });
+        } catch (err) {
+          recordError("plugin-sync", err);
+        }
+      }
       res.json({
         integrationsStatus: summarizeStatus(cfg),
         maskedConfig: maskConfig(cfg),
@@ -198,6 +208,27 @@ export function registerCoreRoutes(router: Router): void {
       recordError("integrations.save", err);
       sendError(res, err);
     }
+  });
+
+  router.post("/plugin/sync", async (req: Request, res: Response) => {
+    try {
+      const force = Boolean((req.body ?? {}).force);
+      const result = await syncStackPluginConnections({ force });
+      res.json(result);
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  router.get("/plugin/apps", (_req: Request, res: Response) => {
+    res.json({
+      pluginKey: "squadia.meta-stack",
+      apps: [
+        { slug: "meta-ads", galleryKey: pluginAppGalleryKey("meta-ads") },
+        { slug: "instagram", galleryKey: pluginAppGalleryKey("instagram") },
+        { slug: "whatsapp", galleryKey: pluginAppGalleryKey("whatsapp") },
+      ],
+    });
   });
 
   router.post("/integrations/test", async (req: Request, res: Response) => {

@@ -23,5 +23,10 @@ jobs:
         run: pnpm --filter @paperclipai/server exec vitest run src/__tests__/squadia.test.ts
       - name: UI tests
         run: pnpm --filter @paperclipai/ui exec vitest run src/api/squadia.test.ts
+      - name: Connector plugin build + typecheck + tests
+        run: |
+          pnpm --filter @paperclipai/plugin-squadia-stack build
+          pnpm --filter @paperclipai/plugin-squadia-stack typecheck
+          pnpm --filter @paperclipai/plugin-squadia-stack test
       - name: Server typecheck
         run: pnpm --filter @paperclipai/server exec tsc --noEmit -p tsconfig.build.json
