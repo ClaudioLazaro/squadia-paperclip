@@ -46,6 +46,24 @@ export const SPECIALISTS = [
     initials: "HA",
   },
   {
+    slug: "diretor-criativo",
+    role: "designer",
+    name: "Diretor Criativo",
+    subtitle: "Criativos & Marca",
+    desc: "Cria identidade visual, criativos, VSLs e roteiros de conteúdo.",
+    color: "bg-fuchsia-600",
+    initials: "DC",
+  },
+  {
+    slug: "pesquisador",
+    role: "researcher",
+    name: "Pesquisador",
+    subtitle: "Mercado & Pesquisa",
+    desc: "Pesquisa mercado, concorrentes, público e tendências com fontes.",
+    color: "bg-teal-600",
+    initials: "PQ",
+  },
+  {
     slug: "sdr-comercial",
     role: "general",
     name: "SDR / Comercial",
@@ -81,8 +99,26 @@ export const QUICK_PLAYBOOKS = [
   {
     title: "Roteiros de Reels",
     subtitle: "Topo, meio e fundo de funil",
-    agentRole: "cmo",
+    agentRole: "designer",
     desc: "Execute a skill roteiro-conteudo com 3 roteiros práticos para gravar esta semana.",
+  },
+  {
+    title: "Roteiro de VSL",
+    subtitle: "Hook, oferta, objeções e CTA",
+    agentRole: "designer",
+    desc: "Execute a skill roteiro-vsl e entregue o roteiro completo com storyboard e checklist de produção.",
+  },
+  {
+    title: "Criativos da Campanha",
+    subtitle: "3 a 5 conceitos prontos para rodar",
+    agentRole: "designer",
+    desc: "Execute a skill criativos-anuncios com ângulos, hooks, direção visual e arquivos anexados como artefato.",
+  },
+  {
+    title: "Pesquisa de Mercado",
+    subtitle: "Concorrentes, público e tendências",
+    agentRole: "researcher",
+    desc: "Execute a skill pesquisa-mercado com fontes citadas e um briefing acionável.",
   },
   {
     title: "Proposta Comercial",
