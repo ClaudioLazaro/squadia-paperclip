@@ -3,6 +3,7 @@ import { registerCoreRoutes } from "./routes-core.js";
 import { registerMarketingRoutes } from "./routes-marketing.js";
 import { registerOAuthRoutes, timingSafeEquals } from "./routes-oauth.js";
 import { startScheduler } from "./scheduler.js";
+import { syncProcessEnvFromIntegrations } from "./storage.js";
 
 /** Routes that are authenticated by their own mechanism (OAuth state / webhook key). */
 const PUBLIC_PATHS = new Set([
@@ -31,6 +32,9 @@ function sessionTokenGuard(req: Request, res: Response, next: NextFunction): voi
 
 export function squadiaRoutes() {
   const router = Router();
+  // Make stored integration credentials available to agent child processes
+  // (in memory only — no plaintext .env is written by default).
+  syncProcessEnvFromIntegrations();
   router.use(sessionTokenGuard);
   registerCoreRoutes(router);
   registerOAuthRoutes(router);

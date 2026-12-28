@@ -227,7 +227,7 @@ export function registerCoreRoutes(router: Router): void {
           dataDir: resolveSquadiaDataDir(),
           contextDir: resolveSquadiaContextDir(),
           encryptionEnabled: isEncryptionEnabled(),
-          envSyncEnabled: process.env.SQUADIA_SYNC_ENV !== "0",
+          envSyncEnabled: process.env.SQUADIA_SYNC_ENV === "1",
         },
         integrations: summarizeStatus(cfg),
         counts: {

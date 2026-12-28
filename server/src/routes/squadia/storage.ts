@@ -257,9 +257,11 @@ export function saveIntegrations(cfg: IntegrationsConfig): void {
     process.env[k] = v;
   }
 
-  // Optional mirror for Paperclip agents/bundled connectors. Disable with
-  // SQUADIA_SYNC_ENV=0 when secrets should live only in the encrypted store.
-  if (process.env.SQUADIA_SYNC_ENV === "0") return;
+  // Legacy plaintext mirror to the Paperclip instance `.env`. Disabled by
+  // default: agents inherit these variables from the server process env
+  // (populated in memory by syncProcessEnvFromIntegrations). Set
+  // SQUADIA_SYNC_ENV=1 only if an external tool needs the `.env` file.
+  if (process.env.SQUADIA_SYNC_ENV !== "1") return;
   try {
     const instanceRoot = resolvePaperclipInstanceRoot();
     fs.mkdirSync(instanceRoot, { recursive: true });
@@ -272,6 +274,22 @@ export function saveIntegrations(cfg: IntegrationsConfig): void {
     fs.writeFileSync(envPath, lines.join("\n"), { encoding: "utf-8", mode: 0o600 });
   } catch {
     // Sincronização opcional do .env não deve bloquear o salvamento.
+  }
+}
+
+/**
+ * Loads the persisted integrations into the server process environment so
+ * Paperclip agents spawned by this process inherit the variables without any
+ * plaintext `.env` file on disk. Called once when the router is created.
+ */
+export function syncProcessEnvFromIntegrations(): void {
+  try {
+    const cfg = loadIntegrations();
+    for (const [k, v] of collectEnvPairs(cfg)) {
+      process.env[k] = v;
+    }
+  } catch (err) {
+    recordError("env-sync", err);
   }
 }
 

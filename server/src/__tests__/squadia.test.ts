@@ -48,10 +48,21 @@ describe("SquadIA API", () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "squadia-test-"));
     process.env.SQUADIA_DATA_DIR = tmpDir;
     process.env.SQUADIA_CONTEXT_DIR = path.join(tmpDir, "context");
-    process.env.SQUADIA_SYNC_ENV = "0";
+    delete process.env.SQUADIA_SYNC_ENV;
     process.env.SQUADIA_DISABLE_SCHEDULER = "1";
     delete process.env.SQUADIA_SESSION_TOKEN;
     delete process.env.SQUADIA_MASTER_KEY;
+    for (const key of [
+      "META_ACCESS_TOKEN",
+      "META_AD_ACCOUNT_ID",
+      "WHATSAPP_ACCESS_TOKEN",
+      "CRM_API_KEY",
+      "CRM_WEBHOOK_URL",
+      "GOOGLE_ADS_ACCESS_TOKEN",
+      "GA4_ACCESS_TOKEN",
+    ]) {
+      delete process.env[key];
+    }
     resetOAuthStates();
   });
 
@@ -203,6 +214,63 @@ describe("SquadIA API", () => {
       expect(key.length).toBeGreaterThanOrEqual(16);
       const state2 = await request(app).get("/api/squadia/state").expect(200);
       expect(state2.body.maskedConfig.leadWebhookKey).toBe(key);
+    });
+  });
+
+  describe("process environment and .env", () => {
+    it("exposes persisted secrets to agent processes in memory without writing plaintext .env", async () => {
+      process.env.PAPERCLIP_HOME = path.join(tmpDir, "paperclip-home");
+      process.env.PAPERCLIP_CONFIG = path.join(tmpDir, "paperclip-home", "config.json");
+      writeIntegrationsFile({
+        meta: { accessToken: "secret-in-memory", adAccountId: "act_1" },
+      });
+
+      const app = makeApp();
+      expect(process.env.META_ACCESS_TOKEN).toBe("secret-in-memory");
+      expect(process.env.META_AD_ACCOUNT_ID).toBe("act_1");
+
+      // Saving again updates the process env but must not create any .env file.
+      await request(app)
+        .post("/api/squadia/integrations")
+        .send({ provider: "meta", values: { accessToken: "rotated-secret", adAccountId: "act_2" } })
+        .expect(200);
+      expect(process.env.META_ACCESS_TOKEN).toBe("rotated-secret");
+
+      const envFiles: string[] = [];
+      const stack = [tmpDir];
+      while (stack.length) {
+        const current = stack.pop() as string;
+        for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+          const full = path.join(current, entry.name);
+          if (entry.isDirectory()) stack.push(full);
+          else if (entry.name === ".env") envFiles.push(full);
+        }
+      }
+      expect(envFiles).toEqual([]);
+    });
+
+    it("writes the legacy .env mirror only when explicitly opted in", async () => {
+      process.env.PAPERCLIP_HOME = path.join(tmpDir, "paperclip-home");
+      process.env.PAPERCLIP_CONFIG = path.join(tmpDir, "paperclip-home", "config.json");
+      process.env.SQUADIA_SYNC_ENV = "1";
+      const app = makeApp();
+      await request(app)
+        .post("/api/squadia/integrations")
+        .send({ provider: "meta", values: { accessToken: "mirror-secret", adAccountId: "act_1" } })
+        .expect(200);
+
+      const envFiles: string[] = [];
+      const stack = [tmpDir];
+      while (stack.length) {
+        const current = stack.pop() as string;
+        for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+          const full = path.join(current, entry.name);
+          if (entry.isDirectory()) stack.push(full);
+          else if (entry.name === ".env") envFiles.push(full);
+        }
+      }
+      expect(envFiles).toHaveLength(1);
+      expect(fs.readFileSync(envFiles[0], "utf-8")).toContain("META_ACCESS_TOKEN=mirror-secret");
     });
   });
 
