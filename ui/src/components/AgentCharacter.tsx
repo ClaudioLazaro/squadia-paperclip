@@ -3,7 +3,7 @@ import { resolveAgentAppearance, type CharacterState } from "@paperclipai/shared
 import { parseCssTimeMs } from "@/components/task-chat/motion-tokens";
 import { cn } from "@/lib/utils";
 import { characterSlot, orgChartCharacterSlots } from "@/lib/agent-character-slot";
-import { AgentAvatar, avatarSizeClasses, type AgentAvatarProps } from "./AgentAvatar";
+import { AgentAvatar, avatarSizeClasses, squadiaAgentIconUrl, type AgentAvatarProps } from "./AgentAvatar";
 import type { createCharacter } from "@paperclipai/shared/cliplab/runtime";
 
 type Player = ReturnType<typeof createCharacter>;
@@ -33,7 +33,10 @@ export function AgentCharacter({ agent, appearance, size = 256, state = "idle", 
   const owners = useSyncExternalStore(slots.subscribe, slots.getSnapshot, slots.getSnapshot);
   const ownsSlot = owners.has(slotId.current);
   const [visible, setVisible] = useState(false), [reduced, setReduced] = useState(true), [failed, setFailed] = useState(false), [ready, setReady] = useState(false);
-  const active = !identity.customAvatarAssetId && visible && !reduced && !failed && motion === "auto" && state !== "rest";
+  // SquadIA specialists use their brand-kit tile everywhere, including the
+  // selected chat row and agent hero, instead of the animated capsule mascot.
+  const brandIconSrc = identity.customAvatarAssetId ? null : squadiaAgentIconUrl(name ?? agent?.name);
+  const active = !brandIconSrc && !identity.customAvatarAssetId && visible && !reduced && !failed && motion === "auto" && state !== "rest";
   useEffect(() => {
     if (typeof matchMedia !== "function" || typeof IntersectionObserver !== "function") return;
     const media = matchMedia("(prefers-reduced-motion: reduce)");

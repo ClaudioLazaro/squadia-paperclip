@@ -5,6 +5,7 @@ import { flushSync } from "react-dom";
 import { agentAvatarUrl, appearanceForPalette } from "@paperclipai/shared";
 import { expect, it, vi } from "vitest";
 import { AgentAvatar, squadiaAgentIconUrl, type AgentAvatarProps } from "./AgentAvatar";
+import { AgentCharacter } from "./AgentCharacter";
 
 const settings = vi.hoisted(() => ({ uiRefresh: false }));
 vi.mock("@/lib/ui-refresh", () => settings);
@@ -114,4 +115,14 @@ it("uses the SquadIA brand kit tile for agency specialists", () => {
   expect(squadiaAgentIconUrl("SDR / Comercial")).toBe("/brands/squadia/agents/sdr.svg");
   expect(squadiaAgentIconUrl("Especialista de Operação / CS")).toBe("/brands/squadia/agents/operacoes.svg");
   expect(squadiaAgentIconUrl("Outro agente")).toBeNull();
+});
+
+it("keeps the SquadIA brand tile when a specialist is selected/rendered as a character", () => {
+  const container = document.createElement("div");
+  container.innerHTML = renderToStaticMarkup(
+    <AgentCharacter agent={{ id: "agent-ceo", name: "CEO / Estrategista" }} size={40} />,
+  );
+  expect(container.querySelector("img")!.getAttribute("src")).toBe(
+    "/brands/squadia/agents/orquestrador.svg",
+  );
 });
