@@ -13,6 +13,7 @@ const ROUTES: Record<string, string> = {
   azure: "Azure",
   "microsoft-foundry": "Microsoft Foundry",
   boundless: "Boundless",
+  deepseek: "DeepSeek",
 };
 
 const MAKERS: Record<string, string> = {

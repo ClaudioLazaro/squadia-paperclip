@@ -27,6 +27,12 @@ export function inferOpenAiCompatibleBiller(
       }
       if (
         url.protocol === "https:" &&
+        url.hostname === "api.deepseek.com"
+      ) {
+        return "deepseek";
+      }
+      if (
+        url.protocol === "https:" &&
         (url.hostname.endsWith(".services.ai.azure.com") ||
           url.hostname.endsWith(".cognitiveservices.azure.com") ||
           url.hostname.endsWith(".openai.azure.com"))
@@ -56,7 +62,9 @@ export function resolveManagedOpenAiBilling(routing: unknown) {
         ? "openrouter"
         : kind === "boundless"
           ? "boundless"
-          : kind === "microsoft-foundry"
+          : kind === "deepseek"
+            ? "deepseek"
+            : kind === "microsoft-foundry"
             ? "microsoft-foundry"
             : "unknown",
     billingType: "api" as const,

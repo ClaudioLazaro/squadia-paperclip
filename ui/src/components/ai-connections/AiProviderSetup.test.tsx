@@ -202,6 +202,7 @@ it("hides managed-harness plugins with hideFromPlugins from manual provider setu
 
 it.each([
   { kind: "boundless", label: "Boundless", region: "us" },
+  { kind: "deepseek", label: "DeepSeek", region: undefined },
   { kind: "youcom-inference", label: "You.com Inference Router", region: undefined },
 ] as const)("connects $label with fixed bearer API key routing", async ({ kind, label, region }) => {
   listAiConnectionsMock.mockResolvedValue({
@@ -239,6 +240,10 @@ it.each([
   if (kind === "youcom-inference") {
     expect(container.querySelector('[aria-label="Model IDs"]')).toBeNull();
     expect(container.textContent).toContain("you.com/platform");
+  }
+  if (kind === "deepseek") {
+    expect(container.querySelector('[aria-label="Model IDs"]')).toBeNull();
+    expect(container.textContent).toContain("platform.deepseek.com");
   }
   expect(container.querySelector('[aria-label="Authentication"]')).toBeNull();
 

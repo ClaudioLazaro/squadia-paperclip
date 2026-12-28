@@ -2,9 +2,35 @@
 
 import { act } from "react";
 import { createRoot } from "react-dom/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastResponseSettings, UpdateFastResponse } from "@paperclipai/shared";
-import { FastResponseSettingsView } from "./FastResponseSettings";
+import { FastResponseSettingsSection, FastResponseSettingsView } from "./FastResponseSettings";
+
+const fastResponseSettingsMock = vi.fn();
+vi.mock("@/api/fast-responses", () => ({
+  fastResponsesApi: {
+    settings: (...args: unknown[]) => fastResponseSettingsMock(...args),
+    models: vi.fn().mockResolvedValue([]),
+    update: vi.fn(),
+    test: vi.fn(),
+  },
+}));
+vi.mock("@/hooks/useHiddenSettings", () => ({
+  useHiddenSettings: () => ({ hidden: new Set<string>() }),
+}));
+vi.mock("@/pages/apps/AppLogo", () => ({
+  AppLogo: () => null,
+}));
+const aiProviderSetupMock = vi.fn((_props: Record<string, unknown>) => (
+  <div data-testid="ai-provider-setup" />
+));
+vi.mock("@/components/ai-connections/AiProviderSetup", () => ({
+  AiProviderSetup: (props: Record<string, unknown>) => aiProviderSetupMock(props),
+}));
+vi.mock("@/features/connections/ConnectionSetupFlow", () => ({
+  ConnectionSetupFlow: () => <div data-testid="connection-setup-flow" />,
+}));
 
 vi.mock("@/lib/router", () => ({
   Link: ({ to, children }: { to: string; children: React.ReactNode }) => (
@@ -207,6 +233,86 @@ describe("FastResponseSettingsView plugin default controls", () => {
       });
     } finally {
       unmount();
+    }
+  });
+});
+
+describe("FastResponseSettingsSection add connection dialog", () => {
+  let container: HTMLDivElement;
+
+  beforeEach(() => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    aiProviderSetupMock.mockClear();
+    fastResponseSettingsMock.mockResolvedValue({
+      canManage: true,
+      managedByCloud: false,
+      choices: [],
+      settings: {
+        companyId: "company-1",
+        enabled: false,
+        connectionId: null,
+        grantId: null,
+        provider: null,
+        model: null,
+        allowSponsored: false,
+      },
+    });
+  });
+
+  afterEach(() => {
+    container.remove();
+  });
+
+  it("offers DeepSeek and opens AiProviderSetup with fixed shared ownership", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={queryClient}>
+            <FastResponseSettingsSection companyId="company-1" />
+          </QueryClientProvider>,
+        );
+      });
+      await vi.waitFor(() => {
+        expect(container.textContent).toContain("Add connection");
+      });
+
+      const addButton = Array.from(container.querySelectorAll("button")).find(
+        (button) => button.textContent?.trim() === "Add connection",
+      )!;
+      await act(async () => {
+        addButton.click();
+      });
+
+      await vi.waitFor(() => {
+        expect(document.body.textContent).toContain("Add a fast response connection");
+        expect(document.body.textContent).toContain("DeepSeek");
+      });
+
+      const deepSeekButton = Array.from(document.body.querySelectorAll("button")).find(
+        (button) => button.textContent?.includes("DeepSeek"),
+      )!;
+      await act(async () => {
+        deepSeekButton.click();
+      });
+
+      expect(document.body.querySelector('[data-testid="ai-provider-setup"]')).not.toBeNull();
+      expect(aiProviderSetupMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          companyId: "company-1",
+          initialProvider: "deepseek",
+          fixedOwnership: "shared",
+        }),
+      );
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      queryClient.clear();
     }
   });
 });

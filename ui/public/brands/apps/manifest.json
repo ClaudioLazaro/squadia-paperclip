@@ -571,6 +571,17 @@
       "localAsset": "/brands/apps/descript.svg"
     },
     {
+      "slug": "deepseek",
+      "provider": "DeepSeek",
+      "aliases": [
+        "deepseek-ai",
+        "api.deepseek.com"
+      ],
+      "catalogVisible": true,
+      "localAsset": "/brands/apps/deepseek.svg",
+      "darkAsset": "/brands/apps/deepseek.svg"
+    },
+    {
       "slug": "dev-to",
       "provider": "DEV.to",
       "catalogVisible": true,

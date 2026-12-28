@@ -916,6 +916,7 @@ export function aiConnectionService(db: Db) {
     }
     const refreshCatalog =
       routing?.kind === "plugin" ||
+      routing?.kind === "deepseek" ||
       routing?.kind === "youcom-inference" ||
       routing?.kind === "microsoft-foundry";
     const routingMatchesReconnect =
@@ -924,7 +925,9 @@ export function aiConnectionService(db: Db) {
         : existingRouting?.kind === "youcom-inference" && routing?.kind === "youcom-inference"
           // The new key can have a different catalog. Keep every other routing field fixed.
           ? isDeepStrictEqual({ ...existingRouting, models: [] }, { ...routing, models: [] })
-          : existingRouting?.kind === "microsoft-foundry" && routing?.kind === "microsoft-foundry"
+          : existingRouting?.kind === "deepseek" && routing?.kind === "deepseek"
+            ? isDeepStrictEqual({ ...existingRouting, models: [] }, { ...routing, models: [] })
+            : existingRouting?.kind === "microsoft-foundry" && routing?.kind === "microsoft-foundry"
             ? existingRouting.foundry?.projectEndpoint === routing.foundry?.projectEndpoint &&
               existingRouting.foundry?.authMode === routing.foundry?.authMode
             : isDeepStrictEqual(existingRouting, routing);

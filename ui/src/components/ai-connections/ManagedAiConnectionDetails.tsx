@@ -11,7 +11,7 @@ import { useNavigate } from "@/lib/router";
 import { AiConnectionAccountControls } from "./AiConnectionAccountControls";
 import { AiConnectionUsagePanel } from "./AiConnectionUsagePanel";
 import { AiConnectionAccountDetails } from "./AiConnectionAccountDetails";
-import { YOUCOM_API_ORIGIN, aiConnectionCatalogSlug, type ToolConnection, type AiConnectionMetadata } from "@paperclipai/shared";
+import { DEEPSEEK_API_ORIGIN, YOUCOM_API_ORIGIN, aiConnectionCatalogSlug, type ToolConnection, type AiConnectionMetadata } from "@paperclipai/shared";
 import { aiConnectionProviderName, aiMethodLabel } from "./model";
 import { queryKeys } from "@/lib/queryKeys";
 import { retryTransientOnly } from "@/lib/query-client";
@@ -28,6 +28,7 @@ function routingLabel(metadata: AiConnectionMetadata) {
     case "boundless": return route.region === "eu" ? "Boundless · EU" : "Boundless";
     case "microsoft-foundry": return route.foundry?.projectEndpoint ? `Microsoft Foundry · ${route.foundry.projectEndpoint.split("/").pop()}` : "Microsoft Foundry";
     case "openrouter": return "OpenRouter";
+    case "deepseek": return "DeepSeek";
     case "youcom-inference": return aiConnectionProviderName(metadata);
     case "plugin": return "Managed provider";
     default: return route.baseUrl;
@@ -149,13 +150,14 @@ export function ManagedAiConnectionDetails({
             <dt className="text-muted-foreground">Destination</dt>
             <dd className="break-all">
               {account.routing.kind === "youcom-inference" ? YOUCOM_API_ORIGIN
+                : account.routing.kind === "deepseek" ? DEEPSEEK_API_ORIGIN
                 : account.routing.kind === "bedrock" ? account.routing.region
                 : account.routing.kind === "boundless" ? (account.routing.region === "eu" ? "Boundless (EU)" : "Boundless (US)")
                 : account.routing.kind === "microsoft-foundry" ? (account.routing.foundry?.projectEndpoint ?? "Microsoft Foundry")
                 : routingLabel(account)}
             </dd>
             <dt className="text-muted-foreground">API format</dt>
-            <dd>{["youcom-inference", "openrouter", "boundless", "microsoft-foundry"].includes(account.routing.kind)
+            <dd>{["youcom-inference", "openrouter", "boundless", "deepseek", "microsoft-foundry"].includes(account.routing.kind)
               ? "Selected by harness" : account.routing.protocol}</dd>
             <dt className="text-muted-foreground">Authentication</dt>
             <dd>{account.routing.auth}</dd>

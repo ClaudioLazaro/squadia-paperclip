@@ -202,7 +202,7 @@ export function AiConnectionField({
         allowYouCom={allowYouCom}
         adapterType={adapterType}
         model={model}
-        onUseHarnessAuth={onUseHarnessAuth}
+        onUseHarnessAuth={onUseHarnessAuth ?? (legacy && !value ? () => setAdopting(false) : undefined)}
         requirement={{ companyId, provider }}
         connections={accounts.data?.connections ?? []}
         pluginProviders={accounts.data?.pluginProviders}

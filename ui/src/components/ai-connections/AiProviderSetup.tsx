@@ -155,6 +155,12 @@ const providers = [
   { id: "google", name: "Antigravity", description: "Antigravity sign-in or Gemini API key" },
   { id: "xai", name: "xAI", description: "Grok subscription or API key" },
   {
+    id: "deepseek",
+    name: "DeepSeek",
+    description: "DeepSeek API key (deepseek-chat, deepseek-reasoner)",
+    advanced: true,
+  },
+  {
     id: "openrouter",
     name: "OpenRouter",
     description: "Models through one API key",
@@ -214,6 +220,7 @@ export function AiProviderSetup({
   hideCancel = false,
   hideProviderHeading = false,
   submitLabel,
+  fixedOwnership,
   reconnect,
   onCancel,
   onComplete,
@@ -232,6 +239,7 @@ export function AiProviderSetup({
   hideCancel?: boolean;
   hideProviderHeading?: boolean;
   submitLabel?: string;
+  fixedOwnership?: "personal" | "shared";
   reconnect?: AiManagedConnectionSummary;
   onCancel: () => void;
   onComplete: (
@@ -246,6 +254,7 @@ export function AiProviderSetup({
       ? reconnect.routing?.kind === "gateway" ||
         reconnect.routing?.kind === "local" ||
         reconnect.routing?.kind === "bedrock" ||
+        reconnect.routing?.kind === "deepseek" ||
         reconnect.routing?.kind === "youcom-inference" ||
         reconnect.routing?.kind === "boundless" ||
         reconnect.routing?.kind === "microsoft-foundry"
@@ -286,7 +295,7 @@ export function AiProviderSetup({
   const accountsView = useQueryView(accounts);
   const canManageConnections = accounts.data?.canManageConnections ?? false;
   const hasPreselectedAgents = Boolean(agentId || initialAgentIds?.length);
-  const ownership = reconnect?.ownership ?? ownershipChoice ?? (!agentId && canManageConnections ? "shared" : "personal");
+  const ownership = fixedOwnership ?? reconnect?.ownership ?? ownershipChoice ?? (!agentId && canManageConnections ? "shared" : "personal");
   const allAgents = allAgentsChoice ?? (!hasPreselectedAgents && canManageConnections);
   const agents = useQuery({
     queryKey: ["agents", companyId, "provider-access"],
@@ -298,11 +307,13 @@ export function AiProviderSetup({
   const isPluginProvider = Boolean(pluginKey);
   const label = providerLabel ?? selectedPlugin?.name ?? providers.find((p) => p.id === provider)?.name ?? (provider === "github" ? "GitHub Copilot" : "provider");
   const youCom = provider === "youcom-inference";
+  const isDeepSeek = provider === "deepseek";
   const isMicrosoftFoundry = provider === "microsoft-foundry";
   const advanced = reconnect
     ? Boolean(reconnect.routing)
     : isPluginProvider ||
       youCom ||
+      isDeepSeek ||
       isMicrosoftFoundry ||
       ["openrouter", "boundless", "bedrock", "gateway", "local"].includes(
         provider ?? "",
@@ -315,7 +326,7 @@ export function AiProviderSetup({
         : "openai"
       : provider === "bedrock"
         ? "anthropic"
-        : youCom || provider === "boundless" || isMicrosoftFoundry
+        : youCom || isDeepSeek || provider === "boundless" || isMicrosoftFoundry
           ? "openai"
           : provider === "gateway" || provider === "local"
             ? protocol === "messages"
@@ -383,8 +394,8 @@ export function AiProviderSetup({
           : reconnect?.routing ??
             aiProviderRoutingSchema.parse({
               kind: provider,
-              protocol: provider === "bedrock" ? "bedrock" : youCom || provider === "boundless" ? "chat" : protocol,
-              auth: provider === "openrouter" || youCom || provider === "boundless" ? "bearer" : auth,
+              protocol: provider === "bedrock" ? "bedrock" : youCom || isDeepSeek || provider === "boundless" ? "chat" : protocol,
+              auth: provider === "openrouter" || youCom || isDeepSeek || provider === "boundless" ? "bearer" : auth,
               ...(provider === "bedrock"
                 ? { region }
                 : provider === "boundless"
@@ -497,14 +508,14 @@ export function AiProviderSetup({
     <ConnectionAccessDefaults
       flat={providerGrid}
       companyId={companyId}
-      extra={advanced && !isPluginProvider && !youCom ? modelSettings : undefined}
+      extra={advanced && !isPluginProvider && !youCom && !isDeepSeek ? modelSettings : undefined}
       agents={agents.data ?? []}
       sentence={connectionDefaultSummarySentence({ grantKind: ownership === "shared" ? "organization" : "user", authKind: isPluginProvider || auth === "none" ? "none" : "api_key", installChoice: allAgents ? "all" : "specific", installCount: agentIds.size })}
       capabilities={{ canCreateOrganizationGrant: canManageConnections, canSetCompanyInstall: canManageConnections }}
       authKind={isPluginProvider || auth === "none" ? "none" : "api_key"}
       grantKind={ownership === "shared" ? "organization" : "user"}
-      grantKinds={["user", "organization"]}
-      setGrantKind={kind => setOwnership(kind === "organization" ? "shared" : "personal")}
+      grantKinds={fixedOwnership === "shared" ? ["organization"] : fixedOwnership === "personal" ? ["user"] : ["user", "organization"]}
+      setGrantKind={kind => { if (!fixedOwnership) setOwnership(kind === "organization" ? "shared" : "personal"); }}
       installChoice={allAgents ? "all" : "specific"}
       setInstallChoice={choice => setAllAgents(choice === "all")}
       installAgentIds={agentIds}
@@ -700,6 +711,15 @@ export function AiProviderSetup({
               {" "}Reconnect to refresh the available models.
             </p>
           )}
+          {isDeepSeek && (
+            <p className="text-xs text-muted-foreground">
+              Get an API key at{" "}
+              <a className="underline" href="https://platform.deepseek.com/api_keys" target="_blank" rel="noreferrer">
+                platform.deepseek.com
+              </a>.
+              {" "}Models (deepseek-chat, deepseek-reasoner) are loaded automatically.
+            </p>
+          )}
           {provider === "boundless" && (
             <label className="block space-y-2 text-xs text-muted-foreground">
               Region
@@ -738,7 +758,7 @@ export function AiProviderSetup({
               }}
             />
           )}
-          {!isPluginProvider && !isMicrosoftFoundry && provider !== "openrouter" && provider !== "boundless" && !youCom && (
+          {!isPluginProvider && !isMicrosoftFoundry && provider !== "openrouter" && provider !== "boundless" && !youCom && !isDeepSeek && (
             <label className="block space-y-2 text-xs text-muted-foreground">
               Authentication
               <Select
@@ -783,7 +803,7 @@ export function AiProviderSetup({
               </label>
             )
           }
-          {reconnect && !isPluginProvider && !youCom && <details><summary className="cursor-pointer text-sm text-muted-foreground">Model settings</summary>{modelSettings}</details>}
+          {reconnect && !isPluginProvider && !youCom && !isDeepSeek && <details><summary className="cursor-pointer text-sm text-muted-foreground">Model settings</summary>{modelSettings}</details>}
           <p className="text-xs text-muted-foreground">
             Test the connection with your chosen model in the agent’s execution
             environment after connecting.

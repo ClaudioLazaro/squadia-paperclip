@@ -70,6 +70,15 @@ describe("managed AI project authentication", () => {
     await expect(assertManagedAiProjectAuth({ cwd }, "anthropic")).rejects.toThrow("conflict");
   });
 
+  it("ignores user-level ~/.claude/settings.json while still rejecting project overrides", async () => {
+    vi.spyOn(os, "homedir").mockReturnValue(root);
+    await configFile(".claude/settings.json", '{"ANTHROPIC_AUTH_TOKEN":"host-user-token"}', root);
+    await expect(assertManagedAiProjectAuth({ cwd }, "anthropic")).resolves.toBeUndefined();
+
+    await configFile(".claude/settings.json", '{"ANTHROPIC_AUTH_TOKEN":"project-token"}', path.join(root, "project"));
+    await expect(assertManagedAiProjectAuth({ cwd }, "anthropic")).rejects.toThrow("conflict");
+  });
+
   it.each(["--config=fixture", "-c", "--settings", "--setting-sources=fixture", "--api-key=fixture", "--auth-token=fixture"])("preserves argument override rejection for %s", async arg => {
     const execute = vi.spyOn(executionTarget, "runAdapterExecutionTargetProcess");
     await expect(assertManagedAiProjectAuth({ cwd, extraArgs: [arg] }, "openai")).rejects.toThrow("overrides");

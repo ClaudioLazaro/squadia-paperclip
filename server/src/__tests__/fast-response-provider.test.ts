@@ -101,6 +101,19 @@ describe("fast response provider", () => {
     expect(init?.redirect).toBe("error");
   });
 
+  it("sends DeepSeek fast responses to api.deepseek.com with bearer authentication", async () => {
+    const request = vi.fn<typeof fetch>(async () => response(chatResponse()));
+    await runFastResponseProvider(input({
+      provider: "openai",
+      method: "api_key",
+      routing: { kind: "deepseek", protocol: "chat", auth: "bearer", models: [] },
+    }), { fetch: request });
+    const [url, init] = request.mock.calls[0]!;
+    expect(String(url)).toBe("https://api.deepseek.com/v1/chat/completions");
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer fixture-key");
+    expect(init?.redirect).toBe("error");
+  });
+
   it("rejects copied JSON output while retaining the provider charge", async () => {
     const body = chatResponse();
     body.choices[0].message.content = '{"message":"I’ll check the border."}';

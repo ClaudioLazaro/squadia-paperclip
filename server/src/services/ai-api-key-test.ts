@@ -1,4 +1,4 @@
-import { YOUCOM_API_ORIGIN, boundlessApiOrigin, type AiProvider } from "@paperclipai/shared";
+import { DEEPSEEK_API_ORIGIN, YOUCOM_API_ORIGIN, boundlessApiOrigin, type AiProvider } from "@paperclipai/shared";
 import { unprocessable } from "../errors.js";
 import { logger } from "../middleware/logger.js";
 import { AI_KEY_VERIFICATION_FAILURES, type AiKeyVerificationFailure } from "./ai-api-key-failures.js";
@@ -224,8 +224,36 @@ export async function loadYouComModels(key: string, request: typeof fetch = fetc
   return Array.from(models, ([id, label]) => ({ id, label }));
 }
 
+/** Load DeepSeek models for an API key, falling back to official chat/reasoner IDs if the list is empty. */
+export async function loadDeepSeekModels(key: string, request: typeof fetch = fetch) {
+  const response = await verifyKey("deepseek", key, request);
+  const body = await readBoundedBody(response, 1024 * 1024)
+    .then(text => JSON.parse(text) as { data?: Array<{ id?: unknown }> })
+    .catch(() => null);
+  const labels: Record<string, string> = {
+    "deepseek-chat": "DeepSeek Chat",
+    "deepseek-reasoner": "DeepSeek Reasoner",
+  };
+  const models = new Map<string, string>();
+  if (Array.isArray(body?.data)) {
+    for (const model of body.data) {
+      const id = typeof model?.id === "string" ? model.id.trim() : "";
+      if (!id || id.length > 256 || id.includes(key)) continue;
+      models.set(id, labels[id] ?? id.slice(0, 160));
+      if (models.size === 200) break;
+    }
+  }
+  if (!models.size) {
+    return [
+      { id: "deepseek-chat", label: "DeepSeek Chat" },
+      { id: "deepseek-reasoner", label: "DeepSeek Reasoner" },
+    ];
+  }
+  return Array.from(models, ([id, label]) => ({ id, label }));
+}
+
 async function verifyKey(
-  provider: AiProvider | "boundless" | "youcom-inference",
+  provider: AiProvider | "boundless" | "deepseek" | "youcom-inference",
   key: string,
   request: typeof fetch,
   options: { region?: string | null } = {},
@@ -233,6 +261,7 @@ async function verifyKey(
   if (provider === "github") throw unprocessable("Copilot requires verification in the selected execution environment.", { code: "copilot_environment_required" });
   const endpoints = {
     "youcom-inference": `${YOUCOM_API_ORIGIN}/v1/models`,
+    deepseek: `${DEEPSEEK_API_ORIGIN}/v1/models`,
     anthropic: "https://api.anthropic.com/v1/models?limit=1",
     openai: "https://api.openai.com/v1/models",
     openrouter: "https://openrouter.ai/api/v1/key",

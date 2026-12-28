@@ -89,6 +89,7 @@ export const AI_AUTH_ENV_KEYS = [
   "CODEX_API_KEY",
   "OPENROUTER_API_KEY",
   "BOUNDLESS_API_KEY",
+  "DEEPSEEK_API_KEY",
   "YDC_API_KEY",
   "CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT",
   "XAI_API_KEY",
@@ -234,26 +235,52 @@ done`,
       );
     return;
   }
+  const ignoredHomeDirs = new Set<string>();
+  for (const candidate of [os.homedir(), process.env.HOME]) {
+    if (!candidate) continue;
+    const resolved = path.resolve(candidate);
+    ignoredHomeDirs.add(resolved);
+    try {
+      ignoredHomeDirs.add(await realpath(resolved));
+    } catch {
+      // Ignore missing or unreadable home paths.
+    }
+  }
   const directories: string[] = [];
   let directory =
     typeof config.cwd === "string" ? path.resolve(config.cwd) : process.cwd();
   for (;;) {
-    directories.push(directory);
+    let realDirectory: string | null = null;
+    try {
+      realDirectory = await realpath(directory);
+    } catch {
+      realDirectory = null;
+    }
+    if (
+      !ignoredHomeDirs.has(directory) &&
+      (!realDirectory || !ignoredHomeDirs.has(realDirectory))
+    ) {
+      directories.push(directory);
+    }
     const parent = path.dirname(directory);
     if (parent === directory) break;
     directory = parent;
   }
   const checks = directories.flatMap((dir) =>
-    files.map((relative) => ({
-      relative,
-      promise: readFile(path.join(dir, relative), "utf8").then(
-        (content) => ({ status: "ok" as const, content }),
-        (error: NodeJS.ErrnoException) =>
-          error.code === "ENOENT"
-            ? { status: "missing" as const }
-            : { status: "error" as const, error },
-      ),
-    })),
+    files.map((relative) => {
+      const fullPath = path.join(dir, relative);
+      return {
+        relative,
+        fullPath,
+        promise: readFile(fullPath, "utf8").then(
+          (content) => ({ status: "ok" as const, content }),
+          (error: NodeJS.ErrnoException) =>
+            error.code === "ENOENT"
+              ? { status: "missing" as const }
+              : { status: "error" as const, error },
+        ),
+      };
+    }),
   );
   const results = await Promise.all(checks.map((check) => check.promise));
   for (let i = 0; i < results.length; i += 1) {
@@ -269,7 +296,7 @@ done`,
         inspected,
       )
     ) {
-      throw projectAuthConflict([relative]);
+      throw projectAuthConflict([checks[i]!.fullPath]);
     }
   }
 }

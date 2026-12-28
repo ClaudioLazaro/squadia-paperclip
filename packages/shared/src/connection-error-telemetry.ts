@@ -98,6 +98,7 @@ const ALLOWED_AI_MODEL_KEYS: ReadonlySet<string> = new Set([
   "github",
   "openrouter",
   "boundless",
+  "deepseek",
   "youcom",
   "youcom-inference",
   "bedrock",

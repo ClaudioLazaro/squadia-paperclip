@@ -18,6 +18,7 @@ import { ToggleField } from "@/components/agent-config-primitives";
 import { ConnectionChoiceList } from "@/features/connections/ConnectionChoiceList";
 import { AppLogo } from "@/pages/apps/AppLogo";
 import { ConnectionSetupFlow } from "@/features/connections/ConnectionSetupFlow";
+import { AiProviderSetup } from "@/components/ai-connections/AiProviderSetup";
 import {
   Dialog,
   DialogContent,
@@ -337,7 +338,7 @@ export function FastResponseSettingsSection({
   });
   const [newlyConnectedId, setNewlyConnectedId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  const [provider, setProvider] = useState<AiProvider | null>(null);
+  const [provider, setProvider] = useState<AiProvider | "deepseek" | null>(null);
   const [connectionId, setConnectionId] = useState<string | null>(null);
   const models = useQuery({
     queryKey: ["fast-response-models", companyId, connectionId],
@@ -422,7 +423,25 @@ export function FastResponseSettingsSection({
               Use a shared API connection for short acknowledgements.
             </DialogDescription>
           </DialogHeader>
-          {provider ? (
+          {provider === "deepseek" ? (
+            <AiProviderSetup
+              companyId={companyId}
+              initialProvider="deepseek"
+              fixedOwnership="shared"
+              onCancel={() => setAdding(false)}
+              onComplete={async (result) => {
+                const refreshed = await query.refetch();
+                if (
+                  result.connectionId &&
+                  refreshed.data?.choices.some(
+                    (row) => row.id === result.connectionId,
+                  )
+                )
+                  setNewlyConnectedId(result.connectionId);
+                setAdding(false);
+              }}
+            />
+          ) : provider ? (
             <ConnectionSetupFlow
               host="dialog"
               serviceSlug={provider}
@@ -451,10 +470,9 @@ export function FastResponseSettingsSection({
                 "anthropic",
                 "google",
                 "xai",
-              ].map((id) => ({
-                id,
-                description: "Shared API connection",
-                name:
+                "deepseek",
+              ].map((id) => {
+                const name =
                   id === "openrouter"
                     ? "OpenRouter"
                     : id === "openai"
@@ -463,10 +481,17 @@ export function FastResponseSettingsSection({
                         ? "xAI"
                         : id === "google"
                           ? "Google"
-                          : "Anthropic",
-                icon: <AppLogo name={id} brandKey={id} size={24} />,
-              }))}
-              onSelect={(id) => setProvider(id as AiProvider)}
+                          : id === "deepseek"
+                            ? "DeepSeek"
+                            : "Anthropic";
+                return {
+                  id,
+                  description: "Shared API connection",
+                  name,
+                  icon: <AppLogo name={name} brandKey={id} size={24} />,
+                };
+              })}
+              onSelect={(id) => setProvider(id as AiProvider | "deepseek")}
             />
           )}
         </DialogContent>

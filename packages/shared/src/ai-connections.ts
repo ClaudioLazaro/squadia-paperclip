@@ -274,6 +274,7 @@ export const createAiConnectionSchema = z
         (v.routing.kind === "openrouter" && v.provider !== "openrouter") ||
         (v.routing.kind === "bedrock" && v.provider !== "anthropic") ||
         ((v.routing.kind === "boundless" ||
+          v.routing.kind === "deepseek" ||
           v.routing.kind === "youcom-inference" ||
           v.routing.kind === "microsoft-foundry") &&
           v.provider !== "openai"))

@@ -46,6 +46,7 @@ export function boundlessApiOrigin(region?: string | null): string {
 }
 
 export const YOUCOM_API_ORIGIN = "https://api.you.com";
+export const DEEPSEEK_API_ORIGIN = "https://api.deepseek.com";
 
 const AWS_REGION_PATTERN = /^[a-z]{2}(?:-[a-z]+)+-\d$/;
 
@@ -56,6 +57,7 @@ export const aiProviderRoutingSchema = z
       "openrouter",
       "bedrock",
       "boundless",
+      "deepseek",
       "youcom-inference",
       "microsoft-foundry",
       "gateway",
@@ -111,6 +113,10 @@ export const aiProviderRoutingSchema = z
     if (route.kind === "youcom-inference" &&
         (route.baseUrl !== undefined || route.auth !== "bearer" || route.protocol !== "chat")) {
       invalid("You.com uses its official inference endpoint and a bearer API key.");
+    }
+    if (route.kind === "deepseek" &&
+        (route.baseUrl !== undefined || route.auth !== "bearer" || route.protocol !== "chat")) {
+      invalid("DeepSeek uses its official API endpoint and a bearer API key.");
     }
     if (route.kind === "boundless") {
       if (
@@ -223,6 +229,13 @@ export function isAiRoutingCompatible(
       "hermes_local",
     ].includes(harness);
   if (route.kind === "youcom-inference") return supportsYouComInference(harness, false);
+  if (route.kind === "deepseek")
+    return [
+      "claude_local",
+      "opencode_local",
+      "pi_local",
+      "hermes_local",
+    ].includes(harness);
   if (route.kind === "boundless")
     return [
       "claude_local",
@@ -264,6 +277,11 @@ export function aiRoutingBaseUrl(
   if (route.kind === "youcom-inference") {
     return harness === "claude_local" ? YOUCOM_API_ORIGIN : `${YOUCOM_API_ORIGIN}/v1`;
   }
+  if (route.kind === "deepseek") {
+    return harness === "claude_local"
+      ? `${DEEPSEEK_API_ORIGIN}/anthropic`
+      : `${DEEPSEEK_API_ORIGIN}/v1`;
+  }
   if (route.kind === "microsoft-foundry") {
     if (route.baseUrl) return route.baseUrl.replace(/\/+$/, "");
     const parsed = route.foundry
@@ -289,7 +307,7 @@ export function aiRoutingModel(
     (harness !== "opencode_local" &&
       !(
         harness === "pi_local" &&
-        (route.kind === "openrouter" || route.kind === "microsoft-foundry")
+        (route.kind === "openrouter" || route.kind === "deepseek" || route.kind === "microsoft-foundry")
       ))
   ) {
     return model;
@@ -314,7 +332,7 @@ export function aiConnectionCatalogSlug(provider: string, routing?: Pick<AiProvi
 
 /** Direct catalog setup presets; legacy gateway links still open their existing setup. */
 export function aiProviderSetupPreset(source: string | null): {
-  provider: "openrouter" | "bedrock" | "boundless" | "youcom-inference" | "microsoft-foundry" | "gateway" | "local" | "google";
+  provider: "openrouter" | "bedrock" | "boundless" | "deepseek" | "youcom-inference" | "microsoft-foundry" | "gateway" | "local" | "google";
   protocol?: AiProviderRouting["protocol"];
   label?: string;
 } | undefined {
@@ -326,7 +344,7 @@ export function aiProviderSetupPreset(source: string | null): {
     case "google":
     case "google-ai":
       return { provider: "google", label: "Antigravity" };
-    case "openrouter": case "bedrock": case "boundless": case "youcom-inference": case "microsoft-foundry": case "gateway": case "local": return { provider: source };
+    case "openrouter": case "bedrock": case "boundless": case "deepseek": case "youcom-inference": case "microsoft-foundry": case "gateway": case "local": return { provider: source };
     default: return undefined;
   }
 }

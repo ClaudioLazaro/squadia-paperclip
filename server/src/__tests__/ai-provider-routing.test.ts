@@ -2,13 +2,14 @@ import { describe, it, expect, vi } from "vitest";
 import {
   aiConnectionCatalogSlug,
   aiProviderRoutingSchema,
+  aiProviderSetupPreset,
   aiRoutingHarness,
   aiRoutingModel,
   boundlessApiOrigin,
   createAiConnectionSchema,
   isAiConnectionCompatible,
 } from "@paperclipai/shared";
-import { loadYouComModels, validateAiApiKey } from "../services/ai-api-key-test.js";
+import { loadDeepSeekModels, loadYouComModels, validateAiApiKey } from "../services/ai-api-key-test.js";
 import { managedProviderRouting } from "../services/ai-provider-routing.js";
 
 describe("provider routing", () => {
@@ -438,6 +439,76 @@ describe("You.com Inference Router", () => {
     expect(project("claude_local").env).toMatchObject({ ANTHROPIC_BASE_URL: "https://api.you.com", ANTHROPIC_AUTH_TOKEN: key });
     expect(project("opencode_local").config.model).toBe("paperclip/kimi-k3");
     expect(project("hermes_local").env.OPENAI_BASE_URL).toBe("https://api.you.com/v1");
+  });
+});
+
+describe("DeepSeek", () => {
+  const route = { kind: "deepseek", protocol: "chat", auth: "bearer", models: [] } as const;
+  const key = "fixture-deepseek-key";
+
+  it("only accepts the official DeepSeek endpoint with a bearer API key", () => {
+    const input = { provider: "openai", method: "api_key", name: "DeepSeek", ownership: "personal", routing: route, apiKey: key };
+    expect(createAiConnectionSchema.safeParse(input).success).toBe(true);
+    expect(createAiConnectionSchema.safeParse({ ...input, provider: "anthropic" }).success).toBe(false);
+    expect(aiConnectionCatalogSlug("openai", route)).toBe("deepseek");
+    expect(aiProviderSetupPreset("deepseek")).toEqual({ provider: "deepseek" });
+    for (const override of [{ baseUrl: "https://example.com" }, { region: "eu" }, { auth: "none" }, { protocol: "messages" }]) {
+      expect(aiProviderRoutingSchema.safeParse({ ...route, ...override }).success).toBe(false);
+    }
+  });
+
+  it("loads DeepSeek models from /v1/models and falls back to official defaults when empty", async () => {
+    const request = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ data: [{ id: "deepseek-chat" }, { id: "deepseek-reasoner" }, { id: key }] }))
+      .mockResolvedValueOnce(Response.json({ data: [] }));
+    expect(await loadDeepSeekModels(key, request)).toEqual([
+      { id: "deepseek-chat", label: "DeepSeek Chat" },
+      { id: "deepseek-reasoner", label: "DeepSeek Reasoner" },
+    ]);
+    expect(request).toHaveBeenCalledWith("https://api.deepseek.com/v1/models", expect.objectContaining({
+      headers: { Authorization: `Bearer ${key}` }, redirect: "error",
+    }));
+    expect(await loadDeepSeekModels(key, request)).toEqual([
+      { id: "deepseek-chat", label: "DeepSeek Chat" },
+      { id: "deepseek-reasoner", label: "DeepSeek Reasoner" },
+    ]);
+  });
+
+  it("projects the correct URL and credentials for each supported harness", () => {
+    const routing = aiProviderRoutingSchema.parse({
+      ...route,
+      models: [{ id: "deepseek-chat", label: "DeepSeek Chat" }, { id: "deepseek-reasoner", label: "DeepSeek Reasoner" }],
+    });
+    const account = { provider: "openai", method: "api_key", routing } as const;
+    for (const harness of ["claude_local", "opencode_local", "pi_local", "hermes_local"]) {
+      expect(isAiConnectionCompatible(account, harness, "deepseek-chat")).toBe(true);
+    }
+    expect(isAiConnectionCompatible(account, "codex_local", "deepseek-chat")).toBe(false);
+
+    const claude = managedProviderRouting(routing, "claude_local", key, "deepseek-chat");
+    expect(claude.env).toMatchObject({
+      ANTHROPIC_BASE_URL: "https://api.deepseek.com/anthropic",
+      ANTHROPIC_AUTH_TOKEN: key,
+      CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT: "1",
+    });
+
+    const opencode = managedProviderRouting(routing, "opencode_local", key, "deepseek-chat");
+    expect(opencode.config.model).toBe("paperclip/deepseek-chat");
+    expect(opencode.env.PAPERCLIP_AI_PROVIDER_URL).toBe("https://api.deepseek.com/v1");
+
+    const pi = managedProviderRouting(routing, "pi_local", key, "deepseek-reasoner");
+    expect(pi.config.model).toBe("paperclip/deepseek-reasoner");
+    expect(pi.env.DEEPSEEK_API_KEY).toBe(key);
+    expect(JSON.parse(pi.env.PAPERCLIP_PI_PROVIDERS)).toMatchObject({
+      paperclip: {
+        baseUrl: "https://api.deepseek.com/v1",
+        api: "openai-completions",
+        apiKey: "DEEPSEEK_API_KEY",
+      },
+    });
+
+    const hermes = managedProviderRouting(routing, "hermes_local", key, "deepseek-chat");
+    expect(hermes.env.OPENAI_BASE_URL).toBe("https://api.deepseek.com/v1");
   });
 });
 

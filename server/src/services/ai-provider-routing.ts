@@ -60,6 +60,7 @@ export function managedProviderRouting(
     env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
     if (
       route.kind === "boundless" ||
+      route.kind === "deepseek" ||
       route.kind === "youcom-inference" ||
       route.kind === "microsoft-foundry"
     ) {
@@ -70,6 +71,7 @@ export function managedProviderRouting(
       env.ANTHROPIC_DEFAULT_OPUS_MODEL = model;
       env.ANTHROPIC_DEFAULT_SONNET_MODEL = model;
       env.ANTHROPIC_DEFAULT_HAIKU_MODEL = model;
+      env.ANTHROPIC_SMALL_FAST_MODEL = model;
       env.CLAUDE_CODE_SUBAGENT_MODEL = model;
     }
   } else if (harness === "pi_local" && route.kind === "openrouter") {
@@ -95,6 +97,30 @@ export function managedProviderRouting(
         baseUrl,
         api: route.protocol === "chat" ? "openai-completions" : "openai-responses",
         apiKey: "AZURE_OPENAI_API_KEY",
+        models,
+      },
+    });
+    config.model = aiRoutingModel(route, harness, model);
+  } else if (harness === "pi_local" && route.kind === "deepseek") {
+    const provider = "paperclip";
+    const id = model.startsWith(`${provider}/`)
+      ? model.slice(provider.length + 1)
+      : model;
+    const models = (route.models ?? []).map((entry) => {
+      const cleanId = entry.id.startsWith(`${provider}/`)
+        ? entry.id.slice(provider.length + 1)
+        : entry.id;
+      return { id: cleanId, name: entry.label ?? cleanId };
+    });
+    if (id && !models.some((entry) => entry.id === id)) {
+      models.unshift({ id, name: id });
+    }
+    env.DEEPSEEK_API_KEY = credential;
+    env.PAPERCLIP_PI_PROVIDERS = JSON.stringify({
+      [provider]: {
+        baseUrl,
+        api: "openai-completions",
+        apiKey: "DEEPSEEK_API_KEY",
         models,
       },
     });

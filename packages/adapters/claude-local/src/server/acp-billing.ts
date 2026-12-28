@@ -9,13 +9,15 @@ export function resolveManagedApiKeyBilling(
   if (connection.method !== "api_key" || !provider) return null;
   const routingKind = parseObject(config.managedAiRouting).kind;
   return {
-    provider: routingKind === "boundless" ? "boundless" : provider,
+    provider: routingKind === "boundless" ? "boundless" : routingKind === "deepseek" ? "deepseek" : provider,
     biller:
       routingKind === "bedrock"
         ? "aws_bedrock"
         : routingKind === "boundless"
           ? "boundless"
-          : provider,
+          : routingKind === "deepseek"
+            ? "deepseek"
+            : provider,
     billingType: "metered_api",
     preferRequestedModel: true,
   };
