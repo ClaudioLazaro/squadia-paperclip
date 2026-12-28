@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Inbox, Boxes, CircleCheck, Compass, Database, Folder, History, LayoutDashboard, MessageCircle, MoreHorizontal, Network, Plus, Repeat, Search, Settings, Sparkles, SquarePen, Unplug, type LucideIcon } from "lucide-react";
+import { Inbox, Boxes, CircleCheck, Compass, Database, Folder, History, LayoutDashboard, MessageCircle, Network, Plus, Repeat, Search, Settings, Sparkles, SquarePen, Unplug, type LucideIcon } from "lucide-react";
 import type { Agent, Issue, IssueSummary, Project } from "@paperclipai/shared";
 import { instanceSettingsApi } from "@/api/instanceSettings";
 import { queryKeys } from "@/lib/queryKeys";
@@ -13,14 +13,13 @@ import { useRecentTasks } from "@/hooks/useRecentTasks";
 import { useRecentTaskOpenWarmup } from "@/hooks/useRecentTaskOpenWarmup";
 import { projectPinKey, usePinnedNavigation } from "@/hooks/usePinnedNavigation";
 import { useDialogActions } from "@/context/DialogContext";
-import { useSidebar } from "@/context/SidebarContext";
 import {
   buildCoordinatorRecents,
   recordProjectRecentVisit,
   type CoordinatorProjectVisits,
 } from "@/lib/coordinator-recents";
 import type { RecentTaskEntry } from "@/lib/recent-tasks";
-import { Link, useLocation } from "@/lib/router";
+import { useLocation } from "@/lib/router";
 import { getProjectIcon } from "@/lib/project-icons";
 import { agentRouteRef, projectRouteRef, projectUrl } from "@/lib/utils";
 import { SidebarCompanyMenu } from "./SidebarCompanyMenu";
@@ -29,7 +28,7 @@ import { RecentTaskNavItem, recentTaskPathRef } from "./RecentTaskNavItem";
 import { SidebarSection } from "./SidebarSection";
 import { TruncatedTextMarqueeProvider } from "./TruncatedText";
 import { useScrollbarWhileScrolling } from "./side-panel/use-scrollbar-while-scrolling";
-import { Flyout, FlyoutContent, FlyoutTrigger, FlyoutAppearanceProvider } from "./ui/flyout";
+import { FlyoutAppearanceProvider } from "./ui/flyout";
 import { Button } from "./ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 import { StatusIcon } from "./StatusIcon";
@@ -224,18 +223,14 @@ export function CoordinatorSidebar({ children }: { children?: ReactNode }) {
       }),
     [responsibilitiesHome, showRecords],
   );
-  const [moreOpen, setMoreOpen] = useState(false);
   const [recentsOpen, setRecentsOpen] = useState(true);
-  const moreContentRef = useRef<HTMLDivElement>(null);
   const primaryNavRef = useRef<HTMLElement>(null);
-  const pendingMoreFocusRef = useRef<{ kind: "more"; to: string } | { kind: "pinned"; label: string } | null>(null);
   const {
     entries: recentTasks,
     pinnedTasks,
     hasMore: hasMoreRecentTasks,
     loadMore: loadMoreRecentTasks,
   } = useRecentTasks({ companyId: session.isSuccess ? companyId : null, userId, pinnedTaskIds });
-  const { isMobile, setSidebarOpen } = useSidebar();
   // Warm opens only while the Recents list is on screen. Switching between
   // agent chat threads keeps a stable navigation key so it does not tear down
   // and re-fire a background recent-task warmup.
@@ -265,42 +260,6 @@ export function CoordinatorSidebar({ children }: { children?: ReactNode }) {
     () => destinations.filter((item) => !pinnedKeys.has(item.to)),
     [destinations, pinnedKeys],
   );
-  const morePinControls = useMemo<PinControls>(() => ({
-    ...pinnedNavigation,
-    toggle: (key: string) => {
-      const index = unpinnedDestinations.findIndex((item) => item.to === key);
-      if (index !== -1) {
-        const nextItem = unpinnedDestinations[index + 1] ?? unpinnedDestinations[index - 1];
-        pendingMoreFocusRef.current = nextItem
-          ? { kind: "more", to: nextItem.to }
-          : { kind: "pinned", label: unpinnedDestinations[index]!.label };
-      }
-      pinnedNavigation.toggle(key);
-    },
-  }), [pinnedNavigation, unpinnedDestinations]);
-  useEffect(() => {
-    if (unpinnedDestinations.length === 0) setMoreOpen(false);
-  }, [unpinnedDestinations.length]);
-  useLayoutEffect(() => {
-    const pending = pendingMoreFocusRef.current;
-    if (!pending) return;
-    pendingMoreFocusRef.current = null;
-    if (pending.kind === "more") {
-      const target = moreContentRef.current
-        ? Array.from(moreContentRef.current.querySelectorAll<HTMLElement>("[data-more-destination]"))
-            .find((el) => el.dataset.moreDestination === pending.to)
-        : null;
-      target?.focus();
-      return;
-    }
-    const unpinButton = primaryNavRef.current
-      ? Array.from(primaryNavRef.current.querySelectorAll<HTMLButtonElement>("button[aria-label]"))
-          .find((el) => el.getAttribute("aria-label") === `Unpin ${pending.label}`)
-      : null;
-    const pinnedLink = unpinButton?.closest(".design-sidebar-pinned-row")?.querySelector<HTMLAnchorElement>("a")
-      ?? primaryNavRef.current?.querySelector<HTMLAnchorElement>("a");
-    pinnedLink?.focus();
-  }, [unpinnedDestinations, orderedPins]);
   // Only project IDs and activity timestamps are kept in memory. Labels and task lists
   // always come from the authorized API, scoped to the current person/company.
   const scope = `${companyId}:${userId}`;
@@ -350,20 +309,15 @@ export function CoordinatorSidebar({ children }: { children?: ReactNode }) {
       >
         <div className="design-sidebar-primary">
           {orderedPins.length > 0 && <PinnedNavigationList key={`${companyId}:${userId}`} items={orderedPins} onReorder={pinnedNavigation.reorder} onUnpin={pinnedNavigation.toggle} />}
-          {unpinnedDestinations.length > 0 && <Flyout open={moreOpen} onOpenChange={setMoreOpen}>
-            <FlyoutTrigger asChild><button type="button" aria-label="More workspace pages" className="design-sidebar-item flex w-auto items-center gap-2.5 rounded-lg py-1.5 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring"><MoreHorizontal className="size-4 shrink-0" /><span>More</span></button></FlyoutTrigger>
-            <FlyoutContent ref={moreContentRef} tabIndex={-1} onOpenAutoFocus={(event) => { event.preventDefault(); moreContentRef.current?.focus(); }} side={isMobile ? "bottom" : "right"} align="start" className="w-56 p-1" aria-label="More workspace pages">
-              {unpinnedDestinations.map(({ label, to, icon: Icon, group }, index) => <div key={to}>
-                  {index > 0 && unpinnedDestinations[index - 1]!.group !== group ? <div role="separator" className="my-1 border-t border-border" /> : null}
-                  <div className="group/navigation-pin relative flex items-center rounded-sm transition-colors hover:bg-accent">
-                    <Link to={to} data-more-destination={to} onClick={() => { setMoreOpen(false); if (isMobile) setSidebarOpen(false); }} className="flex min-w-0 flex-1 items-center gap-2 rounded-sm px-2 py-1.5 pr-10 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                      <Icon className="size-4 shrink-0 text-muted-foreground" />{label}
-                    </Link>
-                    <NavigationPinButton pinKey={to} label={label} pins={morePinControls} className="absolute right-0.5 top-1/2 size-8 -translate-y-1/2 rounded-sm opacity-0 transition-opacity group-hover/navigation-pin:opacity-100 group-focus-within/navigation-pin:opacity-100 pointer-coarse:opacity-100" />
-                  </div>
-                </div>)}
-            </FlyoutContent>
-          </Flyout>}
+          {unpinnedDestinations.length > 0 && <div className="design-sidebar-primary" role="group" aria-label="Workspace pages">
+            {unpinnedDestinations.map(({ label, to, icon: Icon, group }, index) => <div key={to}>
+                {index > 0 && unpinnedDestinations[index - 1]!.group !== group ? <div role="separator" className="my-1 border-t border-border" /> : null}
+                <div className="group/navigation-pin relative flex items-center">
+                  <SidebarNavItem className="design-sidebar-item pr-9" to={to} label={label} icon={Icon} />
+                  <NavigationPinButton pinKey={to} label={label} pins={pinnedNavigation} className="absolute right-2 top-1/2 size-7 -translate-y-1/2 opacity-0 transition-opacity group-hover/navigation-pin:opacity-100 group-focus-within/navigation-pin:opacity-100 pointer-coarse:opacity-100" />
+                </div>
+              </div>)}
+          </div>}
         </div>
         {pinnedNavigation.error && <div role="alert" className="flex items-center gap-2 px-4 py-2 text-xs text-destructive">
           <span>{pinnedNavigation.error}</span>

@@ -370,7 +370,8 @@ describe("CoordinatorSidebar pinned and recents deduplication", () => {
       expect(scroll.contains(link)).toBe(false);
     }
     expect(scroll.contains(container.querySelector('button[aria-label="Unpin Codie"]'))).toBe(true);
-    expect(scroll.contains(container.querySelector('button[aria-label="More workspace pages"]'))).toBe(true);
+    expect(scroll.contains(container.querySelector('a[href="/PAP/search"]'))).toBe(true);
+    expect(container.querySelector('button[aria-label="More workspace pages"]')).toBeNull();
     expect(scroll.contains(container.querySelector('[role="region"][aria-label="Recents"]'))).toBe(true);
     expect(boundary.dataset.overflowTop).toBe("false");
 
@@ -448,86 +449,66 @@ describe("CoordinatorSidebar pinned and recents deduplication", () => {
     expect(container.querySelector('[role="region"][aria-label="Recents"]')).toBeNull();
   });
 
-  it("hides Databases from More and Pinned navigation when enableRecords is disabled", () => {
+  it("hides Databases from sidebar navigation when enableRecords is disabled", () => {
     seedPins(["/records"]);
 
     renderSidebar("/PAP/issues", { enableRecords: false });
 
-    expect(document.body.querySelector('a[href="/PAP/records"]')).toBeNull();
-
-    const moreButton = container.querySelector<HTMLButtonElement>('button[aria-label="More workspace pages"]')!;
-    act(() => {
-      moreButton.click();
-    });
-
-    expect(document.body.querySelector('a[href="/PAP/records"]')).toBeNull();
+    expect(container.querySelector('a[href="/PAP/records"]')).toBeNull();
+    expect(container.querySelector('a[href="/PAP/settings"]')).toBeTruthy();
   });
 
-  it("shows Databases under More by default and allows pinning when enableRecords is enabled", () => {
+  it("shows Databases inline when enableRecords is enabled and keeps pinning available", () => {
     renderSidebar("/PAP/issues", { enableRecords: true });
 
-    expect(container.querySelector('a[href="/PAP/records"]')).toBeNull();
+    const workspace = () =>
+      container.querySelector<HTMLElement>('[role="group"][aria-label="Workspace pages"]')!;
+    const databasesLink = workspace().querySelector<HTMLAnchorElement>('a[href="/PAP/records"]');
+    expect(databasesLink?.textContent).toContain("Databases");
 
-    const moreButton = container.querySelector<HTMLButtonElement>('button[aria-label="More workspace pages"]')!;
-    act(() => {
-      moreButton.click();
-    });
-
-    const moreDatabasesLink = document.body.querySelector<HTMLAnchorElement>('a[href="/PAP/records"]');
-    expect(moreDatabasesLink?.textContent).toContain("Databases");
-
-    const pinDatabases = document.body.querySelector<HTMLButtonElement>('button[aria-label="Pin Databases"]')!;
+    const pinDatabases = workspace().querySelector<HTMLButtonElement>('button[aria-label="Pin Databases"]')!;
     act(() => {
       pinDatabases.click();
     });
 
-    expect(container.querySelector('a[href="/PAP/records"]')).toBeTruthy();
+    expect(workspace().querySelector('a[href="/PAP/records"]')).toBeNull();
     expect(container.querySelector('button[aria-label="Unpin Databases"]')).toBeTruthy();
-    const moreContent = document.body.querySelector<HTMLElement>('[aria-label="More workspace pages"][tabindex="-1"]');
-    expect(moreContent?.querySelector('a[href="/PAP/records"]')).toBeNull();
-    expect(document.activeElement).toBe(moreContent?.querySelector('a[href="/PAP/agents/all"]'));
+    expect(container.querySelector('a[href="/PAP/records"]')).toBeTruthy();
   });
 
-  it("omits pinned destinations from More, collapses empty separator groups, and restores items when unpinned", () => {
-    seedPins(["/routines", "/artifacts", "/agents/all", "/skills", "/apps"],
-    );
+  it("omits pinned destinations from the inline list, collapses empty separator groups, and restores items when unpinned", () => {
+    seedPins(["/routines", "/artifacts", "/agents/all", "/skills", "/apps"]);
 
     renderSidebar("/PAP/issues", { enableRecords: true });
 
-    const moreButton = container.querySelector<HTMLButtonElement>('button[aria-label="More workspace pages"]')!;
-    act(() => {
-      moreButton.click();
-    });
+    const workspace = () =>
+      container.querySelector<HTMLElement>('[role="group"][aria-label="Workspace pages"]')!;
 
-    const moreContent = () =>
-      document.body.querySelector<HTMLElement>('[aria-label="More workspace pages"][tabindex="-1"]')!;
+    expect(workspace().querySelector('a[href="/PAP/routines"]')).toBeNull();
+    expect(workspace().querySelector('a[href="/PAP/artifacts"]')).toBeNull();
+    expect(workspace().querySelector('a[href="/PAP/agents/all"]')).toBeNull();
+    expect(workspace().querySelector('a[href="/PAP/skills"]')).toBeNull();
+    expect(workspace().querySelector('a[href="/PAP/apps"]')).toBeNull();
 
-    expect(moreContent().querySelector('a[href="/PAP/routines"]')).toBeNull();
-    expect(moreContent().querySelector('a[href="/PAP/artifacts"]')).toBeNull();
-    expect(moreContent().querySelector('a[href="/PAP/agents/all"]')).toBeNull();
-    expect(moreContent().querySelector('a[href="/PAP/skills"]')).toBeNull();
-    expect(moreContent().querySelector('a[href="/PAP/apps"]')).toBeNull();
+    expect(workspace().querySelector('a[href="/PAP/search"]')).toBeTruthy();
+    expect(workspace().querySelector('a[href="/PAP/dashboard"]')).toBeTruthy();
+    expect(workspace().querySelector('a[href="/PAP/projects"]')).toBeTruthy();
+    expect(workspace().querySelector('a[href="/PAP/records"]')).toBeTruthy();
+    expect(workspace().querySelector('a[href="/PAP/activity"]')).toBeTruthy();
+    expect(workspace().querySelector('a[href="/PAP/settings"]')).toBeTruthy();
 
-    expect(moreContent().querySelector('a[href="/PAP/search"]')).toBeTruthy();
-    expect(moreContent().querySelector('a[href="/PAP/dashboard"]')).toBeTruthy();
-    expect(moreContent().querySelector('a[href="/PAP/projects"]')).toBeTruthy();
-    expect(moreContent().querySelector('a[href="/PAP/records"]')).toBeTruthy();
-    expect(moreContent().querySelector('a[href="/PAP/activity"]')).toBeTruthy();
-    expect(moreContent().querySelector('a[href="/PAP/settings"]')).toBeTruthy();
-
-    expect(moreContent().querySelectorAll('[role="separator"]')).toHaveLength(1);
+    expect(workspace().querySelectorAll('[role="separator"]')).toHaveLength(1);
 
     const unpinSkills = container.querySelector<HTMLButtonElement>('button[aria-label="Unpin Skills"]')!;
     act(() => {
       unpinSkills.click();
     });
 
-    expect(container.querySelector('a[href="/PAP/skills"]')).toBeNull();
-    expect(moreContent().querySelector('a[href="/PAP/skills"]')).toBeTruthy();
-    expect(moreContent().querySelectorAll('[role="separator"]')).toHaveLength(2);
+    expect(workspace().querySelector('a[href="/PAP/skills"]')).toBeTruthy();
+    expect(workspace().querySelectorAll('[role="separator"]')).toHaveLength(2);
   });
 
-  it("closes and hides More when pinning the last destination from an open menu, moves focus to the pinned link, and restores More closed on unpin", () => {
+  it("moves a destination between the inline workspace list and the pinned section", () => {
     seedPins([
         "/search",
         "/dashboard",
@@ -544,37 +525,28 @@ describe("CoordinatorSidebar pinned and recents deduplication", () => {
 
     renderSidebar("/PAP/issues", { enableRecords: true });
 
-    const initialMoreButton = container.querySelector<HTMLButtonElement>('button[aria-label="More workspace pages"]')!;
-    act(() => {
-      initialMoreButton.click();
-    });
+    const workspace = () =>
+      container.querySelector<HTMLElement>('[role="group"][aria-label="Workspace pages"]');
+    expect(workspace()?.querySelector('a[href="/PAP/settings"]')).toBeTruthy();
+    expect(workspace()?.querySelectorAll('[role="separator"]')).toHaveLength(0);
 
-    const pinSettings = document.body.querySelector<HTMLButtonElement>('button[aria-label="Pin Settings"]')!;
+    const pinSettings = workspace()!.querySelector<HTMLButtonElement>('button[aria-label="Pin Settings"]')!;
     act(() => {
-      pinSettings.focus();
       pinSettings.click();
     });
 
-    expect(container.querySelector('button[aria-label="More workspace pages"]')).toBeNull();
-    expect(document.activeElement).toBe(container.querySelector('a[href="/PAP/settings"]'));
+    expect(workspace()).toBeNull();
+    expect(container.querySelector('button[aria-label="Unpin Settings"]')).toBeTruthy();
+    expect(container.querySelector('a[href="/PAP/settings"]')).toBeTruthy();
 
     const unpinSettings = container.querySelector<HTMLButtonElement>('button[aria-label="Unpin Settings"]')!;
     act(() => {
       unpinSettings.click();
     });
 
-    const moreButton = container.querySelector<HTMLButtonElement>('button[aria-label="More workspace pages"]');
-    expect(moreButton).toBeTruthy();
-    expect(document.body.querySelector('[aria-label="More workspace pages"][tabindex="-1"]')).toBeNull();
-
-    act(() => {
-      moreButton!.click();
-    });
-
-    const moreContent = document.body.querySelector<HTMLElement>('[aria-label="More workspace pages"][tabindex="-1"]')!;
-    expect(moreContent.querySelectorAll("a")).toHaveLength(1);
-    expect(moreContent.querySelector('a[href="/PAP/settings"]')).toBeTruthy();
-    expect(moreContent.querySelectorAll('[role="separator"]')).toHaveLength(0);
+    expect(workspace()?.querySelector('a[href="/PAP/settings"]')).toBeTruthy();
+    expect(workspace()?.querySelectorAll('[role="separator"]')).toHaveLength(0);
+    expect(container.querySelector('button[aria-label="Unpin Settings"]')).toBeNull();
   });
 
   it("renders pinned and recent projects as direct links to their tasks page with a backgroundless project-colored icon", () => {
