@@ -31,15 +31,15 @@ export function SquadiaAgency() {
     <div className="mx-auto max-w-6xl space-y-6 p-6 md:p-8">
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <div className="inline-flex items-center gap-1.5 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-3 py-1 text-xs font-medium text-indigo-600 dark:text-indigo-300">
+          <div className="squadia-brand-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-semibold tracking-[0.12em]">
             <Sparkles className="size-3.5" />
-            Jornada Guiada dentro do Paperclip
+            AGÊNCIA DE INTELIGÊNCIA OPERACIONAL
           </div>
           <h1 className="mt-2 text-2xl font-bold tracking-tight text-foreground">
             {bizForm.businessName ? `Agência SquadIA — ${bizForm.businessName}` : "Agência SquadIA"}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Configure seu negócio, conecte Meta Ads / WhatsApp / Stack e use todo o poder e plugins do Paperclip sem complicação.
+            Configure seu negócio, conecte Meta Ads / WhatsApp / Stack e use todo o poder da plataforma sem complicação.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -56,7 +56,7 @@ export function SquadiaAgency() {
           </Button>
           <Button variant="outline" size="sm" onClick={() => navigate("/apps")}>
             <Plug className="mr-1.5 size-4" />
-            Plugins Paperclip
+            Plugins e Integrações
           </Button>
           <Button size="sm" onClick={() => navigate("/chats")}>
             <MessageCircle className="mr-1.5 size-4" />
@@ -70,8 +70,8 @@ export function SquadiaAgency() {
           role="status"
           className={`rounded-lg border px-4 py-3 text-sm ${
             notice.kind === "ok"
-              ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-              : "border-destructive/30 bg-destructive/10 text-destructive"
+              ? "squadia-notice-ok"
+              : "squadia-notice-err"
           }`}
         >
           {notice.text}
@@ -90,8 +90,8 @@ export function SquadiaAgency() {
             aria-current={tab === item.id ? "page" : undefined}
             className={`rounded-lg px-3.5 py-2 text-sm font-medium transition ${
               tab === item.id
-                ? "bg-primary text-primary-foreground"
-                : "border border-border bg-card text-muted-foreground hover:text-foreground"
+                ? "squadia-tab-active"
+                : "border border-border bg-card text-muted-foreground hover:border-[color:var(--squadia-blue)] hover:text-foreground"
             }`}
           >
             {item.label}

@@ -283,7 +283,7 @@ export function useSquadia() {
       if (provider === "oauth_meta") {
         setOauthFields((prev) => ({ ...prev, metaAppSecret: "" }));
       }
-      flash("ok", "Conexão salva com segurança e sincronizada com o Paperclip.");
+      flash("ok", "Conexão salva com segurança e sincronizada com a plataforma.");
     } catch (err) {
       flash("err", errorMessage(err));
     } finally {
@@ -520,7 +520,7 @@ export function useSquadia() {
 
   async function handleDispatchPlaybook(title: string, description: string, agentRole: string) {
     if (!selectedCompanyId) {
-      flash("err", "Nenhuma empresa selecionada no Paperclip ainda.");
+      flash("err", "Nenhuma empresa selecionada ainda.");
       return;
     }
     try {

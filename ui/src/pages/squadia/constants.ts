@@ -33,8 +33,7 @@ export const SPECIALISTS = [
     name: "CEO / Estrategista",
     subtitle: "Estratégia & Direção",
     desc: "Configura o negócio, define metas e avalia a força da sua oferta.",
-    color: "bg-indigo-600",
-    initials: "CE",
+    icon: "/brands/squadia/agents/orquestrador.svg",
   },
   {
     slug: "head-aquisicao",
@@ -42,8 +41,7 @@ export const SPECIALISTS = [
     name: "Head de Aquisição",
     subtitle: "Tráfego & Conteúdo",
     desc: "Cria campanhas Meta Ads, anúncios e roteiros de vídeo/carrossel.",
-    color: "bg-emerald-600",
-    initials: "HA",
+    icon: "/brands/squadia/agents/trafego.svg",
   },
   {
     slug: "diretor-criativo",
@@ -51,8 +49,7 @@ export const SPECIALISTS = [
     name: "Diretor Criativo",
     subtitle: "Criativos & Marca",
     desc: "Cria identidade visual, criativos, VSLs e roteiros de conteúdo.",
-    color: "bg-fuchsia-600",
-    initials: "DC",
+    icon: "/brands/squadia/agents/copywriting.svg",
   },
   {
     slug: "pesquisador",
@@ -60,8 +57,7 @@ export const SPECIALISTS = [
     name: "Pesquisador",
     subtitle: "Mercado & Pesquisa",
     desc: "Pesquisa mercado, concorrentes, público e tendências com fontes.",
-    color: "bg-teal-600",
-    initials: "PQ",
+    icon: "/brands/squadia/agents/dados.svg",
   },
   {
     slug: "sdr-comercial",
@@ -69,8 +65,7 @@ export const SPECIALISTS = [
     name: "SDR / Comercial",
     subtitle: "WhatsApp & Vendas",
     desc: "Monta propostas, contorna objeções e conduz follow-ups.",
-    color: "bg-amber-600",
-    initials: "SC",
+    icon: "/brands/squadia/agents/sdr.svg",
   },
   {
     slug: "especialista-operacao-cs",
@@ -78,8 +73,7 @@ export const SPECIALISTS = [
     name: "Operação / CS",
     subtitle: "Onboarding & Retenção",
     desc: "Prepara boas-vindas de 30 dias e relatórios claros de resultado.",
-    color: "bg-sky-600",
-    initials: "OC",
+    icon: "/brands/squadia/agents/operacoes.svg",
   },
 ] as const;
 
@@ -149,4 +143,4 @@ export function formatBRL(value: number): string {
 export const INPUT_CLS =
   "w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring";
 export const LABEL_CLS = "block text-xs font-medium text-foreground mb-1";
-export const CARD_CLS = "rounded-xl border border-border bg-card p-5 shadow-sm";
+export const CARD_CLS = "squadia-brand-card rounded-xl border border-border bg-card p-5 shadow-sm";

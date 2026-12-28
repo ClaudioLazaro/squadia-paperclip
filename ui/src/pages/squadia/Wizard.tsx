@@ -37,7 +37,7 @@ export function Wizard({ squadia }: { squadia: SquadiaController }) {
   const st = state?.integrationsStatus;
 
   return (
-    <section className="space-y-5 rounded-2xl border border-indigo-500/30 bg-card p-6 shadow-sm">
+    <section className="squadia-wizard squadia-brand-card space-y-5 rounded-2xl border bg-card p-6 shadow-sm">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
         <div>
           <h2 className="text-lg font-semibold text-foreground">
@@ -67,7 +67,7 @@ export function Wizard({ squadia }: { squadia: SquadiaController }) {
               onClick={() => setWizardStep(item.step)}
               className={`flex items-center gap-2 rounded-lg border px-3 py-2.5 text-left text-xs font-medium transition ${
                 active
-                  ? "border-indigo-500 bg-indigo-500/10 text-foreground"
+                  ? "squadia-step-active text-foreground"
                   : "border-border bg-background text-muted-foreground hover:text-foreground"
               }`}
             >
@@ -313,9 +313,9 @@ export function Wizard({ squadia }: { squadia: SquadiaController }) {
                 setWizardOpen(false);
                 setTab("campanhas");
               }}
-              className="rounded-xl border border-border bg-background p-4 text-left transition hover:border-indigo-500"
+              className="squadia-quick-card rounded-xl border bg-background p-4 text-left"
             >
-              <Megaphone className="mb-2 size-5 text-indigo-500" />
+              <Megaphone className="mb-2 size-5 text-[color:var(--squadia-cyan)]" />
               <div className="text-sm font-semibold">Criar primeira campanha</div>
               <p className="mt-1 text-xs text-muted-foreground">
                 Sempre criada em PAUSADO na Meta Ads para sua aprovação.
@@ -324,21 +324,21 @@ export function Wizard({ squadia }: { squadia: SquadiaController }) {
             <button
               type="button"
               onClick={() => navigate("/chats")}
-              className="rounded-xl border border-border bg-background p-4 text-left transition hover:border-indigo-500"
+              className="squadia-quick-card rounded-xl border bg-background p-4 text-left"
             >
-              <MessageCircle className="mb-2 size-5 text-emerald-500" />
+              <MessageCircle className="mb-2 size-5 text-[color:var(--squadia-blue)]" />
               <div className="text-sm font-semibold">Conversar com o CEO</div>
               <p className="mt-1 text-xs text-muted-foreground">
-                Use o chat nativo do Paperclip com todos os 4 especialistas.
+                Use o chat nativo da SquadIA com todos os 6 especialistas.
               </p>
             </button>
             <button
               type="button"
               onClick={() => navigate("/apps")}
-              className="rounded-xl border border-border bg-background p-4 text-left transition hover:border-indigo-500"
+              className="squadia-quick-card rounded-xl border bg-background p-4 text-left"
             >
-              <Plug className="mb-2 size-5 text-amber-500" />
-              <div className="text-sm font-semibold">Explorar plugins do Paperclip</div>
+              <Plug className="mb-2 size-5 text-[color:var(--squadia-violet)]" />
+              <div className="text-sm font-semibold">Explorar plugins e integrações</div>
               <p className="mt-1 text-xs text-muted-foreground">
                 Adicione Slack, HubSpot, Notion, Google Sheets e +100 integrações.
               </p>

@@ -1,0 +1,315 @@
+/*
+ * SquadIA visual identity (SquadIA-Brand-Kit).
+ *
+ * Dark-first palette: Night surface + Cyan/Blue/Violet gradient. The tokens
+ * below remap the app's theme variables so paper surfaces, borders, focus
+ * rings, status colors and charts follow the brand kit instead of the
+ * default neutral/warm palette.
+ */
+
+:root {
+  --squadia-night: #0b101c;
+  --squadia-surface: #141d2d;
+  --squadia-panel: #1b293a;
+  --squadia-cyan: #59e4ea;
+  --squadia-blue: #5c94f2;
+  --squadia-violet: #a36af1;
+  --squadia-white: #f4f7fc;
+  --squadia-muted: #a9b6ca;
+  --squadia-border: #30445a;
+  --squadia-gradient: linear-gradient(135deg, var(--squadia-cyan), var(--squadia-blue), var(--squadia-violet));
+  --squadia-gradient-soft: linear-gradient(
+    135deg,
+    rgba(89, 228, 234, 0.14),
+    rgba(92, 148, 242, 0.16) 50%,
+    rgba(163, 106, 241, 0.14)
+  );
+  --squadia-font: "InterVariable", "Inter", ui-sans-serif, system-ui, sans-serif;
+}
+
+html.dark {
+  --background: var(--squadia-night);
+  --background-alt: #070c16;
+  --foreground: var(--squadia-white);
+  --card: var(--squadia-surface);
+  --card-foreground: var(--squadia-white);
+  --popover: var(--squadia-surface);
+  --popover-foreground: var(--squadia-white);
+  --primary: var(--squadia-blue);
+  --primary-foreground: #061020;
+  --primary-hover: color-mix(in srgb, var(--squadia-blue) 88%, white);
+  --secondary: var(--squadia-panel);
+  --secondary-foreground: var(--squadia-white);
+  --muted: var(--squadia-panel);
+  --muted-highlight: #24364b;
+  --muted-foreground: var(--squadia-muted);
+  --accent: var(--squadia-panel);
+  --accent-foreground: var(--squadia-white);
+  --destructive: #ff7d93;
+  --destructive-foreground: #12060a;
+  --border: var(--squadia-border);
+  --input: var(--squadia-border);
+  --ring: var(--squadia-cyan);
+  --focus-ring-halo: color-mix(in srgb, var(--squadia-cyan) 22%, transparent);
+  --scrollbar-thumb: var(--squadia-border);
+  --scrollbar-thumb-hover: #47617e;
+  --chart-1: var(--squadia-cyan);
+  --chart-2: var(--squadia-blue);
+  --chart-3: var(--squadia-violet);
+  --chart-4: #8fa9c9;
+  --chart-5: #47617e;
+  --sidebar: #080e1a;
+  --primary-sidebar-background: #080e1a;
+  --sidebar-foreground: var(--squadia-white);
+  --sidebar-primary: var(--squadia-blue);
+  --sidebar-primary-foreground: #061020;
+  --sidebar-accent: #16233a;
+  --sidebar-accent-foreground: var(--squadia-white);
+  --sidebar-border: #1e2e44;
+  --sidebar-ring: var(--squadia-cyan);
+  --bubble-agent: var(--squadia-surface);
+  --collection-filter-active: var(--squadia-cyan);
+  --status-task-icon-in_progress: var(--squadia-blue);
+  --status-task-icon-in_review: var(--squadia-violet);
+  --status-task-icon-done: var(--squadia-cyan);
+}
+
+html.dark[data-ui-refresh] {
+  --background: var(--squadia-night);
+  --decision-surface: var(--squadia-surface);
+  --decision-inset: var(--squadia-night);
+  --decision-edge: var(--squadia-border);
+  --shadow-decision: none;
+  --composer-surface: var(--squadia-surface);
+  --foreground: var(--squadia-white);
+  --sidebar: #080e1a;
+  --muted: var(--squadia-panel);
+  --muted-foreground: var(--squadia-muted);
+  --muted-highlight: #24364b;
+  --border: var(--squadia-border);
+  --interactive: var(--squadia-cyan);
+  --info: var(--squadia-cyan);
+  --info-surface: rgba(89, 228, 234, 0.12);
+  --success: var(--squadia-cyan);
+  --success-surface: rgba(89, 228, 234, 0.12);
+  --warning: #f2c379;
+  --warning-surface: rgba(242, 195, 121, 0.14);
+  --review: #c7a8ff;
+  --review-surface: rgba(163, 106, 241, 0.18);
+  --destructive: #ff8a9f;
+  --danger-surface: rgba(255, 107, 129, 0.14);
+  --priority-high: #ffb27d;
+  --scrim: rgba(4, 8, 16, 0.72);
+  --shadow-dialog: 0 18px 60px rgba(2, 6, 14, 0.72);
+  --shadow-menu: 0 10px 30px rgba(2, 6, 14, 0.6);
+  --selected: #1b2c44;
+  --selection: rgba(92, 148, 242, 0.3);
+  --primary: var(--squadia-blue);
+  --primary-foreground: #061020;
+  --primary-hover: color-mix(in srgb, var(--squadia-blue) 88%, white);
+  --ring: var(--squadia-cyan);
+  --card: var(--squadia-surface);
+  --popover: var(--squadia-surface);
+  --status-task-todo: #f2c379;
+  --status-task-in_progress: var(--squadia-blue);
+  --status-task-in_review: var(--squadia-violet);
+  --status-task-done: var(--squadia-cyan);
+  --status-task-blocked: #ff7d93;
+  --status-task-label-todo: #f6d28f;
+  --status-task-label-in_progress: #7fb0ff;
+  --status-task-label-in_review: #c2a0ff;
+  --status-task-label-done: #7cebf0;
+  --status-task-label-blocked: #ff9dae;
+  --side-panel-bg: var(--squadia-night);
+  --streamlined-task-detail-bg: var(--squadia-night);
+  --side-panel-streamlined-tab-hover-bg: var(--squadia-panel);
+  --bubble-agent: var(--squadia-surface);
+}
+
+html.dark body {
+  background-color: var(--squadia-night);
+}
+
+/* Subtle brand glow behind the app shell (desktop concept). */
+html.dark .paperclip-app-shell {
+  background-image:
+    radial-gradient(55% 45% at 100% 0%, rgba(92, 148, 242, 0.1) 0%, transparent 62%),
+    radial-gradient(45% 45% at 0% 100%, rgba(163, 106, 241, 0.09) 0%, transparent 68%);
+  background-attachment: fixed;
+}
+
+/* Active sidebar row gets the brand gradient pill. */
+html.dark aside a[aria-current="page"] {
+  background-color: transparent;
+  background-image: var(--squadia-gradient-soft);
+  box-shadow: inset 0 0 0 1px rgba(92, 148, 242, 0.35);
+  color: var(--squadia-white);
+}
+
+.squadia-wizard {
+  border-color: rgba(92, 148, 242, 0.4);
+  box-shadow:
+    0 0 0 1px rgba(89, 228, 234, 0.08),
+    0 14px 36px rgba(0, 0, 0, 0.22);
+}
+
+.squadia-step-active {
+  border-color: var(--squadia-blue);
+  background-color: rgba(92, 148, 242, 0.1);
+  color: #0b101c;
+}
+
+html.dark .squadia-step-active {
+  background-image: var(--squadia-gradient-soft);
+  color: var(--squadia-white);
+}
+
+/* Brand helpers used by the SquadIA agency pages. */
+.squadia-gradient-text {
+  background-image: var(--squadia-gradient);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.squadia-gradient-bg {
+  background-image: var(--squadia-gradient);
+}
+
+.squadia-brand-pill {
+  border: 1px solid rgba(92, 148, 242, 0.35);
+  background-image: var(--squadia-gradient-soft);
+  color: #0b101c;
+}
+
+.squadia-brand-pill svg {
+  color: var(--squadia-blue);
+}
+
+html.dark .squadia-brand-pill {
+  color: var(--squadia-white);
+}
+
+html.dark .squadia-brand-pill svg {
+  color: var(--squadia-cyan);
+}
+
+.squadia-brand-card {
+  border-color: var(--squadia-border);
+  box-shadow:
+    inset 0 1px 0 rgba(244, 247, 252, 0.04),
+    0 10px 28px rgba(0, 0, 0, 0.18);
+}
+
+.squadia-brand-link {
+  color: var(--squadia-blue);
+}
+
+.squadia-brand-link:hover {
+  color: var(--squadia-cyan);
+}
+
+.squadia-agent-tile {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  overflow: hidden;
+  border-radius: 0.75rem;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+}
+
+.squadia-agent-tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.squadia-tab-active {
+  background-image: var(--squadia-gradient);
+  color: #061020;
+  font-weight: 600;
+  box-shadow: 0 6px 20px rgba(92, 148, 242, 0.32);
+}
+
+.squadia-notice-ok {
+  border-color: rgba(89, 228, 234, 0.45);
+  background-color: rgba(89, 228, 234, 0.12);
+  color: #0e7490;
+}
+
+.squadia-notice-err {
+  border-color: rgba(255, 125, 147, 0.4);
+  background-color: rgba(255, 107, 129, 0.1);
+  color: #b4233a;
+}
+
+html.dark .squadia-notice-ok {
+  color: #7cebf0;
+}
+
+html.dark .squadia-notice-err {
+  color: #ff9dae;
+}
+
+.squadia-quick-card {
+  border-color: var(--border);
+  transition:
+    border-color 0.18s ease,
+    box-shadow 0.18s ease,
+    transform 0.18s ease;
+}
+
+.squadia-quick-card:hover {
+  border-color: var(--squadia-blue);
+  box-shadow:
+    0 0 0 1px rgba(92, 148, 242, 0.25),
+    0 8px 22px rgba(0, 0, 0, 0.22);
+  transform: translateY(-1px);
+}
+
+.squadia-badge-pending {
+  background-color: rgba(242, 195, 121, 0.14);
+  color: #8a5a00;
+}
+
+.squadia-badge-published {
+  background-color: rgba(89, 228, 234, 0.14);
+  color: #0e7490;
+}
+
+html.dark .squadia-badge-pending {
+  color: #f6d28f;
+}
+
+html.dark .squadia-badge-published {
+  color: #7cebf0;
+}
+
+.squadia-metric-cyan {
+  color: var(--squadia-cyan);
+}
+
+.squadia-metric-blue {
+  color: var(--squadia-blue);
+}
+
+.squadia-metric-violet {
+  color: var(--squadia-violet);
+}
+
+@keyframes squadia-breathe {
+  0%,
+  100% {
+    opacity: 0.72;
+    transform: scale(0.97);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.03);
+  }
+}
+
+.squadia-loading-symbol {
+  animation: squadia-breathe 1.9s ease-in-out infinite;
+}

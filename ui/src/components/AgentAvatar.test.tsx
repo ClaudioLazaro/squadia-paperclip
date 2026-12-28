@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { agentAvatarUrl, appearanceForPalette } from "@paperclipai/shared";
 import { expect, it, vi } from "vitest";
-import { AgentAvatar, type AgentAvatarProps } from "./AgentAvatar";
+import { AgentAvatar, squadiaAgentIconUrl, type AgentAvatarProps } from "./AgentAvatar";
 
 const settings = vi.hoisted(() => ({ uiRefresh: false }));
 vi.mock("@/lib/ui-refresh", () => settings);
@@ -92,4 +92,26 @@ it("uses shaded portraits even in small slots while retaining uploads, poses and
   } finally {
     settings.uiRefresh = false;
   }
+});
+
+it("uses the SquadIA brand kit tile for agency specialists", () => {
+  const genericAppearance = appearanceForPalette("violet-ember");
+  const container = document.createElement("div");
+  container.innerHTML = renderToStaticMarkup(<>
+    <AgentAvatar name="CEO / Estrategista" size={24} />
+    <AgentAvatar name="Diretor Criativo" size={24} />
+    <AgentAvatar name="Pesquisador / Analista de Mercado" size={24} />
+    <AgentAvatar agent={{ id: "agent", name: "Agent", appearance: genericAppearance }} size={24} />
+  </>);
+  const images = container.querySelectorAll("img");
+  expect(Array.from(images, image => image.getAttribute("src"))).toEqual([
+    "/brands/squadia/agents/orquestrador.svg",
+    "/brands/squadia/agents/copywriting.svg",
+    "/brands/squadia/agents/dados.svg",
+    agentAvatarUrl(genericAppearance, 24, 1),
+  ]);
+  expect(squadiaAgentIconUrl("Head de Aquisição")).toBe("/brands/squadia/agents/trafego.svg");
+  expect(squadiaAgentIconUrl("SDR / Comercial")).toBe("/brands/squadia/agents/sdr.svg");
+  expect(squadiaAgentIconUrl("Especialista de Operação / CS")).toBe("/brands/squadia/agents/operacoes.svg");
+  expect(squadiaAgentIconUrl("Outro agente")).toBeNull();
 });

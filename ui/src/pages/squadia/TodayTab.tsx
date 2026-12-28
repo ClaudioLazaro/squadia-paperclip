@@ -21,7 +21,7 @@ export function TodayTab({ squadia }: { squadia: SquadiaController }) {
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className={CARD_CLS}>
           <div className="text-xs text-muted-foreground">Gasto Meta Ads ({metaPeriod})</div>
-          <div className="mt-1 text-2xl font-bold">
+          <div className="squadia-metric-cyan mt-1 text-2xl font-bold">
             {metaInsights ? formatBRL(metaInsights.spend) : "—"}
           </div>
           <div className="text-xs text-muted-foreground">
@@ -30,14 +30,14 @@ export function TodayTab({ squadia }: { squadia: SquadiaController }) {
         </div>
         <div className={CARD_CLS}>
           <div className="text-xs text-muted-foreground">Cliques &amp; CTR</div>
-          <div className="mt-1 text-2xl font-bold">{metaInsights ? metaInsights.clicks : "—"}</div>
+          <div className="squadia-metric-blue mt-1 text-2xl font-bold">{metaInsights ? metaInsights.clicks : "—"}</div>
           <div className="text-xs text-muted-foreground">
             {metaInsights ? `CTR ${metaInsights.ctr.toFixed(2)}%` : "Métrica ao vivo"}
           </div>
         </div>
         <div className={CARD_CLS}>
           <div className="text-xs text-muted-foreground">Leads / Conversas</div>
-          <div className="mt-1 text-2xl font-bold">{metaInsights ? metaInsights.leads : "—"}</div>
+          <div className="squadia-metric-violet mt-1 text-2xl font-bold">{metaInsights ? metaInsights.leads : "—"}</div>
           <div className="text-xs text-muted-foreground">
             {metaInsights && metaInsights.leads > 0
               ? `CPL ${formatBRL(metaInsights.cpl)}`
@@ -46,7 +46,7 @@ export function TodayTab({ squadia }: { squadia: SquadiaController }) {
         </div>
         <div className={CARD_CLS}>
           <div className="text-xs text-muted-foreground">Canais Conectados</div>
-          <div className="mt-1 text-2xl font-bold">
+          <div className="squadia-metric-cyan mt-1 text-2xl font-bold">
             {st ? `${st.connectedCount} / ${st.totalCount}` : "0 / 5"}
           </div>
           <div className="text-xs text-muted-foreground">Meta, WhatsApp, Ads, GA4 e CRM</div>
@@ -60,10 +60,8 @@ export function TodayTab({ squadia }: { squadia: SquadiaController }) {
             <article key={sp.slug} className={`${CARD_CLS} flex flex-col justify-between gap-3`}>
               <div className="space-y-2">
                 <div className="flex items-center gap-2.5">
-                  <div
-                    className={`flex size-9 shrink-0 items-center justify-center rounded-lg text-xs font-bold text-white ${sp.color}`}
-                  >
-                    {sp.initials}
+                  <div className="squadia-agent-tile size-10">
+                    <img src={sp.icon} alt="" />
                   </div>
                   <div className="min-w-0">
                     <div className="truncate text-sm font-semibold">{sp.name}</div>
@@ -109,7 +107,7 @@ export function TodayTab({ squadia }: { squadia: SquadiaController }) {
                 key={pb.title}
                 type="button"
                 onClick={() => void handleDispatchPlaybook(pb.title, pb.desc, pb.agentRole)}
-                className="rounded-xl border border-border bg-background p-3.5 text-left transition hover:border-indigo-500"
+                className="squadia-quick-card rounded-xl border bg-card p-3.5 text-left"
               >
                 <div className="text-sm font-semibold">{pb.title}</div>
                 <div className="text-xs text-muted-foreground">{pb.subtitle}</div>
@@ -120,9 +118,9 @@ export function TodayTab({ squadia }: { squadia: SquadiaController }) {
 
         <div className={`${CARD_CLS} flex flex-col justify-between gap-4`}>
           <div className="space-y-2">
-            <h2 className="text-base font-semibold">Todo o poder do Paperclip</h2>
+            <h2 className="text-base font-semibold">Todo o poder da plataforma</h2>
             <p className="text-xs text-muted-foreground">
-              Sua jornada guiada vive aqui, e todos os recursos avançados do Paperclip estão a 1 clique:
+              Sua jornada guiada vive aqui, e todos os recursos avançados da SquadIA estão a 1 clique:
             </p>
           </div>
           <div className="flex flex-col gap-2">

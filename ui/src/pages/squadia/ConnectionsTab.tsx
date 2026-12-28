@@ -18,7 +18,7 @@ function OAuthLink({ url }: { url: string }) {
       href={url}
       target="_blank"
       rel="noreferrer"
-      className="inline-block text-xs font-medium text-indigo-600 underline dark:text-indigo-300"
+      className="squadia-brand-link inline-block text-xs font-medium underline"
     >
       Abrir janela de autorização
     </a>
@@ -356,7 +356,7 @@ export function ConnectionsTab({ squadia }: { squadia: SquadiaController }) {
               {testingProvider === "crm" ? "Testando..." : "Testar"}
             </Button>
             <Button variant="outline" size="sm" onClick={() => navigate("/apps")}>
-              +100 Plugins Paperclip
+              +100 Plugins e integrações
             </Button>
           </div>
 

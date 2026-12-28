@@ -1,16 +1,16 @@
 <!DOCTYPE html>
-<html lang="en" class="dark" data-ui-refresh>
+<html lang="pt-BR" class="dark" data-ui-refresh>
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#212220" />
-    <meta name="apple-mobile-web-app-title" content="Paperclip" />
-    <title>Paperclip</title>
+    <meta name="theme-color" content="#0B101C" />
+    <meta name="apple-mobile-web-app-title" content="SquadIA" />
+    <title>SquadIA — Agência de Inteligência Operacional</title>
     <!-- PAPERCLIP_OPEN_GRAPH_START -->
     <meta property="og:type" content="website" />
-    <meta property="og:site_name" content="Paperclip" />
-    <meta property="og:title" content="Paperclip" />
-    <meta property="og:description" content="Control plane for AI-agent companies." />
+    <meta property="og:site_name" content="SquadIA" />
+    <meta property="og:title" content="SquadIA" />
+    <meta property="og:description" content="Agência de inteligência operacional." />
     <meta property="og:image" content="/og-card.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
@@ -35,13 +35,10 @@
         try {
           const refreshed = window.localStorage.getItem("paperclip.legacy-ui") !== "true";
           document.documentElement.toggleAttribute("data-ui-refresh", refreshed);
-          const darkThemeColor = refreshed ? "#212220" : "#18181b";
+          const darkThemeColor = "#0B101C";
           const stored = window.localStorage.getItem(key);
-          const prefersDark =
-            typeof window.matchMedia === "function" &&
-            window.matchMedia("(prefers-color-scheme: dark)").matches;
-          const fallback = prefersDark ? "dark" : "light";
-          const theme = stored === "light" || stored === "dark" ? stored : fallback;
+          // SquadIA is dark-first; keep a stored user choice when present.
+          const theme = stored === "light" || stored === "dark" ? stored : "dark";
           const isDark = theme === "dark";
           document.documentElement.classList.toggle("dark", isDark);
           document.documentElement.style.colorScheme = isDark ? "dark" : "light";
@@ -63,14 +60,14 @@
     <section id="paperclip-startup" role="status" aria-live="polite" hidden>
       <div class="mx-auto flex min-h-screen max-w-2xl flex-col justify-center space-y-4 px-4 py-10">
         <div>
-          <h1 id="paperclip-startup-title" class="text-lg font-semibold">Paperclip couldn’t start</h1>
+          <h1 id="paperclip-startup-title" class="text-lg font-semibold">O SquadIA não conseguiu iniciar</h1>
           <p id="paperclip-startup-message" class="mt-1 text-sm text-muted-foreground">
-            Part of the app failed to load. Check your connection and reload this page to try again.
+            Parte do app falhou ao carregar. Verifique sua conexão e recarregue a página para tentar novamente.
           </p>
         </div>
         <div>
           <button id="paperclip-startup-reload" type="button" class="inline-flex items-center rounded-md border border-input bg-background px-3 py-1.5 text-sm font-medium shadow-sm hover:bg-accent hover:text-accent-foreground">
-            Reload page
+            Recarregar página
           </button>
         </div>
       </div>
@@ -96,8 +93,8 @@
         };
         const onFailure = () => {
           if (finished()) return cleanup();
-          title.textContent = "Paperclip couldn’t start";
-          message.textContent = "Part of the app failed to load. Check your connection and reload this page to try again.";
+          title.textContent = "O SquadIA não conseguiu iniciar";
+          message.textContent = "Parte do app falhou ao carregar. Verifique sua conexão e recarregue a página para tentar novamente.";
           notice.hidden = false;
         };
         const onError = (event) => {
@@ -111,8 +108,8 @@
         const timer = setTimeout(() => {
           if (finished()) return cleanup();
           if (!notice.hidden) return;
-          title.textContent = "Paperclip is taking longer to load";
-          message.textContent = "You can keep waiting, or reload this page to try again.";
+          title.textContent = "O SquadIA está demorando para carregar";
+          message.textContent = "Você pode continuar aguardando ou recarregar a página para tentar novamente.";
           notice.hidden = false;
         }, 30_000);
         window.addEventListener("error", onError, true);

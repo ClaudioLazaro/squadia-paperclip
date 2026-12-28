@@ -52,7 +52,7 @@ export function WhatsAppTab({ squadia }: { squadia: SquadiaController }) {
                 key={key}
                 type="button"
                 onClick={() => applyWhatsAppPreset(key)}
-                className="rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-1 text-xs font-medium text-indigo-700 dark:text-indigo-300"
+                className="squadia-brand-pill rounded-full px-2.5 py-1 text-xs font-medium"
               >
                 {key === "boas-vindas" ? "Boas-vindas" : `Follow-up ${key.toUpperCase()}`}
               </button>

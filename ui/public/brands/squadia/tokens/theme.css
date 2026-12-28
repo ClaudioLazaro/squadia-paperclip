@@ -1,0 +1,13 @@
+:root {
+  --squadia-night: #0B101C;
+  --squadia-surface: #141D2D;
+  --squadia-panel: #1B293A;
+  --squadia-cyan: #59E4EA;
+  --squadia-blue: #5C94F2;
+  --squadia-violet: #A36AF1;
+  --squadia-white: #F4F7FC;
+  --squadia-muted: #A9B6CA;
+  --squadia-border: #30445A;
+  --squadia-gradient: linear-gradient(135deg, var(--squadia-cyan), var(--squadia-blue), var(--squadia-violet));
+  --squadia-font: Inter, system-ui, sans-serif;
+}

@@ -149,6 +149,12 @@ function makeCompanyPatternDataUrl(seed: string, logicalSize = 22, cellSize = 2)
   return canvas.toDataURL("image/png");
 }
 
+const SQUADIA_BRAND_ICON = "/brands/squadia/app-icon.svg";
+
+function isSquadiaCompany(companyName: string): boolean {
+  return companyName.trim().toLowerCase() === "squadia";
+}
+
 export function CompanyPatternIcon({
   companyName,
   logoUrl,
@@ -157,13 +163,17 @@ export function CompanyPatternIcon({
 }: CompanyPatternIconProps) {
   const initial = companyName.trim().charAt(0).toUpperCase() || "?";
   const [imageError, setImageError] = useState(false);
+  // The product brand ships with its official icon; use it as the default
+  // mark for the SquadIA workspace until the company uploads a custom logo.
+  const effectiveLogoUrl =
+    logoUrl?.trim() || (isSquadiaCompany(companyName) ? SQUADIA_BRAND_ICON : null);
   const logo =
-    !imageError && typeof logoUrl === "string" && logoUrl.trim().length > 0
-      ? withAssetThumbnailSize(logoUrl, COMPANY_LOGO_THUMBNAIL_PX)
+    !imageError && effectiveLogoUrl
+      ? withAssetThumbnailSize(effectiveLogoUrl, COMPANY_LOGO_THUMBNAIL_PX)
       : null;
   useEffect(() => {
     setImageError(false);
-  }, [logoUrl]);
+  }, [effectiveLogoUrl]);
   const patternDataUrl = useMemo(
     () => makeCompanyPatternDataUrl(companyName.trim().toLowerCase()),
     [companyName],

@@ -25,4 +25,15 @@ describe("CompanyPatternIcon", () => {
     );
     expect(container.querySelector("img")!.getAttribute("src")).toBe("https://cdn.example.test/logo.png");
   });
+
+  it("uses the official SquadIA mark for the SquadIA workspace by default", () => {
+    const container = document.createElement("div");
+    container.innerHTML = renderToStaticMarkup(<CompanyPatternIcon companyName="SquadIA" />);
+    expect(container.querySelector("img")!.getAttribute("src")).toBe("/brands/squadia/app-icon.svg");
+
+    container.innerHTML = renderToStaticMarkup(
+      <CompanyPatternIcon companyName="SquadIA" logoUrl="/api/assets/logo-1/content" />,
+    );
+    expect(container.querySelector("img")!.getAttribute("src")).toBe("/api/assets/logo-1/content?size=128");
+  });
 });

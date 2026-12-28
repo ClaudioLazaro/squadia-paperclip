@@ -5,8 +5,8 @@ import type { SquadiaController } from "./useSquadia";
 
 function ScheduleStatusBadge({ status }: { status: string }) {
   const styles: Record<string, string> = {
-    pendente: "bg-amber-500/10 text-amber-700 dark:text-amber-300",
-    publicado: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+    pendente: "squadia-badge-pending",
+    publicado: "squadia-badge-published",
     erro: "bg-destructive/10 text-destructive",
     cancelado: "bg-muted text-muted-foreground",
   };
@@ -73,7 +73,7 @@ export function CampaignsTab({ squadia }: { squadia: SquadiaController }) {
       <div className={CARD_CLS}>
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-semibold">Criar Campanha na Meta Ads</h2>
-          <span className="rounded-full bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-700 dark:text-emerald-300">
+          <span className="squadia-badge-published rounded-full px-2.5 py-1 text-xs font-medium">
             Criada sempre em PAUSADO por segurança
           </span>
         </div>
@@ -157,8 +157,8 @@ export function CampaignsTab({ squadia }: { squadia: SquadiaController }) {
                       <span
                         className={`rounded-full px-2 py-0.5 font-medium ${
                           c.status === "ACTIVE"
-                            ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                            : "bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                            ? "squadia-badge-published"
+                            : "squadia-badge-pending"
                         }`}
                       >
                         {c.status === "ACTIVE" ? "ATIVA" : "PAUSADA"}
@@ -236,7 +236,7 @@ export function CampaignsTab({ squadia }: { squadia: SquadiaController }) {
                         )}
                       </div>
                       {confirmingId === c.id && (
-                        <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">
+                        <p className="squadia-metric-violet mt-1 text-xs">
                           Ativar inicia o investimento real desta campanha.
                         </p>
                       )}

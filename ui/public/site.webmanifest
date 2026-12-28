@@ -1,14 +1,14 @@
 {
   "id": "/",
-  "name": "Paperclip",
-  "short_name": "Paperclip",
-  "description": "AI-powered project management and agent coordination platform",
-  "start_url": "/",
+  "name": "SquadIA — Agência de Inteligência Operacional",
+  "short_name": "SquadIA",
+  "description": "Agência de inteligência operacional com especialistas de IA para estratégia, aquisição, criação, vendas e operação.",
+  "start_url": "/squadia",
   "scope": "/",
   "display": "standalone",
   "orientation": "any",
-  "theme_color": "#18181b",
-  "background_color": "#18181b",
+  "theme_color": "#0B101C",
+  "background_color": "#0B101C",
   "icons": [
     {
       "src": "/android-chrome-192x192.png",

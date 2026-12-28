@@ -1,0 +1,34 @@
+{
+  "brand": "SquadIA",
+  "colors": {
+    "night": "#0B101C",
+    "surface": "#141D2D",
+    "panel": "#1B293A",
+    "cyan": "#59E4EA",
+    "blue": "#5C94F2",
+    "violet": "#A36AF1",
+    "white": "#F4F7FC",
+    "muted": "#A9B6CA",
+    "border": "#30445A"
+  },
+  "gradient": {
+    "angle": 135,
+    "stops": [
+      "#59E4EA",
+      "#5C94F2",
+      "#A36AF1"
+    ]
+  },
+  "typography": {
+    "family": "Inter",
+    "weights": [
+      400,
+      700
+    ]
+  },
+  "radius": {
+    "sm": 8,
+    "md": 12,
+    "lg": 24
+  }
+}

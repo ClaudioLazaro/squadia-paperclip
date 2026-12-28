@@ -47,6 +47,7 @@ import {
 } from "./lib/local-operator";
 import "@mdxeditor/editor/style.css";
 import "./index.css";
+import "./squadia-brand.css";
 
 captureLocalOperatorToken();
 installLocalOperatorFetch();
