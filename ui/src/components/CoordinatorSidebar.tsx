@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Inbox, Boxes, CircleCheck, Compass, Database, Folder, History, LayoutDashboard, MessageCircle, MoreHorizontal, Network, Plus, Repeat, Search, Settings, SquarePen, Unplug, type LucideIcon } from "lucide-react";
+import { Inbox, Boxes, CircleCheck, Compass, Database, Folder, History, LayoutDashboard, MessageCircle, MoreHorizontal, Network, Plus, Repeat, Search, Settings, Sparkles, SquarePen, Unplug, type LucideIcon } from "lucide-react";
 import type { Agent, Issue, IssueSummary, Project } from "@paperclipai/shared";
 import { instanceSettingsApi } from "@/api/instanceSettings";
 import { queryKeys } from "@/lib/queryKeys";
@@ -334,6 +334,7 @@ export function CoordinatorSidebar({ children }: { children?: ReactNode }) {
         {newTaskButton}
         <div className="design-sidebar-primary mt-2">
           {responsibilitiesHome && <SidebarNavItem className="design-sidebar-item" to="/responsibilities" label="Dashboard" icon={Compass} />}
+          <SidebarNavItem className="design-sidebar-item" to="/squadia" label="Agência SquadIA" icon={Sparkles} />
           <SidebarNavItem className="design-sidebar-item" to="/chats" label="Chat" icon={MessageCircle} badge={unreadChatCount} badgeLabel="unread chats" />
           <div className="group/coordinator-new relative">
             <SidebarNavItem to="/issues" label="Tasks" icon={CircleCheck} className="design-sidebar-item pr-9" linkHandlers={tasksPrefetchHandlers} />

@@ -1,0 +1,50 @@
+import { Router, type NextFunction, type Request, type Response } from "express";
+import { registerCoreRoutes } from "./routes-core.js";
+import { registerMarketingRoutes } from "./routes-marketing.js";
+import { registerOAuthRoutes, timingSafeEquals } from "./routes-oauth.js";
+import { startScheduler } from "./scheduler.js";
+
+/** Routes that are authenticated by their own mechanism (OAuth state / webhook key). */
+const PUBLIC_PATHS = new Set([
+  "/webhooks/lead",
+  "/oauth/google/callback",
+  "/oauth/meta/callback",
+]);
+
+function sessionTokenGuard(req: Request, res: Response, next: NextFunction): void {
+  const expected = (process.env.SQUADIA_SESSION_TOKEN ?? "").trim();
+  if (!expected) {
+    next();
+    return;
+  }
+  if (PUBLIC_PATHS.has(req.path)) {
+    next();
+    return;
+  }
+  const provided = String(req.get("x-squadia-token") ?? req.query.token ?? "").trim();
+  if (!provided || !timingSafeEquals(provided, expected)) {
+    res.status(401).json({ error: "Sessão SquadIA inválida ou expirada." });
+    return;
+  }
+  next();
+}
+
+export function squadiaRoutes() {
+  const router = Router();
+  router.use(sessionTokenGuard);
+  registerCoreRoutes(router);
+  registerOAuthRoutes(router);
+  registerMarketingRoutes(router);
+  startScheduler();
+  return router;
+}
+
+export type {
+  BusinessContextForm,
+  IntegrationsConfig,
+  Ga4Config,
+  GoogleAdsConfig,
+  MetaConfig,
+  OAuthConfig,
+  WhatsAppConfig,
+} from "./types.js";

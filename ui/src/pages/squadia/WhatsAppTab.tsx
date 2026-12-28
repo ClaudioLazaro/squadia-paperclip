@@ -1,0 +1,215 @@
+import type { LeadStatus } from "@/api/squadia";
+import { Button } from "@/components/ui/button";
+import { CARD_CLS, INPUT_CLS, LABEL_CLS } from "./constants";
+import type { SquadiaController } from "./useSquadia";
+
+const LEAD_STATUS_OPTIONS: Array<{ value: LeadStatus; label: string }> = [
+  { value: "novo", label: "Novo" },
+  { value: "em_atendimento", label: "Em atendimento" },
+  { value: "qualificado", label: "Qualificado" },
+  { value: "ganho", label: "Ganho" },
+  { value: "perdido", label: "Perdido" },
+];
+
+export function WhatsAppTab({ squadia }: { squadia: SquadiaController }) {
+  const {
+    waTo,
+    setWaTo,
+    waMessage,
+    setWaMessage,
+    waTemplate,
+    setWaTemplate,
+    waTemplates,
+    handleLoadTemplates,
+    handleSendWhatsApp,
+    applyWhatsAppPreset,
+    leads,
+    leadForm,
+    setLeadForm,
+    savingLead,
+    handleCreateLead,
+    handleUpdateLeadStatus,
+  } = squadia;
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <form onSubmit={(e) => void handleSendWhatsApp(e)} className={`${CARD_CLS} space-y-3`}>
+          <h2 className="text-base font-semibold">Enviar Mensagem no WhatsApp</h2>
+          <div>
+            <label className={LABEL_CLS}>Número com DDD</label>
+            <input
+              className={INPUT_CLS}
+              required
+              placeholder="(11) 99999-8888"
+              value={waTo}
+              onChange={(e) => setWaTo(e.target.value)}
+            />
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {(["boas-vindas", "d1", "d3", "d7"] as const).map((key) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => applyWhatsAppPreset(key)}
+                className="rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-1 text-xs font-medium text-indigo-700 dark:text-indigo-300"
+              >
+                {key === "boas-vindas" ? "Boas-vindas" : `Follow-up ${key.toUpperCase()}`}
+              </button>
+            ))}
+          </div>
+          <div>
+            <label className={LABEL_CLS}>Mensagem</label>
+            <textarea
+              className={INPUT_CLS}
+              rows={4}
+              value={waMessage}
+              onChange={(e) => setWaMessage(e.target.value)}
+              placeholder="Digite sua mensagem..."
+            />
+          </div>
+          <div>
+            <label className={LABEL_CLS}>Template aprovado Meta (opcional)</label>
+            <input
+              className={INPUT_CLS}
+              placeholder="hello_world"
+              value={waTemplate}
+              onChange={(e) => setWaTemplate(e.target.value)}
+            />
+          </div>
+          <Button type="submit">Enviar pelo WhatsApp</Button>
+        </form>
+
+        <div className={`${CARD_CLS} space-y-3`}>
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-semibold">Templates Aprovados (Cloud API)</h2>
+            <Button variant="outline" size="sm" onClick={() => void handleLoadTemplates()}>
+              Carregar
+            </Button>
+          </div>
+          {waTemplates.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
+              Configure o WABA ID em Conexões para listar os templates aprovados da Meta.
+            </p>
+          ) : (
+            <ul className="space-y-2 text-xs">
+              {waTemplates.map((tpl) => (
+                <li key={`${tpl.name}-${tpl.language}`} className="flex items-center justify-between border-b border-border/60 pb-2">
+                  <span className="font-medium">{tpl.name}</span>
+                  <span className="text-muted-foreground">
+                    {tpl.status} · {tpl.language}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+
+      <div className={CARD_CLS}>
+        <div className="mb-3">
+          <h2 className="text-base font-semibold">Leads &amp; CRM</h2>
+          <p className="text-xs text-muted-foreground">
+            Adicione leads manualmente ou receba automaticamente pelo webhook configurado em Conexões &amp; Negócio.
+          </p>
+        </div>
+        <form onSubmit={(e) => void handleCreateLead(e)} className="mb-4 grid grid-cols-1 gap-2 md:grid-cols-5 md:items-end">
+          <div>
+            <label className={LABEL_CLS}>Nome</label>
+            <input
+              className={INPUT_CLS}
+              placeholder="Nome do lead"
+              value={leadForm.name}
+              onChange={(e) => setLeadForm({ ...leadForm, name: e.target.value })}
+            />
+          </div>
+          <div>
+            <label className={LABEL_CLS}>WhatsApp</label>
+            <input
+              className={INPUT_CLS}
+              placeholder="(11) 99999-8888"
+              value={leadForm.phone}
+              onChange={(e) => setLeadForm({ ...leadForm, phone: e.target.value })}
+            />
+          </div>
+          <div>
+            <label className={LABEL_CLS}>E-mail</label>
+            <input
+              className={INPUT_CLS}
+              type="email"
+              placeholder="lead@email.com"
+              value={leadForm.email}
+              onChange={(e) => setLeadForm({ ...leadForm, email: e.target.value })}
+            />
+          </div>
+          <div>
+            <label className={LABEL_CLS}>Mensagem / interesse</label>
+            <input
+              className={INPUT_CLS}
+              placeholder="Quer saber sobre..."
+              value={leadForm.message}
+              onChange={(e) => setLeadForm({ ...leadForm, message: e.target.value })}
+            />
+          </div>
+          <Button type="submit" disabled={savingLead}>
+            {savingLead ? "Salvando..." : "Adicionar lead"}
+          </Button>
+        </form>
+
+        {leads.length === 0 ? (
+          <p className="text-xs text-muted-foreground">Nenhum lead cadastrado ainda.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-border text-xs text-muted-foreground">
+                <tr>
+                  <th className="py-2 pr-3">Lead</th>
+                  <th className="py-2 pr-3">Contato</th>
+                  <th className="py-2 pr-3">Origem</th>
+                  <th className="py-2 pr-3">Recebido</th>
+                  <th className="py-2">Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {leads.map((lead) => (
+                  <tr key={lead.id} className="border-b border-border/60">
+                    <td className="py-2 pr-3">
+                      <div className="font-medium">{lead.name || "Sem nome"}</div>
+                      {lead.message && (
+                        <div className="text-xs text-muted-foreground">{lead.message}</div>
+                      )}
+                    </td>
+                    <td className="py-2 pr-3 text-xs">
+                      {lead.phone && <div>{lead.phone}</div>}
+                      {lead.email && <div className="text-muted-foreground">{lead.email}</div>}
+                    </td>
+                    <td className="py-2 pr-3 text-xs text-muted-foreground">{lead.source}</td>
+                    <td className="py-2 pr-3 text-xs text-muted-foreground">
+                      {new Date(lead.createdAt).toLocaleString("pt-BR")}
+                    </td>
+                    <td className="py-2">
+                      <select
+                        aria-label={`Status do lead ${lead.name || lead.id}`}
+                        className="rounded-lg border border-input bg-background px-2 py-1 text-xs"
+                        value={lead.status}
+                        onChange={(e) =>
+                          void handleUpdateLeadStatus(lead.id, e.target.value as LeadStatus)
+                        }
+                      >
+                        {LEAD_STATUS_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

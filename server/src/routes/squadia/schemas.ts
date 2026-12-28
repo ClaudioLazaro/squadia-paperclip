@@ -1,0 +1,164 @@
+import { z } from "zod";
+import { SquadiaError } from "./errors.js";
+
+function parseWith<T>(schema: z.ZodType<T>, input: unknown): T {
+  const result = schema.safeParse(input ?? {});
+  if (!result.success) {
+    const issue = result.error.issues[0];
+    const path = issue.path.join(".");
+    throw new SquadiaError(
+      400,
+      `Dados inválidos${path ? ` (${path})` : ""}: ${issue.message ?? "verifique os campos enviados"}`,
+    );
+  }
+  return result.data;
+}
+
+export const businessContextSchema = z.object({
+  businessName: z.string().max(300).optional(),
+  segment: z.string().max(500).optional(),
+  description: z.string().max(2000).optional(),
+  differential: z.string().max(1000).optional(),
+  toneOfVoice: z.string().max(500).optional(),
+  avoidInCommunication: z.string().max(500).optional(),
+  goal90Days: z.string().max(1000).optional(),
+  idealCustomer: z.string().max(1000).optional(),
+  location: z.string().max(500).optional(),
+  painPoints: z.string().max(2000).optional(),
+  mainDesire: z.string().max(1000).optional(),
+  mainOfferName: z.string().max(300).optional(),
+  mainOfferPromise: z.string().max(1000).optional(),
+  mainOfferDeliverables: z.string().max(2000).optional(),
+  mainOfferPrice: z.string().max(300).optional(),
+  mainOfferGuarantee: z.string().max(500).optional(),
+  salesProcess: z.string().max(1000).optional(),
+  objections: z.string().max(1000).optional(),
+  socialProof: z.string().max(1000).optional(),
+  ctaDefault: z.string().max(500).optional(),
+});
+
+export const metaValuesSchema = z.object({
+  accessToken: z.string().optional(),
+  adAccountId: z.string().optional(),
+  pageId: z.string().optional(),
+  pixelId: z.string().optional(),
+  instagramAccountId: z.string().optional(),
+});
+
+export const whatsappValuesSchema = z.object({
+  provider: z.enum(["cloud_api", "evolution"]).optional(),
+  accessToken: z.string().optional(),
+  phoneNumberId: z.string().optional(),
+  wabaId: z.string().optional(),
+  evolutionUrl: z.string().optional(),
+  evolutionApiKey: z.string().optional(),
+  evolutionInstance: z.string().optional(),
+});
+
+export const googleAdsValuesSchema = z.object({
+  customerId: z.string().optional(),
+  developerToken: z.string().optional(),
+  accessToken: z.string().optional(),
+  refreshToken: z.string().optional(),
+  loginCustomerId: z.string().optional(),
+});
+
+export const ga4ValuesSchema = z.object({
+  propertyId: z.string().optional(),
+  measurementId: z.string().optional(),
+  accessToken: z.string().optional(),
+  refreshToken: z.string().optional(),
+});
+
+export const crmValuesSchema = z.object({
+  provider: z.enum(["webhook", "hubspot", "rdstation"]).optional(),
+  apiKey: z.string().optional(),
+  webhookUrl: z.string().optional(),
+});
+
+export const oauthGoogleValuesSchema = z.object({
+  clientId: z.string().optional(),
+  clientSecret: z.string().optional(),
+});
+
+export const oauthMetaValuesSchema = z.object({
+  appId: z.string().optional(),
+  appSecret: z.string().optional(),
+});
+
+export const integrationPayloadSchema = z.object({
+  provider: z.string().min(1),
+  values: z.record(z.string(), z.unknown()).optional(),
+});
+
+export const providerTestSchema = z.object({
+  provider: z.string().min(1),
+});
+
+export const leadInputSchema = z
+  .object({
+    name: z.string().max(200).optional(),
+    phone: z.string().max(40).optional(),
+    email: z.string().max(200).optional(),
+    source: z.string().max(100).optional(),
+    message: z.string().max(2000).optional(),
+  })
+  .refine((v) => Boolean((v.phone ?? "").trim() || (v.email ?? "").trim() || (v.name ?? "").trim()), {
+    message: "Informe ao menos nome, telefone ou e-mail do lead.",
+  });
+
+export const leadStatusSchema = z.object({
+  status: z.enum(["novo", "em_atendimento", "qualificado", "ganho", "perdido"]),
+});
+
+export const metaCampaignSchema = z.object({
+  name: z.string().trim().min(1, "Informe um nome para a campanha.").max(200),
+  objective: z.string().max(60).optional(),
+  dailyBudgetBrl: z.number().nonnegative().optional(),
+});
+
+export const campaignStatusSchema = z.object({
+  active: z.boolean(),
+});
+
+export const campaignBudgetSchema = z.object({
+  dailyBudgetBrl: z.number(),
+});
+
+export const instagramPublishSchema = z.object({
+  imageUrl: z.string().min(1, "Informe uma URL pública válida para a imagem."),
+  caption: z.string().max(2200).optional(),
+});
+
+export const instagramScheduleSchema = z.object({
+  imageUrl: z.string().min(1, "Informe uma URL pública válida para a imagem."),
+  caption: z.string().max(2200).optional(),
+  scheduledAt: z.string().min(1, "Informe data e hora do agendamento."),
+});
+
+export const whatsappSendSchema = z.object({
+  to: z.string().min(1, "Informe um número de WhatsApp válido com DDD."),
+  message: z.string().max(4096).optional(),
+  templateName: z.string().nullable().optional(),
+  languageCode: z.string().optional(),
+});
+
+export const reportGenerateSchema = z.object({
+  datePreset: z.string().optional(),
+});
+
+export const oauthGoogleStartSchema = z.object({
+  service: z.enum(["google_ads", "ga4"]),
+});
+
+export const openUrlSchema = z.object({
+  url: z.string().min(1, "Informe a URL."),
+});
+
+export function parseBusinessContext(input: unknown) {
+  return parseWith(businessContextSchema, input);
+}
+
+export function parseBody<T>(schema: z.ZodType<T>, input: unknown): T {
+  return parseWith(schema, input);
+}
