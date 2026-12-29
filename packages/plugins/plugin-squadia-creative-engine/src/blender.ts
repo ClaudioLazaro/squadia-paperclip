@@ -2,6 +2,7 @@ import { copyFile, mkdir, readdir, readFile, stat, writeFile } from "node:fs/pro
 import path from "node:path";
 import type { ComponentManager } from "./components.js";
 import { CreativeError, errorMessageOf } from "./errors.js";
+import { getFfmpegCapabilities, selectEncoders } from "./media.js";
 import { mimeForExtension, newId, safeSegment, sanitizeFilename } from "./paths.js";
 import { runProcess } from "./process-runner.js";
 import type { JsonObject } from "./types.js";
@@ -1006,29 +1007,52 @@ export async function encodeBlenderAnimationFrames(
 ): Promise<{ outputPath: string; bytes: number; frames: number }> {
   if (frames.length === 0) throw new CreativeError("blender_no_frames", "Nenhum frame renderizado pelo Blender.");
   const ffmpeg = await components.ensureBinary("ffmpeg", { signal: options.signal });
+  const capabilities = await getFfmpegCapabilities(ffmpeg.path);
+  const primaryEncoder = selectEncoders(capabilities, { format: "mp4", quality: "standard", hardwareAcceleration: "auto" });
+  let softwareEncoder: typeof primaryEncoder | null = null;
+  try {
+    softwareEncoder = selectEncoders(capabilities, { format: "mp4", quality: "standard", hardwareAcceleration: "none" });
+  } catch {
+    softwareEncoder = null;
+  }
+  const encodersToTry = primaryEncoder.hardwareAccelerated && softwareEncoder && softwareEncoder.videoEncoder !== primaryEncoder.videoEncoder
+    ? [primaryEncoder, softwareEncoder]
+    : [primaryEncoder];
   const dir = path.dirname(frames[0]!);
   const pattern = path.join(dir, "frame_%04d.png");
   // Blender names frames frame_0001.png; verify numbering before starting.
   const firstNum = Number(/frame_(\d+)\.png$/.exec(path.basename(frames[0]!))?.[1] ?? "1");
   const startNumber = Number.isFinite(firstNum) ? firstNum : 1;
-  const args = [
-    "-y", "-hide_banner", "-loglevel", "error",
-    "-framerate", String(fps),
-    "-start_number", String(startNumber),
-    "-i", pattern,
-    "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p",
-    "-movflags", "+faststart",
-    outputPath,
-  ];
   await options.onProgress?.(80, "Codificando animação Blender");
-  const result = await runProcess(ffmpeg.path, args, {
-    cwd: options.workDir ?? dir,
-    timeoutMs: 10 * 60_000,
-    signal: options.signal,
-    maxOutputBytes: 256 * 1024,
-  });
-  if (result.exitCode !== 0) {
-    throw new CreativeError("blender_encode_failed", `FFmpeg falhou ao codificar frames do Blender: ${(result.stderr || result.stdout).slice(0, 400)}`);
+  let lastFailure = "erro desconhecido";
+  for (const encoder of encodersToTry) {
+    const qualityArgs = [...encoder.qualityArgs];
+    if (!qualityArgs.includes("-pix_fmt") && encoder.videoCodecName !== "mpeg4") qualityArgs.push("-pix_fmt", "yuv420p");
+    const args = [
+      "-y", "-hide_banner", "-loglevel", "error",
+      "-framerate", String(fps),
+      "-start_number", String(startNumber),
+      "-i", pattern,
+      "-c:v", encoder.videoEncoder, ...qualityArgs,
+      "-movflags", "+faststart",
+      outputPath,
+    ];
+    const result = await runProcess(ffmpeg.path, args, {
+      cwd: options.workDir ?? dir,
+      timeoutMs: 10 * 60_000,
+      signal: options.signal,
+      maxOutputBytes: 256 * 1024,
+    });
+    if (result.exitCode === 0) {
+      lastFailure = "";
+      break;
+    }
+    lastFailure = (result.stderr || result.stdout || `ffmpeg exit ${result.exitCode}`).slice(0, 400);
+  }
+  if (lastFailure) {
+    throw new CreativeError("blender_encode_failed", `FFmpeg falhou ao codificar frames do Blender: ${lastFailure}`, {
+      encodersTried: encodersToTry.map((entry) => entry.videoEncoder),
+    });
   }
   const info = await stat(outputPath);
   return { outputPath, bytes: info.size, frames: frames.length };

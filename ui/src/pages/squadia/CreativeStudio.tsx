@@ -1417,6 +1417,18 @@ export function CreativeStudio() {
                       </p>
                     </div>
                   </div>
+                ) : creationOutcome === "failed" || creationOutcome === "canceled" ? (
+                  <div className="flex items-start gap-2.5 rounded-xl border border-red-500/30 bg-red-500/10 p-3.5">
+                    <AlertTriangle className="mt-0.5 size-5 shrink-0 text-red-400" />
+                    <div>
+                      <h3 className="text-sm font-semibold text-red-300">
+                        {creationOutcome === "canceled" ? tr("Criação cancelada.") : tr("Não foi possível concluir a criação.")}
+                      </h3>
+                      <p className="text-xs text-muted-foreground">
+                        {String(creationResult.message ?? creationResult.reason ?? tr("Erro inesperado ao produzir a peça."))}
+                      </p>
+                    </div>
+                  </div>
                 ) : (
                   <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5">
                     <AlertTriangle className="mt-0.5 size-5 shrink-0 text-amber-400" />
@@ -1504,18 +1516,25 @@ export function CreativeStudio() {
                         <Wand2 className="mr-1.5 size-3.5" /> {tr("Pedir ajuste à IA")}
                       </Button>
                     </div>
-                    <button type="button" onClick={() => void deleteRun(creationRunId)} className="text-[11px] text-muted-foreground hover:text-red-400">
-                      {tr("Excluir esta criação")}
-                    </button>
-                    {creationOutcome !== "delivered" && (
-                      <button
-                        type="button"
-                        onClick={() => setAdjustPrompt(creationSuggestions.length > 0 ? `Incorpore as correções sugeridas pela revisão: ${creationSuggestions.slice(0, 3).join("; ")}` : "Aumente o contraste e a legibilidade e deixe o texto principal mais claro.")}
-                        className="text-[11px] text-[color:var(--squadia-blue)] hover:underline"
-                      >
-                        {tr("Usar sugestões da revisão automática")}
+                    <div className="flex flex-wrap items-center gap-3">
+                      <button type="button" onClick={() => void deleteRun(creationRunId)} className="text-[11px] text-muted-foreground hover:text-red-400">
+                        {tr("Excluir esta criação")}
                       </button>
-                    )}
+                      {(creationOutcome === "failed" || creationOutcome === "canceled") && (
+                        <Button size="sm" variant="outline" onClick={() => void startCreation("Tente novamente mantendo o mesmo pedido original.")} disabled={creating}>
+                          <RefreshCw className="mr-1.5 size-3.5" /> {tr("Tentar novamente com IA")}
+                        </Button>
+                      )}
+                      {creationOutcome !== "delivered" && creationOutcome !== "failed" && creationOutcome !== "canceled" && (
+                        <button
+                          type="button"
+                          onClick={() => setAdjustPrompt(creationSuggestions.length > 0 ? `Incorpore as correções sugeridas pela revisão: ${creationSuggestions.slice(0, 3).join("; ")}` : "Aumente o contraste e a legibilidade e deixe o texto principal mais claro.")}
+                          className="text-[11px] text-[color:var(--squadia-blue)] hover:underline"
+                        >
+                          {tr("Usar sugestões da revisão automática")}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )}
               </section>

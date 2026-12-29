@@ -14,6 +14,7 @@ import { CreativeError, errorMessageOf } from "./errors.js";
 import { BUNDLED_FONTS, bundledFontDir, resolveBundledFontFamily } from "./fonts.js";
 import { newId, nowIso, safeSegment } from "./paths.js";
 import { spawnProcess } from "./process-runner.js";
+import { getFfmpegCapabilities, selectEncoders } from "./media.js";
 import { applyEasing, type EasingName, type TransitionType } from "./timeline.js";
 import type { JsonObject } from "./types.js";
 
@@ -1437,13 +1438,25 @@ export async function renderStudioVideo(
     );
   }
   const ffmpeg = await options.components.ensureBinary("ffmpeg", { signal: options.signal });
+  const capabilities = await getFfmpegCapabilities(ffmpeg.path);
+  const format = options.format ?? "mp4";
+  const quality = options.crf !== undefined ? (options.crf <= 20 ? "high" : options.crf >= 28 ? "draft" : "standard") : "standard";
+  const primaryEncoder = selectEncoders(capabilities, { format, quality, hardwareAcceleration: "auto" });
+  let softwareEncoder: typeof primaryEncoder | null = null;
+  try {
+    softwareEncoder = selectEncoders(capabilities, { format, quality, hardwareAcceleration: "none" });
+  } catch {
+    softwareEncoder = null;
+  }
+  const encodersToTry = primaryEncoder.hardwareAccelerated && softwareEncoder && softwareEncoder.videoEncoder !== primaryEncoder.videoEncoder
+    ? [primaryEncoder, softwareEncoder]
+    : [primaryEncoder];
   await mkdir(path.dirname(options.outputPath), { recursive: true });
   await mkdir(options.workDir, { recursive: true });
 
   const resolvedAudio = await resolveAudioInputs(doc, options.resolver, options.workDir, options.signal);
 
-  const format = options.format ?? "mp4";
-  const args = [
+  const baseArgs = [
     "-y",
     "-hide_banner",
     "-loglevel", "error",
@@ -1455,8 +1468,8 @@ export async function renderStudioVideo(
   const audioFilters: string[] = [];
   for (const [index, track] of resolvedAudio.entries()) {
     const startSec = Math.max(0, (track.startMs ?? 0) / 1000);
-    if (startSec > 0) args.push("-itsoffset", startSec.toFixed(3));
-    args.push("-i", track.path);
+    if (startSec > 0) baseArgs.push("-itsoffset", startSec.toFixed(3));
+    baseArgs.push("-i", track.path);
     const inputIndex = index + 1;
     const chain: string[] = [];
     const volume = Math.max(0, Math.min(2, track.volume ?? 1));
@@ -1469,35 +1482,28 @@ export async function renderStudioVideo(
     }
     audioFilters.push(`[${inputIndex}:a]${chain.length > 0 ? chain.join(",") : "anull"}[a${inputIndex}]`);
   }
-  args.push("-c:v", "libx264", "-preset", options.preset ?? "medium", "-crf", String(options.crf ?? 20), "-pix_fmt", "yuv420p");
-  if (resolvedAudio.length === 1) {
-    args.push("-map", "0:v:0", "-map", "1:a:0");
-    const only = audioFilters[0]!;
-    const filter = only.replace(/^\[1:a\]/, "").replace(/\[a1\]$/, "");
-    if (filter !== "anull") args.push("-filter:a", filter);
-    args.push("-c:a", "aac", "-b:a", "192k", "-shortest");
-  } else if (resolvedAudio.length > 1) {
-    const mixInputs = resolvedAudio.map((_, index) => `[a${index + 1}]`).join("");
-    const filterGraph = `${audioFilters.join(";")};${mixInputs}amix=inputs=${resolvedAudio.length}:duration=longest:dropout_transition=0:normalize=0[aout]`;
-    args.push("-filter_complex", filterGraph, "-map", "0:v:0", "-map", "[aout]", "-c:a", "aac", "-b:a", "192k", "-shortest");
-  }
-  if (format === "mp4" || format === "mov") args.push("-movflags", "+faststart");
-  if (format === "webm") {
-    args[args.indexOf("libx264")] = "libvpx-vp9";
-    args.push("-b:v", "0", "-crf", String(options.crf ?? 30));
-  }
-  args.push(options.outputPath);
 
-  const handle = spawnProcess(ffmpeg.path, args, {
-    cwd: options.workDir,
-    timeoutMs: Math.max(30_000, totalFrames * 250),
-    signal: options.signal,
-    maxOutputBytes: 256 * 1024,
-  });
-  let ffmpegError = "";
-  handle.result.then((r) => {
-    if (r.exitCode !== 0) ffmpegError = r.stderr || r.stdout || `ffmpeg exit ${r.exitCode}`;
-  }).catch(() => undefined);
+  const buildArgs = (encoder: typeof primaryEncoder): string[] => {
+    const args = [...baseArgs];
+    const qualityArgs = [...encoder.qualityArgs];
+    if (!qualityArgs.includes("-pix_fmt") && encoder.videoCodecName !== "mpeg4") qualityArgs.push("-pix_fmt", "yuv420p");
+    args.push("-c:v", encoder.videoEncoder, ...qualityArgs);
+    const audioCodec = encoder.audioEncoder || "aac";
+    if (resolvedAudio.length === 1) {
+      args.push("-map", "0:v:0", "-map", "1:a:0");
+      const only = audioFilters[0]!;
+      const filter = only.replace(/^\[1:a\]/, "").replace(/\[a1\]$/, "");
+      if (filter !== "anull") args.push("-filter:a", filter);
+      args.push("-c:a", audioCodec, "-b:a", "192k", "-shortest");
+    } else if (resolvedAudio.length > 1) {
+      const mixInputs = resolvedAudio.map((_, index) => `[a${index + 1}]`).join("");
+      const filterGraph = `${audioFilters.join(";")};${mixInputs}amix=inputs=${resolvedAudio.length}:duration=longest:dropout_transition=0:normalize=0[aout]`;
+      args.push("-filter_complex", filterGraph, "-map", "0:v:0", "-map", "[aout]", "-c:a", audioCodec, "-b:a", "192k", "-shortest");
+    }
+    if (format === "mp4" || format === "mov") args.push("-movflags", "+faststart");
+    args.push(options.outputPath);
+    return args;
+  };
 
   const missingAssets = new Set<string>();
   const missingFonts = new Set<string>();
@@ -1505,47 +1511,86 @@ export async function renderStudioVideo(
     ? async (source: StudioSourceRef, ctx: { layerId: string; timeMs: number; mediaType?: string }) => options.resolver!(source, ctx)
     : undefined;
 
-  try {
-    for (let frame = 0; frame < totalFrames; frame += 1) {
-      if (options.signal?.aborted) throw new CreativeError("job_canceled", "Exportação de vídeo cancelada");
-      const timeMs = (frame / fps) * 1000;
-      const rendered = await renderStudioFrame(doc, {
-        timeMs,
-        resolver: perLayerResolver,
-        format: "png",
-        signal: options.signal,
-      });
-      for (const m of rendered.missingAssets) missingAssets.add(m);
-      for (const m of rendered.missingFonts) missingFonts.add(m);
-      const canWrite = handle.stdin.write(rendered.buffer);
-      if (!canWrite) {
-        await new Promise<void>((resolve, reject) => {
-          const onDrain = () => { cleanup(); resolve(); };
-          const onError = (err: Error) => { cleanup(); reject(err); };
-          const onClose = () => { cleanup(); resolve(); };
-          const cleanup = () => {
-            handle.stdin.off("drain", onDrain);
-            handle.stdin.off("error", onError);
-            handle.child.off("close", onClose);
-          };
-          handle.stdin.once("drain", onDrain);
-          handle.stdin.once("error", onError);
-          handle.child.once("close", onClose);
+  const attemptEncode = async (encoder: typeof primaryEncoder, reportProgress: boolean): Promise<{ ok: boolean; error?: string; exitCode?: number | null }> => {
+    const handle = spawnProcess(ffmpeg.path, buildArgs(encoder), {
+      cwd: options.workDir,
+      timeoutMs: Math.max(30_000, totalFrames * 250),
+      signal: options.signal,
+      maxOutputBytes: 256 * 1024,
+    });
+    try {
+      for (let frame = 0; frame < totalFrames; frame += 1) {
+        if (options.signal?.aborted) throw new CreativeError("job_canceled", "Exportação de vídeo cancelada");
+        const timeMs = (frame / fps) * 1000;
+        const rendered = await renderStudioFrame(doc, {
+          timeMs,
+          resolver: perLayerResolver,
+          format: "png",
+          signal: options.signal,
         });
+        for (const m of rendered.missingAssets) missingAssets.add(m);
+        for (const m of rendered.missingFonts) missingFonts.add(m);
+        if (handle.stdin.destroyed || !handle.stdin.writable) break;
+        let writeError: Error | null = null;
+        try {
+          const canWrite = handle.stdin.write(rendered.buffer);
+          if (!canWrite) {
+            await new Promise<void>((resolve) => {
+              const onDrain = () => { cleanup(); resolve(); };
+              const onError = (err: Error) => { writeError = err; cleanup(); resolve(); };
+              const onClose = () => { cleanup(); resolve(); };
+              const cleanup = () => {
+                handle.stdin.off("drain", onDrain);
+                handle.stdin.off("error", onError);
+                handle.child.off("close", onClose);
+                handle.child.off("exit", onClose);
+                handle.child.off("error", onClose);
+              };
+              handle.stdin.once("drain", onDrain);
+              handle.stdin.once("error", onError);
+              handle.child.once("close", onClose);
+              handle.child.once("exit", onClose);
+              handle.child.once("error", onClose);
+            });
+          }
+        } catch (err) {
+          writeError = err instanceof Error ? err : new Error(String(err));
+        }
+        if (writeError) break;
+        if (reportProgress && frame % Math.max(1, Math.floor(totalFrames / 20)) === 0) {
+          await options.onProgress?.(Math.round((frame / totalFrames) * 90), `frame ${frame + 1}/${totalFrames}`);
+        }
       }
-      if (frame % Math.max(1, Math.floor(totalFrames / 20)) === 0) {
-        await options.onProgress?.(Math.round((frame / totalFrames) * 90), `frame ${frame + 1}/${totalFrames}`);
+      if (!handle.stdin.destroyed && handle.stdin.writable) handle.stdin.end();
+    } catch (err) {
+      handle.kill();
+      const failedResult = await handle.result.catch(() => null);
+      if (failedResult && failedResult.exitCode !== 0) {
+        return { ok: false, exitCode: failedResult.exitCode, error: (failedResult.stderr || failedResult.stdout || `ffmpeg exit ${failedResult.exitCode}`).slice(0, 400) };
       }
+      throw err;
     }
-    handle.stdin.end();
-  } catch (err) {
-    handle.kill();
-    throw err;
+    const result = await handle.result.catch((err) => ({ exitCode: -1, stderr: String(err), stdout: "" }));
+    if (result.exitCode !== 0) {
+      return { ok: false, exitCode: result.exitCode, error: (result.stderr || result.stdout || `ffmpeg exit ${result.exitCode}`).slice(0, 400) };
+    }
+    return { ok: true };
+  };
+
+  let lastFailure: { error?: string; exitCode?: number | null } = {};
+  let usedEncoder: typeof primaryEncoder | null = null;
+  for (const [index, candidate] of encodersToTry.entries()) {
+    const outcome = await attemptEncode(candidate, index === 0);
+    if (outcome.ok) {
+      usedEncoder = candidate;
+      break;
+    }
+    lastFailure = outcome;
   }
-  const result = await handle.result;
-  if (result.exitCode !== 0) {
-    throw new CreativeError("video_render_failed", `FFmpeg falhou ao codificar o vídeo: ${ffmpegError || result.stderr.slice(0, 400)}`, {
-      exitCode: result.exitCode,
+  if (!usedEncoder) {
+    throw new CreativeError("video_render_failed", `FFmpeg falhou ao codificar o vídeo: ${lastFailure.error ?? "erro desconhecido"}`, {
+      exitCode: lastFailure.exitCode,
+      encodersTried: encodersToTry.map((entry) => entry.videoEncoder),
     });
   }
   const bytes = (await import("node:fs/promises")).stat(options.outputPath).then((s) => s.size);
@@ -1562,7 +1607,7 @@ export async function renderStudioVideo(
     missingAssets: [...missingAssets],
     missingFonts: [...missingFonts],
     audioMuxed: resolvedAudio.length > 0,
-    hardwareEncoder: null,
+    hardwareEncoder: usedEncoder.hardwareAccelerated ? usedEncoder.videoEncoder : null,
   };
 }
 

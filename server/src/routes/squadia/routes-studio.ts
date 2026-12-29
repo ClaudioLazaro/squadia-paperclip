@@ -373,9 +373,29 @@ function inferCreativeKind(text: string): string {
   return "ad";
 }
 
-function kindDimensions(kind: string): { width: number; height: number; fps: number; durationMs: number } {
+function isVerticalPrompt(text: string): boolean {
+  return /\bvertical\b|9\s*[:x]\s*16|1080\s*[x×]\s*1920|reels?|stories|story|tiktok|shorts|status/.test(text.toLowerCase());
+}
+
+function requestedDurationMs(text: string, fallbackMs: number): number {
+  const match = /(\d+(?:[.,]\d+)?)\s*(?:s|seg|segundos?|seconds?)\b/i.exec(text);
+  if (!match) return fallbackMs;
+  const seconds = Number(match[1]!.replace(",", "."));
+  if (!Number.isFinite(seconds) || seconds <= 0) return fallbackMs;
+  return Math.round(Math.max(2, Math.min(20, seconds)) * 1000);
+}
+
+function kindDimensions(kind: string, text = ""): { width: number; height: number; fps: number; durationMs: number } {
   switch (kind) {
-    case "video": return { width: 1920, height: 1080, fps: 30, durationMs: 5000 };
+    case "video": {
+      const vertical = isVerticalPrompt(text);
+      return {
+        width: vertical ? 1080 : 1920,
+        height: vertical ? 1920 : 1080,
+        fps: 30,
+        durationMs: requestedDurationMs(text, 5000),
+      };
+    }
     case "story": return { width: 1080, height: 1920, fps: 30, durationMs: 5000 };
     case "banner": return { width: 1200, height: 628, fps: 30, durationMs: 1000 };
     case "thumbnail": return { width: 1280, height: 720, fps: 30, durationMs: 1000 };
@@ -474,7 +494,7 @@ export function registerStudioRoutes(router: Router, db?: Db): void {
         : adjustmentOfRunId && allowedKinds.includes(priorKind)
           ? priorKind
           : inferCreativeKind(`${objective} ${asString(merged.product)} ${asString(merged.offer)}`);
-      const dims = kindDimensions(kind);
+      const dims = kindDimensions(kind, objective);
       const quality = asString(body.quality) || "standard";
       const threshold = quality === "draft" ? 85 : quality === "premium" ? 91 : quality === "high" ? 90 : 88;
       const maxAttempts = quality === "draft" ? 1 : quality === "premium" ? 3 : 2;

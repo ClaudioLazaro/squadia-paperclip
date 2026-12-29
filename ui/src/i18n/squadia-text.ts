@@ -5,6 +5,10 @@ import { normalizeLocale } from "@/i18n/app";
 type Entry = { en: string; es: string };
 
 export const SQUADIA_TEXT: Record<string, Entry> = {
+  "Não foi possível concluir a criação.": { en: "Could not complete the creation.", es: "No fue posible completar la creación." },
+  "Criação cancelada.": { en: "Creation canceled.", es: "Creación cancelada." },
+  "Erro inesperado ao produzir a peça.": { en: "Unexpected error while producing the piece.", es: "Error inesperado al producir la pieza." },
+  "Tentar novamente com IA": { en: "Try again with AI", es: "Intentar de nuevo con IA" },
   "Excluir esta criação? Esta ação não pode ser desfeita.": { en: "Delete this creation? This action cannot be undone.", es: "¿Eliminar esta creación? Esta acción no se puede deshacer." },
   "Criação excluída.": { en: "Creation deleted.", es: "Creación eliminada." },
   "Excluir criação": { en: "Delete creation", es: "Eliminar creación" },
