@@ -55,7 +55,7 @@ function isPreviousServerStopCause(cause: string | null | undefined) {
   );
 }
 import { DispositionRecoveryProvider } from "../components/DispositionRecoveryNotice";
-import { AgentAvatar } from "@/components/AgentAvatar";
+import { AgentAvatar, squadiaAgentIconUrl } from "@/components/AgentAvatar";
 import { mergeComposerRunSettings, type ComposerRunSettings } from "@/components/task-chat/composer-run-settings";
 import { AgentIdentity } from "@/components/AgentIdentity";
 import { clearLegacyChatMessageRequests } from "@/lib/chat-message-request";
@@ -922,6 +922,9 @@ function AttributionAvatar({
     ? `${label}: ${actor.name} · via ${via}`
     : `${label}: ${actor.name}`;
   const testIdLabel = label.toLowerCase();
+  // SquadIA brand tiles fill their box (no transparent character padding), so
+  // they render in the 20px slot without the 24px offset used for characters.
+  const brandAgent = actor.kind === "agent" && squadiaAgentIconUrl(actor.name) !== null;
 
   return (
     <Tooltip>
@@ -929,13 +932,20 @@ function AttributionAvatar({
         <span
           aria-label={accessibleLabel}
           data-testid={`issue-${testIdLabel}-avatar`}
+          data-brand-agent={brandAgent || undefined}
           className={uiRefresh && actor.kind === "agent" ? "relative z-10 flex size-5 items-center justify-center" : undefined}
         >
           {actor.kind === "agent" ? (
             <AgentAvatar
               agent={actor}
               size={20}
-              className={uiRefresh && !actor.appearance?.customAvatarAssetId ? "size-6 [&>img]:-translate-y-px" : undefined}
+              className={
+                brandAgent
+                  ? "size-5"
+                  : uiRefresh && !actor.appearance?.customAvatarAssetId
+                    ? "size-6 [&>img]:-translate-y-px"
+                    : undefined
+              }
             />
           ) : (
             <Avatar size="xs" className="ring-2 ring-background">
@@ -1042,11 +1052,14 @@ function IssueAttributionByline({
     <AttributionAvatar label="Originating" actor={originator} via={originatorVia} />
   );
   const userFirst = uiRefresh && assignee?.kind === "agent" && originator?.kind === "user";
+  const hasBrandAgent = [assignee, originator].some(
+    (actor) => actor?.kind === "agent" && squadiaAgentIconUrl(actor.name) !== null,
+  );
 
   return (
     <TooltipProvider>
       <AvatarGroup
-        className="-space-x-1.5"
+        className={hasBrandAgent ? "space-x-1" : "-space-x-1.5"}
         aria-label="Task people"
         data-testid="issue-attribution-avatar-stack"
       >
