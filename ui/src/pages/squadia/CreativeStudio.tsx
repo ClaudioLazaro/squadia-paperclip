@@ -464,11 +464,14 @@ export function CreativeStudio() {
       setDirty(false);
       setRenderJob(null);
       setRenderPreview(null);
+      setNotice(null);
       setTab("advanced");
     } catch (err) {
-      showNotice("err", errorMessage(err));
+      const message = errorMessage(err);
+      showNotice("err", message);
+      if (/não encontrado|not found/i.test(message)) void loadProjects();
     }
-  }, [companyId, showNotice]);
+  }, [companyId, loadProjects, showNotice]);
 
   const createProject = useCallback(async () => {
     if (!companyId) return;
@@ -927,6 +930,7 @@ export function CreativeStudio() {
             await openRun(creationRunId);
             if (latest) setSelectedRun(latest);
             void loadRuns();
+            void loadProjects();
             if (status === "succeeded") {
               if (latest?.run.status === "needs_revision" || latest?.run.status === "failed") {
                 showNotice("err", tr("A IA revisou a peça, mas ainda há pontos para ajustar. Veja as orientações abaixo e peça um ajuste."));
@@ -944,7 +948,7 @@ export function CreativeStudio() {
       })();
     }, 1200);
     return () => window.clearTimeout(timer);
-  }, [companyId, creating, creationJob, creationRunId, openRun, loadRuns, showNotice, tr]);
+  }, [companyId, creating, creationJob, creationRunId, openRun, loadRuns, loadProjects, showNotice, tr]);
 
   if (!companyId) {
     return <div className="p-8 text-sm text-muted-foreground">{tr("Selecione uma empresa para abrir o Creative Studio.")}</div>;
@@ -1198,13 +1202,26 @@ export function CreativeStudio() {
     if (!companyId) return;
     if (!window.confirm(tr("Excluir esta criação? Esta ação não pode ser desfeita."))) return;
     try {
+      const relatedRun = selectedRun?.run.id === runId ? selectedRun.run : runs.find((run) => run.id === runId);
+      const deletedProjectId = relatedRun?.projectId ?? null;
       await creativeStudioApi.deleteRun(companyId, runId);
       setRunPreview((current) => { if (current?.url) URL.revokeObjectURL(current.url); return null; });
       setSelectedRun((current) => (current?.run.id === runId ? null : current));
       setCreationRunId((current) => (current === runId ? null : current));
       setCreationJob(null);
       setCreating(false);
-      await loadRuns();
+      if (deletedProjectId && activeProject?.id === deletedProjectId) {
+        setActiveProject(null);
+        setDocument(null);
+        setSelectedLayerId(null);
+        setDirty(false);
+        setRenderJob(null);
+        setRenderPreview((current) => {
+          if (current?.url) URL.revokeObjectURL(current.url);
+          return null;
+        });
+      }
+      await Promise.all([loadRuns(), loadProjects()]);
       showNotice("ok", tr("Criação excluída."));
     } catch (err) {
       showNotice("err", errorMessage(err));
