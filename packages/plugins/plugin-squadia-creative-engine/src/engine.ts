@@ -1,10 +1,44 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { createServer as createNetServer, type AddressInfo } from "node:net";
 import sharp from "sharp";
-import { readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { ArtifactService, type ArtifactWithDelivery } from "./artifact-service.js";
+import { AssetLibraryService, ASSET_KINDS } from "./asset-library.js";
+import { runBlenderOperation, encodeBlenderAnimationFrames, blenderSceneSummary, type BlenderAssetRef, type BlenderOperation } from "./blender.js";
+import { describeGatewayProviders, providerTypeCatalog, listGatewayProviders, MultimodalProviderGateway, type GatewayInputAsset, type ExecuteOperationInput } from "./provider-gateway.js";
+import { detectHardwareProfile, buildCapabilityReport } from "./hardware.js";
+import {
+  executeProductionPipeline,
+  normalizeProductionBrief,
+  normalizeProductionSpec,
+  rankReferenceAssets,
+  selectReferenceRole,
+  studioDocumentToSceneDocument,
+  type PipelineGeneratedAsset,
+  type PipelineReference,
+  type PipelineReviewOutcome,
+  type ProductionPipelineRuntime,
+} from "./pipeline.js";
+import {
+  defaultStudioTemplate,
+  editStudioLayers,
+  normalizeStudioDocument,
+  renderStudioFrame,
+  renderStudioVideo,
+  studioDocumentSummary,
+  studioFromOtio,
+  studioToOtio,
+  type StudioAssetResolver,
+  type StudioDocument,
+  type StudioLayerAction,
+  type StudioProjectKind,
+  type StudioSourceRef,
+} from "./studio.js";
+import { runProcessBuffer } from "./process-runner.js";
+
 import { buildArtDirection, normalizeArtDirectionPlan, artDirectionSummary, normalizeBrief, type ArtDirectionPlan } from "./art-direction.js";
 import { getBrandKit, setBrandKit } from "./brand.js";
 import { ComponentManager, probeBinaryVersion, resolvePlatformKey, type BinaryName, type ComponentCatalogEntry, type InstallProgress, type PlatformKey } from "./components.js";
@@ -24,7 +58,9 @@ import {
   DEFAULT_JOB_TIMEOUT_MS,
   DEFAULT_WAIT_MS,
   MAX_WAIT_MS,
+  PLUGIN_VERSION,
   TERMINAL_JOB_STATUSES,
+  TOOLS,
   type JobStatus,
 } from "./constants.js";
 import { parseMarkdownToDocument, renderDocument, type DocumentFormat, type DocumentModel, type DocumentSection } from "./documents.js";
@@ -76,11 +112,14 @@ import type {
   ArtDirectionRow,
   ArtifactRow,
   BrandKit,
+  CreativeAssetRow,
   CreativeDb,
   HostBridge,
   JsonObject,
   JobRow,
+  ProductionRunRow,
   RuntimeConfig,
+  StudioProjectRow,
   TemplateRow,
 } from "./types.js";
 import { validateArtifact as validateArtifactModule, type ValidationExpected, type ValidationReport } from "./validation.js";
@@ -168,14 +207,17 @@ function parseBrandRecord(raw: Record<string, unknown>): Partial<RuntimeConfig> 
   if (raw.comfyuiWorkflow && typeof raw.comfyuiWorkflow === "object") config.comfyuiWorkflow = raw.comfyuiWorkflow as JsonObject;
   if (raw.comfyuiCheckpoint !== undefined) config.comfyuiCheckpoint = String(raw.comfyuiCheckpoint);
   if (Array.isArray(raw.providers)) {
+    const kinds = ["image", "video", "tts", "stt", "vision", "design", "multimodal"];
+    const types = ["openai", "comfyui", "gemini", "google", "fal", "replicate", "runway", "canva", "penpot"];
     config.providers = raw.providers
       .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === "object" && !Array.isArray(entry)))
       .map((entry) => ({
         id: String(entry.id ?? ""),
         kind: String(entry.kind ?? "") as RuntimeConfig["providers"] extends Array<infer P> ? (P extends { kind: infer K } ? K : never) : never,
-        type: entry.type === "comfyui" ? "comfyui" : entry.type === "openai" ? "openai" : undefined,
+        type: types.includes(String(entry.type)) ? String(entry.type) as never : undefined,
         baseUrl: typeof entry.baseUrl === "string" ? entry.baseUrl : undefined,
         secretRef: entry.secretRef as RuntimeConfig["openaiApiKey"],
+        secretRefSecondary: entry.secretRefSecondary as RuntimeConfig["openaiApiKey"],
         model: typeof entry.model === "string" ? entry.model : undefined,
         voice: typeof entry.voice === "string" ? entry.voice : undefined,
         workflow: entry.workflow && typeof entry.workflow === "object" ? entry.workflow as JsonObject : undefined,
@@ -183,8 +225,13 @@ function parseBrandRecord(raw: Record<string, unknown>): Partial<RuntimeConfig> 
         enabled: entry.enabled !== false,
         costPerCallCents: asNumber(entry.costPerCallCents),
         timeoutMs: asNumber(entry.timeoutMs),
+        capabilities: Array.isArray(entry.capabilities) ? entry.capabilities.filter((v): v is string => typeof v === "string") as never : undefined,
+        formats: Array.isArray(entry.formats) ? entry.formats.filter((v): v is string => typeof v === "string") : undefined,
+        limits: entry.limits && typeof entry.limits === "object" && !Array.isArray(entry.limits) ? entry.limits as JsonObject : undefined,
+        pricingNote: typeof entry.pricingNote === "string" ? entry.pricingNote : undefined,
+        extra: entry.extra && typeof entry.extra === "object" && !Array.isArray(entry.extra) ? entry.extra as JsonObject : undefined,
       }))
-      .filter((entry) => entry.id && ["image", "video", "tts", "stt", "vision"].includes(entry.kind)) as RuntimeConfig["providers"];
+      .filter((entry) => entry.id && kinds.includes(entry.kind)) as RuntimeConfig["providers"];
   }
   return config;
 }
@@ -195,12 +242,16 @@ export class CreativeEngine {
   readonly layout: DataLayout;
   readonly components: ComponentManager;
   readonly providers: ProviderService;
+  readonly gateway: MultimodalProviderGateway;
+  readonly assets: AssetLibraryService;
   readonly artifacts: ArtifactService;
   readonly queue: JobQueue;
   readonly env: NodeJS.ProcessEnv;
   readonly logger: HostBridge["logger"];
   private pollTimer: NodeJS.Timeout | null = null;
   private initialized = false;
+  private managedComfy: { child: ChildProcess; url: string } | null = null;
+  private managedComfyStarting: Promise<string | null> | null = null;
 
   static async create(options: CreativeEngineOptions): Promise<CreativeEngine> {
     const engine = new CreativeEngine(options);
@@ -227,6 +278,8 @@ export class CreativeEngine {
       catalog: options.catalog,
     });
     this.providers = new ProviderService({ host: this.host, db: this.db, logger: this.logger });
+    this.gateway = new MultimodalProviderGateway({ host: this.host, db: this.db, logger: this.logger });
+    this.assets = new AssetLibraryService({ db: this.db, host: this.host, layout: this.layout, env: this.env, logger: this.logger });
     this.artifacts = new ArtifactService({ db: this.db, host: this.host, layout: this.layout, logger: this.logger });
     const executors = new Map<string, (job: JobRow, ctx: JobExecutionContext) => Promise<JsonObject>>();
     this.registerExecutors(executors);
@@ -259,7 +312,8 @@ export class CreativeEngine {
     // handshake; retry shortly after so recovered jobs resume on their own.
     const resumeTimer = setTimeout(() => this.queue.kick(), 1500);
     resumeTimer.unref?.();
-    this.pollTimer = setInterval(() => this.queue.kick(), 15_000);
+    const queuePollMs = Math.max(500, Number(this.env.SQUADIA_CREATIVE_QUEUE_POLL_MS) || 2000);
+    this.pollTimer = setInterval(() => this.queue.kick(), queuePollMs);
     this.pollTimer.unref?.();
   }
 
@@ -267,6 +321,109 @@ export class CreativeEngine {
     if (this.pollTimer) clearInterval(this.pollTimer);
     this.pollTimer = null;
     this.queue.dispose();
+    if (this.managedComfy) {
+      try {
+        this.managedComfy.child.kill("SIGKILL");
+      } catch {
+        // already stopped
+      }
+      this.managedComfy = null;
+    }
+  }
+
+  private async reserveLoopbackPort(): Promise<number> {
+    return new Promise<number>((resolve, reject) => {
+      const server = createNetServer();
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => {
+        const port = (server.address() as AddressInfo).port;
+        server.close(() => resolve(port));
+      });
+    });
+  }
+
+  private async waitForComfyReady(url: string, timeoutMs: number): Promise<boolean> {
+    try {
+      const response = await fetch(`${url}/system_stats`, { signal: AbortSignal.timeout(timeoutMs) });
+      return response.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Starts the component-manager-managed ComfyUI runtime (if installed) on a
+   * loopback free port, keeping the child process owned by this engine.
+   */
+  private async ensureManagedComfyUrl(): Promise<string | null> {
+    if (this.managedComfy) return this.managedComfy.url;
+    if (this.managedComfyStarting) return this.managedComfyStarting;
+    this.managedComfyStarting = (async () => {
+      const managed = await this.components.resolveManagedComfyUi();
+      if (!managed) return null;
+      try {
+        const port = await this.reserveLoopbackPort();
+        const child = spawn(managed.launcherPath, [], {
+          cwd: managed.installPath,
+          env: { ...process.env, COMFYUI_PORT: String(port) },
+          stdio: "ignore",
+          shell: false,
+          windowsHide: true,
+        });
+        let exited = false;
+        child.once("exit", () => {
+          exited = true;
+          if (this.managedComfy?.child === child) this.managedComfy = null;
+        });
+        child.once("error", () => {
+          exited = true;
+        });
+        const url = `http://127.0.0.1:${port}`;
+        const deadline = Date.now() + 90_000;
+        while (Date.now() < deadline && !exited) {
+          if (await this.waitForComfyReady(url, 1500)) {
+            this.managedComfy = { child, url };
+            return url;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 700));
+        }
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // already dead
+        }
+        return null;
+      } catch (err) {
+        this.logger.warn(`Falha ao iniciar ComfyUI gerenciado: ${errorMessageOf(err)}`);
+        return null;
+      } finally {
+        this.managedComfyStarting = null;
+      }
+    })();
+    return this.managedComfyStarting;
+  }
+
+  private async configWithManagedComfy(config: RuntimeConfig): Promise<RuntimeConfig> {
+    const hasComfy = Boolean(config.comfyuiUrl) || (config.providers ?? []).some((provider) =>
+      provider.enabled !== false && (provider.type === "comfyui" || (!provider.type && Boolean(provider.workflow || provider.checkpoint))));
+    if (hasComfy) return config;
+    const url = await this.ensureManagedComfyUrl();
+    if (!url) return config;
+    return {
+      ...config,
+      providers: [
+        ...(config.providers ?? []),
+        {
+          id: "comfyui-managed",
+          kind: "image",
+          type: "comfyui",
+          baseUrl: url,
+          enabled: true,
+          workflow: config.comfyuiWorkflow,
+          checkpoint: config.comfyuiCheckpoint,
+        },
+      ],
+    };
   }
 
   async loadConfig(companyId: string): Promise<RuntimeConfig> {
@@ -696,9 +853,1116 @@ export class CreativeEngine {
   // System & components
   // -------------------------------------------------------------------------
 
+  // -------------------------------------------------------------------------
+  // Creative Studio (Skia/Konva/OTIO) — fb28
+  // -------------------------------------------------------------------------
+
+  private studioProjectPayload(row: StudioProjectRow, includeDocument = false): JsonObject {
+    const payload: JsonObject = {
+      id: row.id,
+      projectId: row.id,
+      companyId: row.companyId,
+      clientId: row.clientId,
+      campaignId: row.campaignId,
+      name: row.name,
+      kind: row.kind,
+      width: row.width,
+      height: row.height,
+      fps: row.fps,
+      durationMs: row.durationMs,
+      version: row.version,
+      status: row.status,
+      thumbnailArtifactId: row.thumbnailArtifactId,
+      createdBy: row.createdBy,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    };
+    if (includeDocument) {
+      payload.document = row.document;
+      payload.summary = studioDocumentSummary(normalizeStudioDocument(row.document));
+    }
+    return payload;
+  }
+
+  private async loadStudioProject(companyId: string, params: Record<string, unknown>): Promise<StudioProjectRow> {
+    const id = asString(params.projectId) ?? asString(params.id);
+    if (!id) throw new CreativeError("project_id_required", "Informe projectId.");
+    const row = await this.db.getStudioProject(id);
+    if (!row || row.companyId !== companyId) {
+      throw new CreativeError("studio_project_not_found", `Projeto do estúdio não encontrado: ${id}`);
+    }
+    return row;
+  }
+
+  private async persistStudioProjectRow(input: {
+    companyId: string;
+    existing: StudioProjectRow | null;
+    document: StudioDocument;
+    name?: string;
+    kind?: StudioProjectKind;
+    clientId?: string | null;
+    campaignId?: string | null;
+    status?: string;
+    createdBy?: string | null;
+    note?: string | null;
+    snapshot?: boolean;
+    thumbnailArtifactId?: string | null;
+  }): Promise<StudioProjectRow> {
+    const now = nowIso();
+    const baseDoc = input.existing ? normalizeStudioDocument(input.existing.document, {
+      name: input.existing.name,
+      kind: input.existing.kind as StudioProjectKind,
+      width: input.existing.width,
+      height: input.existing.height,
+      fps: input.existing.fps,
+      durationMs: input.existing.durationMs,
+    }) : null;
+    const normalized = normalizeStudioDocument(input.document, baseDoc ? {
+      name: baseDoc.name,
+      kind: baseDoc.kind,
+      width: baseDoc.width,
+      height: baseDoc.height,
+      fps: baseDoc.fps,
+      durationMs: baseDoc.durationMs,
+      background: baseDoc.background,
+    } : {});
+    const name = (input.name?.trim() || normalized.name || "Projeto").slice(0, 160);
+    const doc: StudioDocument = { ...normalized, name };
+    const version = input.existing ? input.existing.version + 1 : 1;
+    const sha = sha256Hex(JSON.stringify(doc));
+    const summary: JsonObject = {
+      ...studioDocumentSummary(doc),
+      ...(input.note ? { note: input.note } : {}),
+      snapshotAt: now,
+    };
+    let row: StudioProjectRow;
+    if (input.existing) {
+      const patch: Partial<StudioProjectRow> = {
+        name,
+        kind: input.kind ?? doc.kind,
+        width: doc.width,
+        height: doc.height,
+        fps: doc.fps,
+        durationMs: doc.durationMs,
+        version,
+        document: doc as unknown as JsonObject,
+        updatedAt: now,
+      };
+      if (input.clientId !== undefined) patch.clientId = input.clientId;
+      if (input.campaignId !== undefined) patch.campaignId = input.campaignId;
+      if (input.status !== undefined) patch.status = input.status;
+      if (input.thumbnailArtifactId !== undefined) patch.thumbnailArtifactId = input.thumbnailArtifactId;
+      await this.db.updateStudioProject(input.existing.id, patch);
+      row = { ...input.existing, ...patch } as StudioProjectRow;
+    } else {
+      row = {
+        id: newId(),
+        companyId: input.companyId,
+        clientId: input.clientId ?? null,
+        campaignId: input.campaignId ?? null,
+        name,
+        kind: input.kind ?? doc.kind,
+        width: doc.width,
+        height: doc.height,
+        fps: doc.fps,
+        durationMs: doc.durationMs,
+        version,
+        status: input.status ?? "draft",
+        document: doc as unknown as JsonObject,
+        thumbnailArtifactId: input.thumbnailArtifactId ?? null,
+        createdBy: input.createdBy ?? null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await this.db.insertStudioProject(row);
+    }
+    if (input.snapshot !== false) {
+      await this.db.insertStudioVersion({
+        id: newId(),
+        projectId: row.id,
+        companyId: input.companyId,
+        version,
+        document: doc as unknown as JsonObject,
+        sha256: sha,
+        summary,
+        createdAt: now,
+      });
+    }
+    return row;
+  }
+
+  async studioProjectCreate(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    const brand = await getBrandKit(this.db, companyId);
+    const kindRaw = asString(params.kind) ?? "image";
+    const kinds: StudioProjectKind[] = ["image", "banner", "ad", "carousel", "video", "story", "thumbnail"];
+    const kind = kinds.includes(kindRaw as StudioProjectKind) ? kindRaw as StudioProjectKind : "image";
+    const defaults = defaultStudioTemplate(kind, {
+      name: asString(params.name) ?? brand.name,
+      palette: asRecord(params.palette) as Record<string, string>,
+      fonts: brand.fonts,
+    });
+    const inputDoc = params.document && typeof params.document === "object"
+      ? { ...(params.document as Record<string, unknown>), kind: (params.document as Record<string, unknown>).kind ?? kind }
+      : {
+          ...defaults,
+          ...(asString(params.name) ? { name: asString(params.name) } : {}),
+          ...(asNumber(params.width) ? { width: asNumber(params.width) } : {}),
+          ...(asNumber(params.height) ? { height: asNumber(params.height) } : {}),
+          ...(asNumber(params.durationMs) ? { durationMs: asNumber(params.durationMs) } : {}),
+          ...(asNumber(params.fps) ? { fps: asNumber(params.fps) } : {}),
+          ...(asString(params.background) ? { background: asString(params.background) } : {}),
+          ...(Array.isArray(params.layers) ? { layers: params.layers } : {}),
+          ...(Array.isArray(params.tracks) ? { tracks: params.tracks } : {}),
+          ...(Array.isArray(params.audio) ? { audio: params.audio } : {}),
+          ...(Array.isArray(params.markers) ? { markers: params.markers } : {}),
+        };
+    const normalized = normalizeStudioDocument({
+      ...inputDoc,
+      kind,
+      width: asNumber(params.width) ?? asRecord(inputDoc).width ?? defaults.width,
+      height: asNumber(params.height) ?? asRecord(inputDoc).height ?? defaults.height,
+      fps: asNumber(params.fps) ?? asRecord(inputDoc).fps ?? defaults.fps,
+      durationMs: asNumber(params.durationMs) ?? asRecord(inputDoc).durationMs ?? defaults.durationMs,
+      background: asString(params.background) ?? asRecord(inputDoc).background ?? defaults.background,
+      name: asString(params.name) ?? asRecord(inputDoc).name ?? defaults.name,
+    });
+    const row = await this.persistStudioProjectRow({
+      companyId,
+      existing: null,
+      document: normalized,
+      name: asString(params.name) ?? normalized.name,
+      kind,
+      clientId: asString(params.clientId) ?? null,
+      campaignId: asString(params.campaignId) ?? null,
+      status: asString(params.status) ?? "draft",
+      createdBy: runCtx.agentId ?? null,
+      note: "created",
+    });
+    return {
+      project: this.studioProjectPayload(row, true),
+      projectId: row.id,
+      document: row.document,
+      summary: studioDocumentSummary(normalized),
+      nextSteps: [
+        "Edite camadas com creative_studio_layer_edit (add/update/remove/duplicate/reorder; suporta keyframes, máscaras, efeitos, transições e vetores).",
+        "Renderize com creative_studio_render (PNG/JPEG/WebP ou vídeo MP4/WebM com trilhas de áudio).",
+        "Exporte/importe timeline com creative_studio_otio_export/creative_studio_otio_import.",
+      ],
+    };
+  }
+
+  async studioProjectGet(companyId: string, params: Record<string, unknown>): Promise<JsonObject> {
+    const row = await this.loadStudioProject(companyId, params);
+    const includeVersions = params.includeVersions !== false;
+    const versions = includeVersions ? await this.db.listStudioVersions(row.id, companyId, asNumber(params.versionLimit) ?? 20) : [];
+    const includeDocument = params.includeDocument !== false;
+    return {
+      project: this.studioProjectPayload(row, includeDocument),
+      document: includeDocument ? row.document : undefined,
+      versions: versions.map((version) => ({
+        id: version.id,
+        version: version.version,
+        sha256: version.sha256,
+        summary: version.summary,
+        createdAt: version.createdAt,
+        ...(params.includeVersionDocuments === true ? { document: version.document } : {}),
+      })),
+    };
+  }
+
+  async studioProjectList(companyId: string, params: Record<string, unknown>): Promise<JsonObject> {
+    const rows = await this.db.listStudioProjects({
+      companyId,
+      clientId: asString(params.clientId) ?? null,
+      campaignId: asString(params.campaignId) ?? null,
+      kind: asString(params.kind) ?? null,
+      status: asString(params.status) ?? null,
+      search: asString(params.search) ?? null,
+      limit: asNumber(params.limit) ?? 50,
+    });
+    return {
+      projects: rows.map((row) => ({
+        ...this.studioProjectPayload(row, false),
+        summary: studioDocumentSummary(normalizeStudioDocument(row.document)),
+      })),
+      count: rows.length,
+    };
+  }
+
+  async studioProjectSave(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const row = await this.loadStudioProject(runCtx.companyId, params);
+    const existingDoc = normalizeStudioDocument(row.document);
+    let nextDoc: unknown;
+    if (params.document && typeof params.document === "object") {
+      const rawDoc = params.document as Record<string, unknown>;
+      nextDoc = {
+        ...existingDoc,
+        ...rawDoc,
+        kind: rawDoc.kind ?? asString(params.kind) ?? existingDoc.kind,
+        width: asNumber(params.width) ?? rawDoc.width ?? existingDoc.width,
+        height: asNumber(params.height) ?? rawDoc.height ?? existingDoc.height,
+        fps: asNumber(params.fps) ?? rawDoc.fps ?? existingDoc.fps,
+        durationMs: asNumber(params.durationMs) ?? rawDoc.durationMs ?? existingDoc.durationMs,
+        background: asString(params.background) ?? rawDoc.background ?? existingDoc.background,
+        name: asString(params.name) ?? rawDoc.name ?? existingDoc.name,
+      };
+    } else {
+      nextDoc = {
+        ...existingDoc,
+        ...(asString(params.name) ? { name: asString(params.name) } : {}),
+        ...(asString(params.kind) ? { kind: asString(params.kind) } : {}),
+        ...(asNumber(params.width) ? { width: asNumber(params.width) } : {}),
+        ...(asNumber(params.height) ? { height: asNumber(params.height) } : {}),
+        ...(asNumber(params.fps) ? { fps: asNumber(params.fps) } : {}),
+        ...(asNumber(params.durationMs) ? { durationMs: asNumber(params.durationMs) } : {}),
+        ...(asString(params.background) ? { background: asString(params.background) } : {}),
+        ...(Array.isArray(params.layers) ? { layers: params.layers } : {}),
+        ...(Array.isArray(params.tracks) ? { tracks: params.tracks } : {}),
+        ...(Array.isArray(params.audio) ? { audio: params.audio } : {}),
+        ...(Array.isArray(params.markers) ? { markers: params.markers } : {}),
+      };
+    }
+    const updated = await this.persistStudioProjectRow({
+      companyId: runCtx.companyId,
+      existing: row,
+      document: normalizeStudioDocument(nextDoc, {
+        name: row.name,
+        kind: row.kind as StudioProjectKind,
+        width: row.width,
+        height: row.height,
+        fps: row.fps,
+        durationMs: row.durationMs,
+      }),
+      name: asString(params.name) ?? row.name,
+      clientId: params.clientId !== undefined ? (asString(params.clientId) ?? null) : row.clientId,
+      campaignId: params.campaignId !== undefined ? (asString(params.campaignId) ?? null) : row.campaignId,
+      status: asString(params.status) ?? row.status,
+      note: asString(params.note) ?? "saved",
+      snapshot: params.snapshot !== false,
+    });
+    return {
+      project: this.studioProjectPayload(updated, true),
+      projectId: updated.id,
+      version: updated.version,
+      document: updated.document,
+      summary: studioDocumentSummary(normalizeStudioDocument(updated.document)),
+    };
+  }
+
+  async studioProjectDelete(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const row = await this.loadStudioProject(runCtx.companyId, params);
+    if (params.archive === true) {
+      const updated = await this.persistStudioProjectRow({
+        companyId: runCtx.companyId,
+        existing: row,
+        document: normalizeStudioDocument(row.document),
+        status: "archived",
+        snapshot: false,
+      });
+      return { projectId: updated.id, archived: true, status: updated.status, project: this.studioProjectPayload(updated) };
+    }
+    const deleted = await this.db.deleteStudioProject(row.id, runCtx.companyId);
+    return { projectId: row.id, deleted, archived: false };
+  }
+
+  async studioLayerEdit(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const row = await this.loadStudioProject(runCtx.companyId, params);
+    const actionRaw = asString(params.action) ?? (params.layer ? "add" : "update");
+    const allowedActions: StudioLayerAction[] = ["add", "update", "remove", "duplicate", "reorder"];
+    if (!allowedActions.includes(actionRaw as StudioLayerAction)) {
+      throw new CreativeError("studio_invalid_action", `Ação inválida: ${actionRaw}. Use add, update, remove, duplicate ou reorder.`);
+    }
+    const result = editStudioLayers(row.document, actionRaw as StudioLayerAction, params);
+    const updated = await this.persistStudioProjectRow({
+      companyId: runCtx.companyId,
+      existing: row,
+      document: result.document,
+      note: `layer:${actionRaw}${result.layerId ? `:${result.layerId}` : ""}`,
+    });
+    return {
+      projectId: updated.id,
+      version: updated.version,
+      action: actionRaw,
+      layerId: result.layerId,
+      layer: result.layer as unknown as JsonObject | null,
+      document: result.document as unknown as JsonObject,
+      summary: studioDocumentSummary(result.document),
+    };
+  }
+
+  async studioRender(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const exportVideo = params.exportVideo === true || asString(params.output) === "video" || ["mp4", "webm", "mov"].includes((asString(params.format) ?? "").toLowerCase());
+    return this.enqueueAndWait("studio.render", TOOLS.studioRender, params, runCtx, {
+      timeoutMs: exportVideo ? 20 * 60_000 : 6 * 60_000,
+    });
+  }
+
+  async studioOtioExport(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const row = await this.loadStudioProject(runCtx.companyId, params);
+    const doc = normalizeStudioDocument(row.document);
+    const otio = studioToOtio(doc);
+    let artifact: JsonObject | null = null;
+    if (params.registerArtifact === true) {
+      const tmp = path.join(this.layout.tmp, `otio-${row.id}-${newId().slice(0, 6)}.otio`);
+      await mkdir(path.dirname(tmp), { recursive: true });
+      await writeFile(tmp, JSON.stringify(otio, null, 2), "utf8");
+      const filename = sanitizeFilename(asString(params.filename) ?? `${slugFromFilename(row.name)}.otio`, "timeline.otio", ".otio");
+      const registered = await this.artifacts.registerFile({
+        sourcePath: tmp,
+        filename,
+        contentType: "application/json",
+        context: { companyId: runCtx.companyId, issueId: await this.resolveIssueId(params.issueId, runCtx), agentId: runCtx.agentId ?? null, runId: runCtx.runId ?? null },
+        metadata: { tool: TOOLS.studioOtioExport, studioProjectId: row.id, format: "OpenTimelineIO JSON (Timeline.1)" },
+      });
+      artifact = artifactSummary(registered);
+    }
+    return {
+      projectId: row.id,
+      name: row.name,
+      otio,
+      summary: {
+        schema: otio.OTIO_SCHEMA,
+        trackCount: asArray(asRecord(otio.tracks).children).length,
+        clipCount: asArray(asRecord(otio.tracks).children).reduce((sum: number, track) => sum + asArray(asRecord(track).children).filter((item) => String(asRecord(item).OTIO_SCHEMA).startsWith("Clip.")).length, 0),
+        durationMs: doc.durationMs,
+        fps: doc.fps,
+      },
+      artifact,
+    };
+  }
+
+  async studioOtioImport(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    let otio: unknown = params.otio;
+    if (!otio) {
+      const rawSource = params.source && typeof params.source === "object" ? params.source : params;
+      const source = pickSourceInput(rawSource);
+      if (!source) throw new CreativeError("otio_required", "Informe otio (objeto OTIO) ou source (attachmentId/artifactId/filePath/dataBase64) de um arquivo .otio JSON.");
+      const workDir = path.join(this.layout.tmp, `otio-import-${newId().slice(0, 8)}`);
+      await mkdir(workDir, { recursive: true });
+      const resolved = await resolveSource(source, { db: this.db, host: this.host, layout: this.layout, env: this.env }, { companyId: runCtx.companyId, workDir });
+      const text = await readFile(resolved.filePath, "utf8");
+      try {
+        otio = JSON.parse(text);
+      } catch (err) {
+        throw new CreativeError("invalid_otio", `Arquivo OTIO não é JSON válido: ${errorMessageOf(err)}`);
+      }
+    }
+    const kindRaw = asString(params.kind);
+    const kinds: StudioProjectKind[] = ["image", "banner", "ad", "carousel", "video", "story", "thumbnail"];
+    const doc = studioFromOtio(otio, {
+      name: asString(params.name),
+      kind: kindRaw && kinds.includes(kindRaw as StudioProjectKind) ? kindRaw as StudioProjectKind : "video",
+      width: asNumber(params.width),
+      height: asNumber(params.height),
+      fps: asNumber(params.fps),
+      durationMs: asNumber(params.durationMs),
+      background: asString(params.background),
+    });
+    let project: StudioProjectRow | null = null;
+    if (params.registerProject !== false) {
+      project = await this.persistStudioProjectRow({
+        companyId: runCtx.companyId,
+        existing: null,
+        document: doc,
+        name: asString(params.name) ?? doc.name,
+        clientId: asString(params.clientId) ?? null,
+        campaignId: asString(params.campaignId) ?? null,
+        createdBy: runCtx.agentId ?? null,
+        note: "otio_import",
+      });
+    }
+    return {
+      projectId: project?.id ?? null,
+      project: project ? this.studioProjectPayload(project, true) : null,
+      document: doc as unknown as JsonObject,
+      summary: studioDocumentSummary(doc),
+      note: "Links externos de mídia (target_url) só são lidos se estiverem dentro dos diretórios autorizados; URLs remotas não são baixadas implicitamente.",
+    };
+  }
+
+  async studioVersionTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const row = await this.loadStudioProject(runCtx.companyId, params);
+    const action = asString(params.action) ?? "list";
+    if (action === "list") {
+      const versions = await this.db.listStudioVersions(row.id, runCtx.companyId, asNumber(params.limit) ?? 50);
+      return {
+        projectId: row.id,
+        currentVersion: row.version,
+        versions: versions.map((version) => ({
+          id: version.id,
+          version: version.version,
+          sha256: version.sha256,
+          summary: version.summary,
+          createdAt: version.createdAt,
+        })),
+      };
+    }
+    if (action === "snapshot") {
+      const updated = await this.persistStudioProjectRow({
+        companyId: runCtx.companyId,
+        existing: row,
+        document: normalizeStudioDocument(row.document),
+        note: asString(params.note) ?? "snapshot",
+      });
+      return { projectId: updated.id, action, version: updated.version, project: this.studioProjectPayload(updated) };
+    }
+    if (action === "restore") {
+      const targetVersion = asNumber(params.version);
+      if (targetVersion === undefined) throw new CreativeError("version_required", "Informe version para restore.");
+      const versions = await this.db.listStudioVersions(row.id, runCtx.companyId, 200);
+      const target = versions.find((entry) => entry.version === Math.round(targetVersion));
+      if (!target) throw new CreativeError("studio_version_not_found", `Versão ${targetVersion} não encontrada para o projeto ${row.id}.`);
+      const restoredDoc = normalizeStudioDocument(target.document);
+      const updated = await this.persistStudioProjectRow({
+        companyId: runCtx.companyId,
+        existing: row,
+        document: restoredDoc,
+        note: `restored_from_v${target.version}`,
+      });
+      return {
+        projectId: updated.id,
+        action,
+        restoredFrom: target.version,
+        version: updated.version,
+        project: this.studioProjectPayload(updated, true),
+        document: updated.document,
+      };
+    }
+    throw new CreativeError("studio_invalid_action", `Ação inválida: ${action}. Use list, snapshot ou restore.`);
+  }
+
+  // -------------------------------------------------------------------------
+  // Creative Asset Library — fb28
+  // -------------------------------------------------------------------------
+
+  private assetPayload(asset: CreativeAssetRow): JsonObject {
+    return {
+      id: asset.id,
+      assetId: asset.id,
+      companyId: asset.companyId,
+      clientId: asset.clientId,
+      campaignId: asset.campaignId,
+      kind: asset.kind,
+      name: asset.name,
+      description: asset.description,
+      tags: asset.tags,
+      status: asset.status,
+      approved: asset.approved,
+      filename: asset.filename,
+      contentType: asset.contentType,
+      byteSize: asset.byteSize,
+      sha256: asset.sha256,
+      width: asset.width,
+      height: asset.height,
+      durationMs: asset.durationMs,
+      metadata: asset.metadata,
+      provenance: asset.provenance,
+      license: asset.license,
+      version: asset.version,
+      parentId: asset.parentId,
+      createdBy: asset.createdBy,
+      createdAt: asset.createdAt,
+      updatedAt: asset.updatedAt,
+    };
+  }
+
+  private async sourceBytesForLibrary(companyId: string, rawSource: unknown, workDir: string): Promise<{ filePath?: string; bytes?: Buffer; filename: string; contentType: string }> {
+    const record = rawSource && typeof rawSource === "object" && !Array.isArray(rawSource) ? rawSource as Record<string, unknown> : {};
+    const dataUrl = typeof record.dataUrl === "string" ? record.dataUrl : undefined;
+    if (dataUrl) {
+      const match = /^data:([^;]+);base64,(.*)$/s.exec(dataUrl);
+      if (!match) throw new CreativeError("source_invalid", "dataUrl inválido.");
+      return { bytes: Buffer.from(match[2]!, "base64"), filename: asString(record.filename) ?? `inline-${newId().slice(0, 6)}.png`, contentType: match[1]! };
+    }
+    const source = pickSourceInput(rawSource);
+    if (!source) throw new CreativeError("source_required", "Informe source (attachmentId, artifactId, filePath ou dataBase64) ou bytesBase64.");
+    const resolved = await resolveSource(source, { db: this.db, host: this.host, layout: this.layout, env: this.env }, { companyId, workDir });
+    return { filePath: resolved.filePath, bytes: resolved.bytes, filename: resolved.filename, contentType: resolved.contentType };
+  }
+
+  async assetLibrarySave(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    const workDir = path.join(this.layout.tmp, `asset-save-${newId().slice(0, 8)}`);
+    await mkdir(workDir, { recursive: true });
+    const kind = asString(params.kind) ?? "reference";
+    const name = asString(params.name) ?? "Ativo";
+    const license = params.license && typeof params.license === "object" ? params.license as Record<string, unknown> : {};
+    const provenance = {
+      source: "manual",
+      createdBy: runCtx.agentId ?? null,
+      runId: runCtx.runId ?? null,
+      ...(params.provenance && typeof params.provenance === "object" ? params.provenance as Record<string, unknown> : {}),
+    };
+    let asset: CreativeAssetRow;
+    if (asString(params.copyOfAssetId)) {
+      const sourceAsset = await this.db.getAsset(asString(params.copyOfAssetId)!);
+      if (!sourceAsset || sourceAsset.companyId !== companyId) throw new CreativeError("asset_not_found", `Ativo de origem não encontrado: ${asString(params.copyOfAssetId)}`);
+      asset = await this.assets.save({
+        companyId,
+        clientId: asString(params.clientId) ?? sourceAsset.clientId,
+        campaignId: asString(params.campaignId) ?? sourceAsset.campaignId,
+        kind,
+        name,
+        description: asString(params.description) ?? sourceAsset.description,
+        tags: Array.isArray(params.tags) ? params.tags.map(String) : sourceAsset.tags,
+        status: asString(params.status) as CreativeAssetRow["status"] | undefined,
+        approved: params.approved === true,
+        filePath: sourceAsset.filePath,
+        filename: asString(params.filename) ?? sourceAsset.filename,
+        contentType: asString(params.contentType) ?? sourceAsset.contentType,
+        metadata: { ...sourceAsset.metadata, ...(params.metadata && typeof params.metadata === "object" ? params.metadata as JsonObject : {}), copiedFromAssetId: sourceAsset.id },
+        provenance: { ...sourceAsset.provenance, ...provenance, copiedFromAssetId: sourceAsset.id },
+        license: { ...sourceAsset.license, ...license },
+        createdBy: runCtx.agentId ?? null,
+      });
+    } else if (typeof params.textContent === "string") {
+      asset = await this.assets.save({
+        companyId,
+        clientId: asString(params.clientId) ?? null,
+        campaignId: asString(params.campaignId) ?? null,
+        kind,
+        name,
+        description: asString(params.description) ?? null,
+        tags: Array.isArray(params.tags) ? params.tags.map(String) : [],
+        status: asString(params.status) as CreativeAssetRow["status"] | undefined,
+        approved: params.approved === true,
+        filename: asString(params.filename),
+        contentType: asString(params.contentType),
+        textContent: params.textContent,
+        metadata: params.metadata && typeof params.metadata === "object" ? params.metadata as JsonObject : {},
+        provenance,
+        license,
+        createdBy: runCtx.agentId ?? null,
+      });
+    } else {
+      const rawSource = params.source && typeof params.source === "object" ? params.source : params;
+      if (typeof params.bytesBase64 === "string" && params.bytesBase64.trim()) {
+        const bytes = Buffer.from(params.bytesBase64, "base64");
+        asset = await this.assets.save({
+          companyId,
+          clientId: asString(params.clientId) ?? null,
+          campaignId: asString(params.campaignId) ?? null,
+          kind,
+          name,
+          description: asString(params.description) ?? null,
+          tags: Array.isArray(params.tags) ? params.tags.map(String) : [],
+          status: asString(params.status) as CreativeAssetRow["status"] | undefined,
+          approved: params.approved === true,
+          bytes,
+          filename: asString(params.filename) ?? `asset-${newId().slice(0, 6)}.bin`,
+          contentType: asString(params.contentType),
+          metadata: params.metadata && typeof params.metadata === "object" ? params.metadata as JsonObject : {},
+          provenance,
+          license,
+          createdBy: runCtx.agentId ?? null,
+        });
+      } else {
+        const resolved = await this.sourceBytesForLibrary(companyId, rawSource, workDir);
+        asset = await this.assets.save({
+          companyId,
+          clientId: asString(params.clientId) ?? null,
+          campaignId: asString(params.campaignId) ?? null,
+          kind,
+          name,
+          description: asString(params.description) ?? null,
+          tags: Array.isArray(params.tags) ? params.tags.map(String) : [],
+          status: asString(params.status) as CreativeAssetRow["status"] | undefined,
+          approved: params.approved === true,
+          filePath: resolved.filePath,
+          bytes: resolved.filePath ? undefined : resolved.bytes,
+          filename: asString(params.filename) ?? resolved.filename,
+          contentType: asString(params.contentType) ?? resolved.contentType,
+          metadata: params.metadata && typeof params.metadata === "object" ? params.metadata as JsonObject : {},
+          provenance,
+          license,
+          createdBy: runCtx.agentId ?? null,
+        });
+      }
+    }
+    return {
+      asset: this.assetPayload(asset),
+      assetId: asset.id,
+      version: asset.version,
+      message: asset.approved
+        ? "Ativo salvo e aprovado na biblioteca."
+        : "Ativo salvo como rascunho na biblioteca. Use creative_asset_library_update com action=approve antes de reutilizar em produções oficiais.",
+    };
+  }
+
+  async assetLibraryList(companyId: string, params: Record<string, unknown>): Promise<JsonObject> {
+    const kinds = Array.isArray(params.kinds) ? params.kinds.map(String) : Array.isArray(params.kind) ? [String(params.kind)] : [];
+    const statuses = Array.isArray(params.statuses) ? params.statuses.map(String) : asString(params.status) ? [asString(params.status)!] : [];
+    const tags = Array.isArray(params.tags) ? params.tags.map(String) : [];
+    const rows = await this.db.listAssets({
+      companyId,
+      clientId: asString(params.clientId) ?? null,
+      campaignId: asString(params.campaignId) ?? null,
+      kinds,
+      statuses,
+      tags,
+      approved: typeof params.approved === "boolean" ? params.approved : null,
+      search: asString(params.search) ?? null,
+      limit: asNumber(params.limit) ?? 100,
+    });
+    return {
+      assets: rows.map((asset) => this.assetPayload(asset)),
+      count: rows.length,
+      availableKinds: [...ASSET_KINDS],
+      note: "Ativos aprovados (approved=true) devem ser priorizados para continuidade visual; itens em draft/archived não são reutilizados automaticamente pelo pipeline.",
+    };
+  }
+
+  async assetLibraryGet(companyId: string, params: Record<string, unknown>): Promise<JsonObject> {
+    const assetId = asString(params.assetId) ?? asString(params.id);
+    if (!assetId) throw new CreativeError("asset_id_required", "Informe assetId.");
+    const { asset, versions } = await this.assets.get(companyId, assetId);
+    return {
+      asset: this.assetPayload(asset),
+      versions: versions.map((version) => ({
+        id: version.id,
+        version: version.version,
+        sha256: version.sha256,
+        byteSize: version.byteSize,
+        provenance: version.provenance,
+        license: version.license,
+        createdAt: version.createdAt,
+      })),
+    };
+  }
+
+  async assetLibraryUpdate(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    const assetId = asString(params.assetId) ?? asString(params.id);
+    if (!assetId) throw new CreativeError("asset_id_required", "Informe assetId.");
+    const action = asString(params.action) ?? "update";
+    if (action === "approve") {
+      const asset = await this.assets.approve(companyId, assetId);
+      return { asset: this.assetPayload(asset), action };
+    }
+    if (action === "archive") {
+      const asset = await this.assets.archive(companyId, assetId);
+      return { asset: this.assetPayload(asset), action };
+    }
+    if (action === "new_version") {
+      const workDir = path.join(this.layout.tmp, `asset-version-${newId().slice(0, 8)}`);
+      await mkdir(workDir, { recursive: true });
+      const rawSource = params.source && typeof params.source === "object" ? params.source : params;
+      let resolved: { filePath?: string; bytes?: Buffer; filename: string; contentType: string } | null = null;
+      if (typeof params.bytesBase64 === "string" && params.bytesBase64.trim()) {
+        resolved = { bytes: Buffer.from(params.bytesBase64, "base64"), filename: asString(params.filename) ?? "version.bin", contentType: asString(params.contentType) ?? "application/octet-stream" };
+      } else {
+        resolved = await this.sourceBytesForLibrary(companyId, rawSource, workDir);
+      }
+      const result = await this.assets.newVersion(companyId, assetId, {
+        filePath: resolved.filePath,
+        bytes: resolved.filePath ? undefined : resolved.bytes,
+        filename: asString(params.filename) ?? resolved.filename,
+        contentType: asString(params.contentType) ?? resolved.contentType,
+        provenance: params.provenance && typeof params.provenance === "object" ? params.provenance as JsonObject : undefined,
+        license: params.license && typeof params.license === "object" ? params.license as Record<string, unknown> : undefined,
+        metadata: params.metadata && typeof params.metadata === "object" ? params.metadata as JsonObject : undefined,
+      });
+      return {
+        asset: this.assetPayload(result.asset),
+        action,
+        version: {
+          id: result.version.id,
+          version: result.version.version,
+          sha256: result.version.sha256,
+          byteSize: result.version.byteSize,
+          createdAt: result.version.createdAt,
+        },
+      };
+    }
+    if (action !== "update") throw new CreativeError("asset_invalid_action", `Ação inválida: ${action}. Use update, approve, archive ou new_version.`);
+    const patch: Record<string, unknown> = {};
+    if (asString(params.name)) patch.name = asString(params.name);
+    if (params.description !== undefined) patch.description = params.description === null ? null : String(params.description);
+    if (Array.isArray(params.tags)) patch.tags = params.tags.map(String);
+    if (asString(params.status)) patch.status = asString(params.status);
+    if (typeof params.approved === "boolean") patch.approved = params.approved;
+    if (asString(params.kind)) patch.kind = asString(params.kind);
+    if (params.clientId !== undefined) patch.clientId = asString(params.clientId) ?? null;
+    if (params.campaignId !== undefined) patch.campaignId = asString(params.campaignId) ?? null;
+    if (params.metadata && typeof params.metadata === "object") patch.metadata = params.metadata as JsonObject;
+    if (params.license && typeof params.license === "object") patch.license = params.license as JsonObject;
+    if (params.provenance && typeof params.provenance === "object") patch.provenance = params.provenance as JsonObject;
+    const asset = await this.assets.update(companyId, assetId, patch as never);
+    return { asset: this.assetPayload(asset), action };
+  }
+
+  // -------------------------------------------------------------------------
+  // Multimodal Provider Gateway & design bridges — fb28
+  // -------------------------------------------------------------------------
+
+  async providerCapabilities(companyId: string): Promise<JsonObject> {
+    const config = await this.configWithManagedComfy(await this.loadConfig(companyId));
+    const configured = describeGatewayProviders(config);
+    return {
+      externalProvidersEnabled: config.externalProvidersEnabled === true,
+      allowPaidProviders: config.allowPaidProviders === true,
+      maxExternalCallsPerJob: config.maxExternalCallsPerJob ?? 4,
+      maxCostCentsPerJob: config.maxCostCentsPerJob ?? 0,
+      adapters: providerTypeCatalog() as unknown as JsonObject[],
+      configured: configured as unknown as JsonObject[],
+      operations: [
+        "text_to_image", "image_to_image", "image_to_video", "text_to_video", "video_to_video",
+        "inpainting", "outpainting", "upscaling", "segmentation", "design_list", "design_export",
+      ],
+      designBridges: { canva: ["design_list", "design_export"], penpot: ["design_list", "design_export"] },
+      localEngines: [
+        { id: "studio", title: "Creative Studio local (Skia/Konva/FFmpeg)", operations: ["compose", "typography", "vector", "keyframes", "masks", "transitions", "image_export", "video_export", "otio_exchange"] },
+        { id: "blender", title: "Blender headless (opcional)", operations: ["3d_scene", "pbr_materials", "lighting", "camera", "animation", "render_still", "render_video", "export_blend_glb_obj_fbx_stl"] },
+        { id: "library", title: "Creative Asset Library", operations: ["asset_search", "asset_approval", "versioning", "provenance", "license_control"] },
+      ],
+      guidance: "Cada provedor declara operações, formatos, limites, custo e suporte a referência visual. Sem provedor compatível/autorização de gasto, o pipeline usa composição local determinística com ativos aprovados. Para provedores pagos, configure allowPaidProviders=true, maxCostCentsPerJob e chame com authorizeSpend=true.",
+    };
+  }
+
+  async mediaGenerate(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const operation = asString(params.operation);
+    if (!operation) throw new CreativeError("operation_required", "Informe operation (text_to_image, image_to_image, image_to_video, text_to_video, video_to_video, inpainting, outpainting, upscaling, segmentation ou design_*).");
+    return this.enqueueAndWait("provider.operation", TOOLS.mediaGenerate, { ...params, operation }, runCtx, {
+      timeoutMs: 15 * 60_000,
+      maxAttempts: 1,
+    });
+  }
+
+  async designBridge(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const operation = asString(params.operation) ?? asString(params.action);
+    const normalized = operation === "list" ? "design_list" : operation === "export" ? "design_export" : operation;
+    if (!["design_list", "design_export"].includes(String(normalized))) {
+      throw new CreativeError("operation_required", "Use operation=design_list ou design_export para pontes Canva/Penpot.");
+    }
+    return this.enqueueAndWait("provider.operation", TOOLS.designBridge, { ...params, operation: normalized }, runCtx, {
+      timeoutMs: 8 * 60_000,
+      maxAttempts: 1,
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Blender headless — fb28
+  // -------------------------------------------------------------------------
+
+  async blenderRender(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const scene = params.scene ?? params;
+    const summary = blenderSceneSummary(scene);
+    const operation = asString(params.operation) === "animation" ? "animation" : "still";
+    return this.enqueueAndWait("blender.render", TOOLS.blenderRender, { ...params, scene, operation, sceneSummary: summary }, runCtx, {
+      timeoutMs: operation === "animation" ? 25 * 60_000 : 12 * 60_000,
+      maxAttempts: 1,
+    });
+  }
+
+  async blenderExport(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const scene = params.scene ?? params;
+    const format = (asString(params.format) ?? "glb").toLowerCase();
+    if (!["blend", "glb", "gltf", "obj", "fbx", "stl"].includes(format)) {
+      throw new CreativeError("blender_invalid_format", `Formato de exportação inválido: ${format}. Use blend, glb, gltf, obj, fbx ou stl.`);
+    }
+    return this.enqueueAndWait("blender.export", TOOLS.blenderExport, { ...params, scene, format, sceneSummary: blenderSceneSummary(scene) }, runCtx, {
+      timeoutMs: 10 * 60_000,
+      maxAttempts: 1,
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Production quality pipeline & engine recommendation — fb28
+  // -------------------------------------------------------------------------
+
+  async productionRun(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    const brief = normalizeProductionBrief(params.brief ?? params);
+    const spec = normalizeProductionSpec(params.spec ?? params);
+    const issueId = await this.resolveIssueId(params.issueId, runCtx);
+    const runId = newId();
+    const now = nowIso();
+    const deadlineMs = Date.now() + (spec.timeoutMs ?? 600_000);
+    const maxCost = spec.maxCostCents ?? (await this.loadConfig(companyId)).maxCostCentsPerJob ?? 0;
+    const name = asString(params.name) ?? [brief.product, brief.headline, brief.objective].find(Boolean)?.slice(0, 120) ?? "Produção criativa";
+    const row: ProductionRunRow = {
+      id: runId,
+      companyId,
+      clientId: spec.clientId ?? null,
+      campaignId: spec.campaignId ?? null,
+      issueId,
+      projectId: asString(params.projectId) ?? null,
+      name,
+      brief: brief as unknown as JsonObject,
+      spec: spec as unknown as JsonObject,
+      status: "queued",
+      currentStage: "briefing",
+      attempts: 0,
+      maxAttempts: spec.maxAttempts ?? 3,
+      costCents: 0,
+      maxCostCents: maxCost,
+      deadlineAt: new Date(deadlineMs).toISOString(),
+      result: null,
+      createdAt: now,
+      updatedAt: now,
+      startedAt: null,
+      finishedAt: null,
+    };
+    await this.db.insertProductionRun(row);
+    const payload = await this.enqueueAndWait(
+      "production.run",
+      TOOLS.productionRun,
+      { ...params, runId, brief, spec, name },
+      runCtx,
+      {
+        timeoutMs: Math.min(30 * 60_000, (spec.timeoutMs ?? 600_000) + 30_000),
+        maxAttempts: 1,
+        issueId,
+      },
+    );
+    return payload;
+  }
+
+  async productionGet(companyId: string, params: Record<string, unknown>): Promise<JsonObject> {
+    const id = asString(params.runId) ?? asString(params.id);
+    if (!id) throw new CreativeError("run_id_required", "Informe runId.");
+    const run = await this.db.getProductionRun(id);
+    if (!run || run.companyId !== companyId) throw new CreativeError("production_run_not_found", `Execução de produção não encontrada: ${id}`);
+    const steps = await this.db.listProductionSteps(run.id, companyId, 300);
+    return {
+      run: run as unknown as JsonObject,
+      steps: steps as unknown as JsonObject[],
+      delivered: (run.result?.delivered as JsonObject | undefined) ?? null,
+      visualReviews: (run.result?.visualReviews as JsonObject[] | undefined) ?? [],
+      result: run.result,
+    };
+  }
+
+  async productionList(companyId: string, params: Record<string, unknown>): Promise<JsonObject> {
+    const rows = await this.db.listProductionRuns({
+      companyId,
+      issueId: asString(params.issueId) ?? null,
+      status: asString(params.status) ?? null,
+      limit: asNumber(params.limit) ?? 50,
+    });
+    return {
+      runs: rows.map((run) => ({
+        runId: run.id,
+        name: run.name,
+        status: run.status,
+        currentStage: run.currentStage,
+        attempts: run.attempts,
+        maxAttempts: run.maxAttempts,
+        costCents: run.costCents,
+        maxCostCents: run.maxCostCents,
+        issueId: run.issueId,
+        projectId: run.projectId,
+        createdAt: run.createdAt,
+        finishedAt: run.finishedAt,
+        lastScore: typeof run.result?.score === "number" ? run.result.score : (typeof run.result?.lastScore === "number" ? run.result.lastScore : null),
+        delivered: (run.result?.delivered as JsonObject | undefined) ?? null,
+        outcome: run.result?.outcome ?? null,
+      })),
+      count: rows.length,
+    };
+  }
+
+  async recommendEngine(companyId: string, params: Record<string, unknown>): Promise<JsonObject> {
+    const config = await this.loadConfig(companyId);
+    const hardware = await detectHardwareProfile(this.env);
+    const [ffmpegBinary, blenderBinary] = await Promise.all([
+      this.components.resolveBinary("ffmpeg"),
+      this.components.resolveBinary("blender"),
+    ]);
+    const configured = describeGatewayProviders(config);
+    const available = configured.filter((provider) => provider.available);
+    const goalRaw = (asString(params.goal) ?? asString(params.task) ?? asString(params.objective) ?? "criar uma peça visual").toLowerCase();
+    const quality = (asString(params.quality) ?? "standard").toLowerCase();
+    const needs3d = /3d|blender|modelo 3d|render 3d|produto 3d|isometric|glb|gltf|\.blend/.test(goalRaw);
+    const needsVideo = /v[íi]deo|reel|anima[çc][ãa]o|motion|clipe|filme|storyboard/.test(goalRaw);
+    const needsPhoto = /foto|fotorreal|realista|publicidade|an[úu]ncio|post|social|banner|imagem|criativ|arte/.test(goalRaw);
+    const needsEdit = /editar|inpaint|outpaint|remover fundo|upscale|ampliar|segmenta|m[áa]scara/.test(goalRaw);
+    const needsDesign = /canva|penpot|template|design system|layout/.test(goalRaw);
+    const needsExactFidelity = params.preserveProduct === true || params.preserveLogo === true || /produto real|logotipo|logo|embalagem|packaging|fidelidade|texto exato/.test(goalRaw);
+    const hasReferences = Array.isArray(params.references) ? params.references.length > 0 : Boolean(params.referenceAssetIds);
+    const budgetCents = asNumber(params.budgetCents) ?? config.maxCostCentsPerJob ?? 0;
+    const authorizePaid = params.allowPaid === true || config.allowPaidProviders === true;
+    const recommendations: JsonObject[] = [];
+    const add = (entry: JsonObject) => recommendations.push({ rank: recommendations.length + 1, ...entry });
+
+    const providersFor = (operation: string) => available
+      .filter((provider) => provider.operations.includes(operation as never))
+      .sort((a, b) => a.cost.perCallCents - b.cost.perCallCents);
+    const paidBlockNote = (provider: { cost: { perCallCents: number } }): string | null => {
+      if (provider.cost.perCallCents <= 0) return null;
+      if (!authorizePaid) return "Provedor pago: allowPaidProviders está desativado ou não autorizado.";
+      if (budgetCents > 0 && provider.cost.perCallCents > budgetCents) return `Custo estimado (${provider.cost.perCallCents}c) excede o orçamento informado (${budgetCents}c).`;
+      return null;
+    };
+
+    if (needs3d) {
+      add({
+        engine: "blender",
+        title: "Blender headless 3D",
+        tool: TOOLS.blenderRender,
+        availability: blenderBinary ? "available" : "requires_component_install",
+        mode: "blender",
+        reason: blenderBinary
+          ? "Cena 3D, materiais PBR, câmera, iluminação, animação e render/export (.blend/GLB) são executados localmente pelo Blender com script estruturado isolado."
+          : "Blender ainda não está instalado; o componente oficial 4.2.9 (~350 MB, GPL) pode ser instalado sob demanda com autorização.",
+        estimatedCost: "0 (local); consome CPU/GPU",
+        requirements: ["creative_blender_render/creative_blender_export", "componente blender instalado (creative_components_install authorize=true)"],
+        hardwareFit: hardware.tier,
+        nextStep: blenderBinary ? "Descreva a cena e chame creative_blender_render (operação still/animation) ou creative_blender_export." : "Peça autorização e instale o componente blender; depois use creative_blender_render/export.",
+      });
+    }
+    if (needsVideo) {
+      const videoProviders = [
+        ...providersFor("text_to_video"),
+        ...providersFor("image_to_video").filter((p) => !providersFor("text_to_video").some((x) => x.id === p.id)),
+      ];
+      for (const provider of videoProviders.slice(0, 3)) {
+        const block = paidBlockNote(provider);
+        add({
+          engine: provider.type,
+          title: provider.title,
+          tool: TOOLS.productionRun,
+          availability: block ? "needs_authorization_or_budget" : "available",
+          mode: "external_provider",
+          providerId: provider.id,
+          operation: provider.operations.includes("text_to_video") ? "text_to_video" : "image_to_video",
+          reason: `${provider.title} (${provider.model ?? "modelo padrão"}) é o provedor configurado para vídeo generativo${block ? ` — ${block}` : ""}.`,
+          estimatedCost: `${provider.cost.perCallCents}c/chamada; ${provider.cost.pricingNote ?? ""}`.slice(0, 240),
+          requirements: ["externalProvidersEnabled=true", `provedor ${provider.id}`, "authorizeSpend=true se pago", "maxCostCentsPerJob"],
+          hardwareFit: "remoto",
+          nextStep: `Use creative_media_generate (operation=${provider.operations.includes("text_to_video") ? "text_to_video" : "image_to_video"}, providerId=${provider.id}) ou creative_production_run.`,
+        });
+      }
+      add({
+        engine: "studio+ffmpeg",
+        title: "Creative Studio + FFmpeg (timeline local)",
+        tool: TOOLS.studioRender,
+        availability: ffmpegBinary ? "available" : "auto_install_essential",
+        mode: "local_studio_video",
+        reason: "Vídeo determinístico em camadas com keyframes, máscaras, transições, tipografia e trilhas de áudio; exporta MP4/WebM sem depender de modelo generativo.",
+        estimatedCost: "0 (local; CPU/GPU para codificação)",
+        requirements: ["projeto no Creative Studio", "FFmpeg (autoinstalável)"],
+        hardwareFit: hardware.tier,
+        nextStep: "Crie o projeto em creative_studio_project_create, edite camadas com creative_studio_layer_edit e exporte com creative_studio_render exportVideo=true.",
+      });
+    }
+    if (needsPhoto || (!needs3d && !needsVideo)) {
+      const imageOps = needsEdit ? ["inpainting", "outpainting", "upscaling", "segmentation", "image_to_image"] : ["text_to_image", "image_to_image"];
+      const candidates = available
+        .filter((provider) => imageOps.some((op) => provider.operations.includes(op as never)))
+        .sort((a, b) => a.cost.perCallCents - b.cost.perCallCents);
+      if (quality === "draft") {
+        add({
+          engine: "studio",
+          title: "Creative Studio local (Skia/Konva) — determinístico",
+          tool: TOOLS.studioRender,
+          availability: "available",
+          mode: "local_deterministic",
+          reason: "Rascunho rápido sem custo: composição em camadas com brand kit, textos editáveis e ativos aprovados da biblioteca.",
+          estimatedCost: "0",
+          requirements: ["brand kit", "ativos aprovados (opcional)"],
+          hardwareFit: "qualquer",
+          nextStep: "Use creative_studio_project_create + creative_studio_layer_edit + creative_studio_render.",
+        });
+      }
+      for (const provider of candidates.slice(0, 4)) {
+        const block = paidBlockNote(provider);
+        add({
+          engine: provider.type,
+          title: provider.title,
+          tool: needsEdit ? TOOLS.mediaGenerate : TOOLS.productionRun,
+          availability: block ? "needs_authorization_or_budget" : "available",
+          mode: "external_provider",
+          providerId: provider.id,
+          operation: needsEdit ? imageOps.find((op) => provider.operations.includes(op as never)) : "text_to_image",
+          reason: `${provider.title} (${provider.model ?? "modelo padrão"}) cobre ${provider.operations.filter((op) => imageOps.includes(op as never)).join(", ")}${needsExactFidelity ? "; texto/logo/produto devem ser compostos deterministicamente sobre a geração para fidelidade" : ""}${block ? ` — ${block}` : ""}.`,
+          estimatedCost: `${provider.cost.perCallCents}c/chamada; ${provider.cost.pricingNote ?? ""}`.slice(0, 240),
+          requirements: ["externalProvidersEnabled=true", `provedor ${provider.id}`, "authorizeSpend=true se pago", "maxCostCentsPerJob"],
+          hardwareFit: "remoto",
+          nextStep: needsEdit ? `Use creative_media_generate com operation=${imageOps.find((op) => provider.operations.includes(op as never))}.` : `Use creative_production_run com providerId=${provider.id} informando briefing e referências aprovadas.`,
+        });
+      }
+      add({
+        engine: "studio",
+        title: "Creative Studio local + Biblioteca de Ativos (Skia/Konva)",
+        tool: TOOLS.productionRun,
+        availability: "available",
+        mode: "local_deterministic",
+        reason: needsExactFidelity
+          ? "Para produto/embalagem/logotipo/texto exatos, a composição determinística em camadas garante fidelidade (sem redesenhar marca/texto por IA); geração externa, se usada, entra apenas como fundo/cena."
+          : "Composição em camadas com tipografia vetorial, máscaras, efeitos, brand kit e ativos aprovados; custo zero e previsível.",
+        estimatedCost: "0",
+        requirements: ["brand kit", "ativos aprovados na biblioteca para continuidade", "creative_production_run para pipeline com revisão visual"],
+        hardwareFit: "qualquer",
+        nextStep: "Cadastre/aprove ativos (creative_asset_library_save/update) e execute creative_production_run (gate de qualidade + revisão + refinamento).",
+      });
+    }
+    if (needsDesign) {
+      for (const provider of available.filter((p) => ["canva", "penpot"].includes(p.type))) {
+        add({
+          engine: provider.type,
+          title: provider.title,
+          tool: TOOLS.designBridge,
+          availability: "available",
+          mode: "design_bridge",
+          providerId: provider.id,
+          reason: `${provider.title} configurado para importar/exportar templates e designs (${provider.operations.join(", ")}).`,
+          estimatedCost: `${provider.cost.perCallCents}c/chamada`,
+          requirements: ["OAuth/token do provedor", "designId para exportação"],
+          hardwareFit: "remoto",
+          nextStep: `Use creative_design_bridge com operation=design_list ou design_export e providerId=${provider.id}.`,
+        });
+      }
+    }
+    // Ensure at least one recommendation.
+    if (recommendations.length === 0) {
+      add({
+        engine: "studio",
+        title: "Creative Studio local (Skia/Konva)",
+        tool: TOOLS.studioRender,
+        availability: "available",
+        mode: "local_deterministic",
+        reason: "Fallback local universal para composição visual determinística sem rede/custo.",
+        estimatedCost: "0",
+        requirements: ["brand kit (opcional)"],
+        hardwareFit: "qualquer",
+        nextStep: "Crie o projeto com creative_studio_project_create e renderize com creative_studio_render.",
+      });
+    }
+    return {
+      goal: goalRaw,
+      analysis: { needs3d, needsVideo, needsPhoto, needsEdit, needsDesign, needsExactFidelity, hasReferences, quality, budgetCents, authorizePaid, hardwareTier: hardware.tier, gpuDetected: hardware.gpu.detected },
+      recommendations,
+      unavailable: configured.filter((provider) => !provider.available).map((provider) => ({ id: provider.id, type: provider.type, reason: provider.reason })),
+      hardware: {
+        tier: hardware.tier,
+        cpu: hardware.cpu.model,
+        cores: hardware.cpu.cores,
+        memoryGb: Math.round(hardware.memory.totalBytes / 1024 ** 3),
+        gpu: hardware.gpu.devices.map((device) => ({ name: device.name, memoryTotalBytes: device.memoryTotalBytes })),
+        accelerators: hardware.accelerators,
+        notes: hardware.notes,
+      },
+      configuredEngines: {
+        studio: true,
+        ffmpeg: Boolean(ffmpegBinary),
+        blender: Boolean(blenderBinary),
+        externalProviders: available.map((provider) => ({ id: provider.id, type: provider.type, operations: provider.operations })),
+      },
+      decisionRules: [
+        "Produto/embalagem/logotipo/texto exatos → composição determinística no Studio; IA apenas para cena/fundo.",
+        "Fotorrealismo/edição generativa → provedor com a operação necessária, respeitando budget/authorization e referências visuais.",
+        "3D/rotação/iluminação → Blender headless local (instalação sob demanda autorizada).",
+        "Vídeo programático/motion → Studio + FFmpeg; vídeo generativo → provedor de vídeo configurado.",
+        "Qualidade premium → pipeline de produção com revisão visual real (OCR/determinística/multimodal) e refinamento limitado.",
+      ],
+    };
+  }
+
   async systemInfo(companyId: string): Promise<JsonObject> {
     const binaries: JsonObject = {};
-    const names: BinaryName[] = ["ffmpeg", "ffprobe", "piper", "whisper-cli", "chromium"];
+    const names: BinaryName[] = ["ffmpeg", "ffprobe", "piper", "whisper-cli", "chromium", "blender"];
     const resolved = await Promise.all(names.map(async (name) => ({ name, result: await this.components.resolveBinary(name) })));
     for (const { name, result } of resolved) {
       if (!result) {
@@ -707,7 +1971,7 @@ export class CreativeEngine {
       }
       const version = await probeBinaryVersion(
         result.path,
-        name === "chromium" ? ["--version"] : name === "piper" ? ["--help"] : ["-version"],
+        name === "chromium" ? ["--version"] : name === "piper" ? ["--help"] : name === "blender" ? ["--version"] : ["-version"],
       );
       binaries[name] = {
         available: true,
@@ -746,6 +2010,16 @@ export class CreativeEngine {
     const gpu = await this.detectGpu();
     const components = await this.components.status();
     const config = await this.loadConfig(companyId);
+    const hardwareProfile = await detectHardwareProfile(this.env);
+    const capabilityReport = buildCapabilityReport({
+      hardware: hardwareProfile,
+      binaries: binaries as unknown as Record<BinaryName, { available: boolean; source?: string; version?: string | null }>,
+      components: components.map((component) => ({ id: component.id, installed: component.installed, platformSupported: component.platformSupported })),
+      externalProvidersEnabled: config.externalProvidersEnabled === true,
+      configuredProviderTypes: listGatewayProviders(config).map((provider) => provider.type),
+      studioRenderer: "skia",
+      otio: true,
+    });
     const cpus = os.cpus();
     return {
       platform: process.platform,
@@ -786,8 +2060,30 @@ export class CreativeEngine {
       localProviders: localProviderCatalog(),
       externalProviders: listConfiguredProviders(config),
       dataDir: this.layout.root,
-      engineVersion: "0.2.0",
+      engineVersion: PLUGIN_VERSION,
       bundledFonts: (await import("./fonts.js")).bundledFontCatalog(),
+      hardware: hardwareProfile as unknown as JsonObject,
+      capabilityReport,
+      gatewayProviders: describeGatewayProviders(config) as unknown as JsonObject[],
+      studio: {
+        renderer: "skia (@napi-rs/canvas)",
+        uiPreview: "konva/react-konva (Creative Studio)",
+        otio: "OpenTimelineIO JSON Timeline.1 (import/export nativo)",
+        videoExport: "FFmpeg (image2pipe + áudio)",
+        formats: ["png", "jpeg", "webp", "mp4", "webm", "mov", "otio"],
+      },
+      blender: {
+        available: Boolean(binaries.blender && (binaries.blender as JsonObject).available),
+        binary: binaries.blender,
+        componentCatalogId: "blender",
+      },
+      comfyuiManaged: {
+        installed: components.some((component) => component.id === "comfyui" && component.installed),
+        platformSupported: Boolean(components.find((component) => component.id === "comfyui")?.platformSupported),
+        componentCatalogId: "comfyui",
+        runningUrl: this.managedComfy?.url ?? null,
+        note: "ComfyUI gerenciado usa runtime Python isolado criado pelo componente comfyui (uv + commit fixo verificado); modelos/checkpoints são baixados à parte respeitando licenças.",
+      },
     };
   }
 
@@ -1642,6 +2938,1005 @@ export class CreativeEngine {
   // Executors (persistent queue)
   // -------------------------------------------------------------------------
 
+  // -------------------------------------------------------------------------
+  // Executors: Studio, Provider Gateway, Blender, Production Pipeline (fb28)
+  // -------------------------------------------------------------------------
+
+  private studioSourceResolverFor(companyId: string, workDir: string, signal?: AbortSignal): StudioAssetResolver {
+    return async (source, context) => {
+      const mediaType = source.mediaType ?? context.mediaType;
+      if (mediaType === "audio") {
+        return this.assets.resolveSource(companyId, source);
+      }
+      const resolved = await this.assets.resolveSource(companyId, source);
+      if (!resolved) return null;
+      if (mediaType === "video") {
+        if (signal?.aborted) throw new CreativeError("job_canceled", "Renderização cancelada");
+        const ffmpeg = await this.components.ensureBinary("ffmpeg", { signal });
+        const ext = path.extname(source.filename ?? "") || ".mp4";
+        const sourcePath = path.join(workDir, `video-src-${sha256Hex(resolved.bytes).slice(0, 10)}${ext}`);
+        await writeFile(sourcePath, resolved.bytes);
+        const frame = await runProcessBuffer(
+          ffmpeg.path,
+          ["-ss", String(Math.max(0, context.timeMs / 1000)), "-i", sourcePath, "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "pipe:1"],
+          { cwd: workDir, timeoutMs: 30_000, signal, maxOutputBytes: 30 * 1024 * 1024 },
+        );
+        if (frame.exitCode !== 0 || frame.stdout.length === 0) {
+          throw new CreativeError("video_frame_extract_failed", `Não foi possível extrair frame do vídeo para a camada ${context.layerId}: ${frame.stderr.slice(0, 200)}`, { layerId: context.layerId, timeMs: context.timeMs });
+        }
+        return { bytes: frame.stdout, contentType: "image/png", sha256: sha256Hex(frame.stdout) };
+      }
+      return { bytes: resolved.bytes, contentType: resolved.contentType, sha256: resolved.sha256 };
+    };
+  }
+
+  private async execStudioRender(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const params = this.jobParams(job);
+    const companyId = job.companyId;
+    const workDir = job.workDir!;
+    const row = await this.loadStudioProject(companyId, params);
+    const doc = normalizeStudioDocument(row.document);
+    const summary = studioDocumentSummary(doc);
+    const resolver = this.studioSourceResolverFor(companyId, workDir, ctx.signal);
+    const exportVideo = params.exportVideo === true || asString(params.output) === "video" || ["mp4", "webm", "mov"].includes((asString(params.format) ?? "").toLowerCase());
+    const saveToLibrary = params.saveToLibrary !== false;
+
+    if (exportVideo) {
+      const mediaFormat = (asString(params.mediaFormat) ?? (["mp4", "webm", "mov"].includes((asString(params.format) ?? "").toLowerCase()) ? asString(params.format)! : "mp4")).toLowerCase() as "mp4" | "webm" | "mov";
+      const ext = mediaFormat;
+      const filename = sanitizeFilename(
+        asString(params.filename) || `${slugFromFilename(row.name)}.${ext}`,
+        "studio-video",
+        `.${ext}`,
+      );
+      const outputPath = path.join(workDir, filename);
+      await ctx.report(5, "Exportando vídeo do Creative Studio");
+      const result = await renderStudioVideo(doc, {
+        resolver,
+        components: this.components,
+        workDir,
+        outputPath,
+        format: mediaFormat,
+        fps: asNumber(params.fps),
+        durationMs: asNumber(params.durationMs),
+        crf: asNumber(params.crf),
+        preset: asString(params.preset),
+        signal: ctx.signal,
+        onProgress: (progress, label) => ctx.report(Math.max(5, Math.min(94, progress)), label),
+      });
+      await ctx.report(95, "Registrando vídeo");
+      const artifact = await this.artifacts.registerFile({
+        sourcePath: result.outputPath,
+        filename,
+        contentType: result.contentType,
+        context: this.artifactContext(job),
+        slug: asString(params.slug),
+        metadata: {
+          tool: TOOLS.studioRender,
+          studio: true,
+          studioProjectId: row.id,
+          projectVersion: row.version,
+          projectName: row.name,
+          kind: doc.kind,
+          width: result.width,
+          height: result.height,
+          fps: result.fps,
+          durationMs: result.durationMs,
+          frames: result.frames,
+          audioMuxed: result.audioMuxed,
+          missingAssets: result.missingAssets,
+          missingFonts: result.missingFonts,
+          documentSummary: summary,
+        },
+      });
+      let asset: JsonObject | null = null;
+      if (saveToLibrary) {
+        try {
+          const saved = await this.assets.save({
+            companyId,
+            clientId: row.clientId,
+            campaignId: row.campaignId,
+            kind: "video",
+            name: `${row.name} (vídeo)`,
+            description: `Exportação do projeto de estúdio ${row.id} v${row.version}`,
+            tags: ["studio", "video", doc.kind],
+            bytes: await readFile(result.outputPath),
+            filename,
+            contentType: result.contentType,
+            provenance: { source: "studio", tool: TOOLS.studioRender, studioProjectId: row.id, projectVersion: row.version, fps: result.fps, frames: result.frames, runId: job.runId, agentId: job.agentId },
+            license: { type: "original-work", holder: "Cliente/SquadIA", commercialUse: true, restrictions: "Fontes OFL embarcadas; ativos de terceiros mantêm suas licenças." },
+            metadata: { studioProjectId: row.id, width: result.width, height: result.height, fps: result.fps, durationMs: result.durationMs },
+            status: "draft",
+            approved: false,
+            createdBy: job.agentId ?? null,
+          });
+          asset = this.assetPayload(saved);
+        } catch (err) {
+          this.logger.warn(`Falha ao salvar vídeo do Studio na biblioteca: ${errorMessageOf(err)}`);
+        }
+      }
+      await ctx.report(99, "Concluído");
+      return {
+        artifact: artifactSummary(artifact),
+        artifacts: [artifactSummary(artifact)],
+        asset,
+        studioProjectId: row.id,
+        projectVersion: row.version,
+        width: result.width,
+        height: result.height,
+        fps: result.fps,
+        durationMs: result.durationMs,
+        frames: result.frames,
+        format: mediaFormat,
+        contentType: result.contentType,
+        audioMuxed: result.audioMuxed,
+        missingAssets: result.missingAssets,
+        missingFonts: result.missingFonts,
+        summary,
+      };
+    }
+
+    const requestedFormat = (asString(params.format) ?? "png").toLowerCase();
+    const format = (["png", "jpeg", "webp"].includes(requestedFormat) ? requestedFormat : "png") as "png" | "jpeg" | "webp";
+    const quality = asNumber(params.quality);
+    const scale = asNumber(params.scale);
+    const widthOpt = asNumber(params.width);
+    const heightOpt = asNumber(params.height);
+    const timeMs = Math.max(0, Math.min(doc.durationMs, asNumber(params.timeMs) ?? 0));
+    await ctx.report(10, "Renderizando frame com Skia");
+    const rendered = await renderStudioFrame(doc, {
+      timeMs,
+      resolver,
+      format,
+      quality,
+      scale,
+      width: widthOpt,
+      height: heightOpt,
+      transparent: params.transparent === true,
+      signal: ctx.signal,
+    });
+    const ext = format === "jpeg" ? "jpg" : format;
+    const filename = sanitizeFilename(
+      asString(params.filename) || `${slugFromFilename(row.name)}-${Math.round(timeMs)}ms.${ext}`,
+      "studio-render",
+      `.${ext}`,
+    );
+    const outputPath = path.join(workDir, filename);
+    await writeFile(outputPath, rendered.buffer);
+    await ctx.report(85, "Registrando artefato");
+    const artifact = await this.artifacts.registerFile({
+      sourcePath: outputPath,
+      filename,
+      contentType: rendered.contentType,
+      context: this.artifactContext(job),
+      slug: asString(params.slug),
+      metadata: {
+        tool: TOOLS.studioRender,
+        studio: true,
+        studioProjectId: row.id,
+        projectVersion: row.version,
+        projectName: row.name,
+        kind: doc.kind,
+        timeMs,
+        width: rendered.width,
+        height: rendered.height,
+        format,
+        layersRendered: rendered.layersRendered,
+        missingAssets: rendered.missingAssets,
+        missingFonts: rendered.missingFonts,
+        documentSummary: summary,
+      },
+    });
+    let asset: JsonObject | null = null;
+    if (saveToLibrary) {
+      try {
+        const saved = await this.assets.save({
+          companyId,
+          clientId: row.clientId,
+          campaignId: row.campaignId,
+          kind: "image",
+          name: `${row.name} (render ${Math.round(timeMs)}ms)`,
+          description: `Render do projeto de estúdio ${row.id} v${row.version}`,
+          tags: ["studio", doc.kind],
+          bytes: rendered.buffer,
+          filename,
+          contentType: rendered.contentType,
+          metadata: { studioProjectId: row.id, timeMs, width: rendered.width, height: rendered.height, format },
+          provenance: { source: "studio", tool: TOOLS.studioRender, studioProjectId: row.id, projectVersion: row.version, timeMs, runId: job.runId, agentId: job.agentId, layerSummary: summary },
+          license: { type: "original-work", holder: "Cliente/SquadIA", commercialUse: true, restrictions: "Fontes OFL embarcadas; ativos de terceiros mantêm suas licenças." },
+          status: "draft",
+          approved: false,
+          createdBy: job.agentId ?? null,
+        });
+        asset = this.assetPayload(saved);
+      } catch (err) {
+        this.logger.warn(`Falha ao salvar render do Studio na biblioteca: ${errorMessageOf(err)}`);
+      }
+    }
+    await this.db.updateStudioProject(row.id, {
+      thumbnailArtifactId: artifact.id,
+      status: row.status === "archived" ? row.status : "rendered",
+      updatedAt: nowIso(),
+    });
+    await ctx.report(99, "Concluído");
+    return {
+      artifact: artifactSummary(artifact),
+      artifacts: [artifactSummary(artifact)],
+      asset,
+      studioProjectId: row.id,
+      projectVersion: row.version,
+      width: rendered.width,
+      height: rendered.height,
+      timeMs,
+      format,
+      contentType: rendered.contentType,
+      layersRendered: rendered.layersRendered,
+      missingAssets: rendered.missingAssets,
+      missingFonts: rendered.missingFonts,
+      summary,
+    };
+  }
+
+  private async resolveGatewayInput(companyId: string, raw: unknown, fallbackType: string): Promise<GatewayInputAsset | undefined> {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+    const record = raw as Record<string, unknown>;
+    const source: StudioSourceRef = {
+      assetId: asString(record.assetId),
+      artifactId: asString(record.artifactId),
+      attachmentId: asString(record.attachmentId),
+      filePath: asString(record.filePath),
+      dataBase64: asString(record.dataBase64),
+      dataUrl: asString(record.dataUrl),
+      filename: asString(record.filename),
+    };
+    const resolved = await this.assets.resolveSource(companyId, source);
+    if (!resolved?.bytes?.length) return undefined;
+    const filename = source.filename
+      ?? (source.filePath ? path.basename(source.filePath) : undefined)
+      ?? `input-${newId().slice(0, 6)}.${fallbackType === "video" ? "mp4" : fallbackType === "audio" ? "wav" : "png"}`;
+    return { bytes: resolved.bytes, filename, contentType: resolved.contentType ?? (fallbackType === "video" ? "video/mp4" : fallbackType === "audio" ? "audio/wav" : "image/png") };
+  }
+
+  private async execProviderOperation(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const params = this.jobParams(job);
+    const companyId = job.companyId;
+    const workDir = job.workDir!;
+    const config = await this.configWithManagedComfy(await this.loadConfig(companyId));
+    const operationRaw = asString(params.operation);
+    const mediaOps = ["text_to_image", "image_to_image", "image_to_video", "text_to_video", "video_to_video", "inpainting", "outpainting", "upscaling", "segmentation"];
+    const designOps = ["design_list", "design_export"];
+    if (!operationRaw || ![...mediaOps, ...designOps].includes(operationRaw)) {
+      throw new CreativeError("operation_required", `Operação inválida: ${operationRaw ?? "ausente"}.`);
+    }
+    const operation = operationRaw as ExecuteOperationInput["operation"];
+    const inputImages: GatewayInputAsset[] = [];
+    const rawImages = Array.isArray(params.inputImages) ? params.inputImages : params.inputImage ? [params.inputImage] : [];
+    for (const raw of rawImages) {
+      const image = await this.resolveGatewayInput(companyId, raw, "image");
+      if (image) inputImages.push(image);
+    }
+    const mask = await this.resolveGatewayInput(companyId, params.mask, "image");
+    const inputVideo = await this.resolveGatewayInput(companyId, params.inputVideo ?? params.video, "video");
+    if (inputImages.length > 0 && operation === "text_to_image") {
+      // Images supplied to text_to_image imply image-to-image/editing semantics.
+      // Keep the operation explicit; providers receive references as declared.
+    }
+    await ctx.report(10, `Executando ${operation} em ${asString(params.providerId) ?? "provedor disponível"}`);
+    const result = await this.gateway.executeOperation(
+      config,
+      {
+        operation,
+        providerId: asString(params.providerId),
+        prompt: asString(params.prompt) ?? "",
+        negativePrompt: asString(params.negativePrompt),
+        width: asNumber(params.width),
+        height: asNumber(params.height),
+        durationSeconds: asNumber(params.durationSeconds),
+        seed: asNumber(params.seed),
+        model: asString(params.model),
+        format: asString(params.format),
+        aspectRatio: asString(params.aspectRatio),
+        designId: asString(params.designId),
+        inputImages: inputImages.length > 0 ? inputImages : undefined,
+        inputVideo,
+        mask,
+        extra: params.extra && typeof params.extra === "object" ? params.extra as JsonObject : undefined,
+      },
+      {
+        companyId,
+        jobId: job.id,
+        workDir,
+        signal: ctx.signal,
+        authorizeSpend: params.authorizeSpend === true,
+      },
+    );
+    if (!result.bytes) {
+      await ctx.report(98, "Concluído");
+      return {
+        providerId: result.providerId,
+        providerType: result.providerType,
+        operation: result.operation,
+        contentType: result.contentType,
+        items: (result.items ?? []) as unknown as JsonObject[],
+        text: result.text ?? null,
+        metadata: result.metadata,
+      };
+    }
+    const contentType = result.contentType || "application/octet-stream";
+    const extFromType = (type: string): string => {
+      if (/png/i.test(type)) return "png";
+      if (/jpe?g/i.test(type)) return "jpg";
+      if (/webp/i.test(type)) return "webp";
+      if (/webm/i.test(type)) return "webm";
+      if (/mp4/i.test(type)) return "mp4";
+      if (/pdf/i.test(type)) return "pdf";
+      if (/svg/i.test(type)) return "svg";
+      if (/json/i.test(type)) return "json";
+      if (/penpot/i.test(type)) return "penpot";
+      if (/audio|mpeg|wav/i.test(type)) return "mp3";
+      return "bin";
+    };
+    const ext = extFromType(contentType);
+    const filename = sanitizeFilename(
+      asString(params.filename) || `${operation}-${result.providerId}-${newId().slice(0, 6)}.${ext}`,
+      "provider-output",
+      `.${ext}`,
+    );
+    const outputPath = path.join(workDir, filename);
+    await writeFile(outputPath, result.bytes);
+    await ctx.report(80, "Registrando resultado do provedor");
+    const artifact = await this.artifacts.registerFile({
+      sourcePath: outputPath,
+      filename,
+      contentType,
+      context: this.artifactContext(job),
+      metadata: {
+        tool: operation.startsWith("design_") ? TOOLS.designBridge : TOOLS.mediaGenerate,
+        providerId: result.providerId,
+        providerType: result.providerType,
+        operation: result.operation,
+        prompt: asString(params.prompt) ?? null,
+        metadata: result.metadata,
+        text: result.text ?? null,
+      },
+    });
+    let asset: CreativeAssetRow | null = null;
+    if (params.saveToLibrary !== false) {
+      const isVideo = ["image_to_video", "text_to_video", "video_to_video"].includes(operation) || /^video\//.test(contentType);
+      const kind = operation === "segmentation" ? "mask" : isVideo ? "video" : operation === "design_export" ? "template" : "image";
+      try {
+        asset = await this.assets.save({
+          companyId,
+          clientId: asString(params.clientId) ?? null,
+          campaignId: asString(params.campaignId) ?? null,
+          kind,
+          name: asString(params.name) ?? `${operation} (${result.providerId})`,
+          description: asString(params.prompt)?.slice(0, 1000) ?? null,
+          tags: ["provider", result.providerType, operation],
+          bytes: result.bytes,
+          filename,
+          contentType,
+          provenance: {
+            source: "provider",
+            providerId: result.providerId,
+            providerType: result.providerType,
+            model: result.metadata.model ?? asString(params.model) ?? null,
+            operation,
+            prompt: asString(params.prompt) ?? null,
+            negativePrompt: asString(params.negativePrompt) ?? null,
+            seed: asNumber(params.seed) ?? null,
+            jobId: job.id,
+            runId: job.runId ?? null,
+            agentId: job.agentId ?? null,
+            ...result.metadata,
+          },
+          license: {
+            type: "provider-terms",
+            holder: result.providerType,
+            restrictions: "Consulte os termos de uso e licença do provedor/modelo antes do uso comercial.",
+            commercialUse: null,
+          },
+          metadata: { providerId: result.providerId, providerType: result.providerType, operation, ...(result.metadata as JsonObject) },
+          status: "draft",
+          approved: false,
+          createdBy: job.agentId ?? null,
+        });
+      } catch (err) {
+        this.logger.warn(`Falha ao salvar resultado do provedor na biblioteca: ${errorMessageOf(err)}`);
+      }
+    }
+    await ctx.report(98, "Concluído");
+    return {
+      providerId: result.providerId,
+      providerType: result.providerType,
+      operation: result.operation,
+      contentType,
+      artifact: artifactSummary(artifact),
+      artifacts: [artifactSummary(artifact)],
+      asset: asset ? this.assetPayload(asset) : null,
+      text: result.text ?? null,
+      metadata: result.metadata,
+      note: asset && !asset.approved ? "Resultado salvo como rascunho na biblioteca; aprove com creative_asset_library_update antes de reutilizar como referência oficial." : undefined,
+    };
+  }
+
+  private blenderResolverFor(companyId: string): (ref: BlenderAssetRef, info: { kind: "import" | "texture"; filename?: string }) => Promise<{ bytes: Buffer; filename?: string; contentType?: string } | null> {
+    return async (ref) => {
+      const source: StudioSourceRef = {
+        assetId: ref.assetId,
+        artifactId: ref.artifactId,
+        attachmentId: ref.attachmentId,
+        filePath: ref.filePath,
+        dataBase64: ref.dataBase64,
+        filename: ref.filename,
+      };
+      const resolved = await this.assets.resolveSource(companyId, source);
+      if (!resolved?.bytes?.length) return null;
+      const filename = ref.filename ?? (ref.filePath ? path.basename(ref.filePath) : undefined) ?? `blender-input-${newId().slice(0, 6)}.bin`;
+      return { bytes: resolved.bytes, filename, contentType: resolved.contentType };
+    };
+  }
+
+  private async execBlenderRender(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const params = this.jobParams(job);
+    const companyId = job.companyId;
+    const workDir = job.workDir!;
+    const operation = params.operation === "animation" ? "animation" : "still";
+    const rawScene = asRecord(params.scene ?? params);
+    const summary = blenderSceneSummary(rawScene);
+    const outputFormat = (asString(params.outputFormat) ?? (operation === "animation" ? "mp4" : "png")).toLowerCase();
+    const resolver = this.blenderResolverFor(companyId);
+    const saveToLibrary = params.saveToLibrary !== false;
+    if (operation === "animation") {
+      const fps = Math.round(asNumber(params.fps) ?? asNumber(asRecord(asRecord(rawScene.animation)).fps) ?? 24);
+      const framesDir = path.join(workDir, "blender-frames");
+      const filename = sanitizeFilename(asString(params.filename) || `blender-${newId().slice(0, 8)}.mp4`, "blender-animation", ".mp4");
+      const videoPath = path.join(workDir, filename);
+      await ctx.report(5, "Renderizando animação no Blender headless");
+      const result = await runBlenderOperation({
+        companyId,
+        operation: "animation",
+        scene: { ...rawScene, render: { ...asRecord(rawScene.render), format: "PNG" } },
+        outputPath: framesDir,
+        signal: ctx.signal,
+        timeoutMs: Math.max(30_000, Math.min(asNumber(params.timeoutSeconds) ? asNumber(params.timeoutSeconds)! * 1000 : 20 * 60_000, 30 * 60_000)),
+        components: this.components,
+        workDir,
+        resolveAsset: resolver,
+        onProgress: (progress, label) => ctx.report(5 + Math.round(progress * 0.5), label),
+      });
+      const encoded = await encodeBlenderAnimationFrames(result.files, videoPath, fps, this.components, {
+        signal: ctx.signal,
+        onProgress: (progress, label) => ctx.report(Math.max(60, Math.min(95, progress)), label),
+        workDir,
+      });
+      const artifact = await this.artifacts.registerFile({
+        sourcePath: videoPath,
+        filename,
+        contentType: "video/mp4",
+        context: this.artifactContext(job),
+        metadata: {
+          tool: TOOLS.blenderRender,
+          blender: true,
+          operation: "animation",
+          engine: result.engine,
+          fps,
+          frames: encoded.frames,
+          durationMs: result.durationMs,
+          sceneSummary: summary,
+        },
+      });
+      let asset: JsonObject | null = null;
+      if (saveToLibrary) {
+        try {
+          const saved = await this.assets.save({
+            companyId,
+            clientId: asString(params.clientId) ?? null,
+            campaignId: asString(params.campaignId) ?? null,
+            kind: "video",
+            name: asString(params.name) ?? "Render 3D animado (Blender)",
+            tags: ["blender", "3d", "animation"],
+            bytes: await readFile(videoPath),
+            filename,
+            contentType: "video/mp4",
+            provenance: { source: "blender", tool: TOOLS.blenderRender, operation: "animation", engine: result.engine, fps, frames: encoded.frames, sceneSummary: summary, runId: job.runId, agentId: job.agentId },
+            license: { type: "original-work", holder: "Cliente/SquadIA", commercialUse: true, restrictions: "Blender é GPL-3.0; o material gerado não é derivado da GPL." },
+            status: "draft",
+            approved: false,
+            createdAt: nowIso(),
+            createdBy: job.agentId ?? null,
+          } as never);
+          asset = this.assetPayload(saved);
+        } catch (err) {
+          this.logger.warn(`Falha ao salvar animação Blender na biblioteca: ${errorMessageOf(err)}`);
+        }
+      }
+      return {
+        artifact: artifactSummary(artifact),
+        artifacts: [artifactSummary(artifact)],
+        asset,
+        operation: "animation",
+        engine: result.engine,
+        fps,
+        frames: encoded.frames,
+        bytes: encoded.bytes,
+        sceneSummary: summary,
+        durationMs: result.durationMs,
+      };
+    }
+    const pngFormat = (["png", "jpeg", "webp"].includes(outputFormat) ? outputFormat : "png").toUpperCase();
+    const ext = pngFormat === "JPEG" ? "jpg" : pngFormat.toLowerCase();
+    const filename = sanitizeFilename(asString(params.filename) || `blender-${newId().slice(0, 8)}.${ext}`, "blender-render", `.${ext}`);
+    const outputPath = path.join(workDir, filename);
+    await ctx.report(5, "Renderizando cena no Blender headless");
+    const result = await runBlenderOperation({
+      companyId,
+      operation: "still",
+      scene: { ...rawScene, render: { ...asRecord(rawScene.render), format: pngFormat } },
+      outputPath,
+      signal: ctx.signal,
+      timeoutMs: Math.max(15_000, Math.min(asNumber(params.timeoutSeconds) ? asNumber(params.timeoutSeconds)! * 1000 : 8 * 60_000, 15 * 60_000)),
+      components: this.components,
+      workDir,
+      resolveAsset: resolver,
+      onProgress: (progress, label) => ctx.report(Math.max(5, Math.min(90, progress)), label),
+    });
+    const imageFormat = (asString(params.outputFormat) ?? "png").toLowerCase();
+    const artifact = await this.artifacts.registerFile({
+      sourcePath: outputPath,
+      filename,
+      contentType: imageFormat === "jpeg" ? "image/jpeg" : imageFormat === "webp" ? "image/webp" : "image/png",
+      context: this.artifactContext(job),
+      metadata: {
+        tool: TOOLS.blenderRender,
+        blender: true,
+        operation: "still",
+        engine: result.engine,
+        durationMs: result.durationMs,
+        sceneSummary: summary,
+      },
+    });
+    let asset: JsonObject | null = null;
+    if (saveToLibrary) {
+      try {
+        const saved = await this.assets.save({
+          companyId,
+          clientId: asString(params.clientId) ?? null,
+          campaignId: asString(params.campaignId) ?? null,
+          kind: "image",
+          name: asString(params.name) ?? "Render 3D (Blender)",
+          tags: ["blender", "3d", "render"],
+          filePath: outputPath,
+          filename,
+          contentType: imageFormat === "jpeg" ? "image/jpeg" : imageFormat === "webp" ? "image/webp" : "image/png",
+          provenance: { source: "blender", tool: TOOLS.blenderRender, operation: "still", engine: result.engine, sceneSummary: summary, runId: job.runId, agentId: job.agentId },
+          license: { type: "original-work", holder: "Cliente/SquadIA", commercialUse: true, restrictions: "Blender é GPL-3.0; o material gerado não é derivado da GPL." },
+          status: "draft",
+          approved: false,
+          createdBy: job.agentId ?? null,
+        });
+        asset = this.assetPayload(saved);
+      } catch (err) {
+        this.logger.warn(`Falha ao salvar render Blender na biblioteca: ${errorMessageOf(err)}`);
+      }
+    }
+    return {
+      artifact: artifactSummary(artifact),
+      artifacts: [artifactSummary(artifact)],
+      asset,
+      operation: "still",
+      engine: result.engine,
+      sceneSummary: summary,
+      durationMs: result.durationMs,
+    };
+  }
+
+  private async execBlenderExport(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const params = this.jobParams(job);
+    const companyId = job.companyId;
+    const workDir = job.workDir!;
+    const format = (asString(params.format) ?? "glb").toLowerCase();
+    const extMap: Record<string, string> = { blend: "blend", glb: "glb", gltf: "gltf", obj: "obj", fbx: "fbx", stl: "stl" };
+    const contentTypeMap: Record<string, string> = {
+      blend: "application/x-blender",
+      glb: "model/gltf-binary",
+      gltf: "model/gltf+json",
+      obj: "model/obj",
+      fbx: "application/octet-stream",
+      stl: "model/stl",
+    };
+    const ext = extMap[format] ?? "glb";
+    const filename = sanitizeFilename(asString(params.filename) || `blender-export-${newId().slice(0, 8)}.${ext}`, "blender-export", `.${ext}`);
+    const outputPath = path.join(workDir, filename);
+    const rawScene = asRecord(params.scene ?? params);
+    const operation = `export_${format}` as BlenderOperation;
+    await ctx.report(5, `Exportando cena Blender (${format})`);
+    const result = await runBlenderOperation({
+      companyId,
+      operation,
+      scene: rawScene,
+      outputPath,
+      signal: ctx.signal,
+      timeoutMs: Math.max(15_000, Math.min(asNumber(params.timeoutSeconds) ? asNumber(params.timeoutSeconds)! * 1000 : 8 * 60_000, 15 * 60_000)),
+      components: this.components,
+      workDir,
+      resolveAsset: this.blenderResolverFor(companyId),
+      onProgress: (progress, label) => ctx.report(Math.max(5, Math.min(90, progress)), label),
+    });
+    const contentType = contentTypeMap[format] ?? "application/octet-stream";
+    const artifact = await this.artifacts.registerFile({
+      sourcePath: outputPath,
+      filename,
+      contentType,
+      context: this.artifactContext(job),
+      metadata: {
+        tool: TOOLS.blenderExport,
+        blender: true,
+        exportFormat: format,
+        engine: result.engine,
+        sceneSummary: blenderSceneSummary(rawScene),
+      },
+    });
+    let asset: JsonObject | null = null;
+    if (params.saveToLibrary !== false) {
+      try {
+        const saved = await this.assets.save({
+          companyId,
+          clientId: asString(params.clientId) ?? null,
+          campaignId: asString(params.campaignId) ?? null,
+          kind: "3d-model",
+          name: asString(params.name) ?? `Modelo 3D (${format})`,
+          tags: ["blender", "3d", format],
+          filePath: outputPath,
+          filename,
+          contentType,
+          provenance: { source: "blender", tool: TOOLS.blenderExport, exportFormat: format, engine: result.engine, sceneSummary: blenderSceneSummary(rawScene), runId: job.runId, agentId: job.agentId },
+          license: { type: "original-work", holder: "Cliente/SquadIA", commercialUse: true, restrictions: "Modelo gerado pelo usuário; assets importados mantêm suas licenças originais." },
+          status: "draft",
+          approved: false,
+          createdBy: job.agentId ?? null,
+        });
+        asset = this.assetPayload(saved);
+      } catch (err) {
+        this.logger.warn(`Falha ao salvar export Blender na biblioteca: ${errorMessageOf(err)}`);
+      }
+    }
+    return {
+      artifact: artifactSummary(artifact),
+      artifacts: [artifactSummary(artifact)],
+      asset,
+      format,
+      engine: result.engine,
+      sceneSummary: blenderSceneSummary(rawScene),
+      durationMs: result.durationMs,
+    };
+  }
+
+  private async execProductionRun(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const params = this.jobParams(job);
+    const companyId = job.companyId;
+    const workDir = job.workDir!;
+    const config = await this.configWithManagedComfy(await this.loadConfig(companyId));
+    const brand = await getBrandKit(this.db, companyId);
+    const brief = normalizeProductionBrief(params.brief ?? params);
+    const spec = normalizeProductionSpec(params.spec ?? params);
+    const runId = asString(params.runId) ?? job.id;
+    const projectId = asString(params.projectId) ?? null;
+    const name = asString(params.name) ?? brief.product ?? brief.headline ?? "Produção criativa";
+
+    const runtime: ProductionPipelineRuntime = {
+      companyId,
+      jobId: job.id,
+      runId,
+      issueId: job.issueId,
+      workDir,
+      config,
+      brand,
+      signal: ctx.signal,
+      log: (level, message, data) => ctx.log(level, message, data).then(() => undefined),
+      progress: (percent, label) => ctx.report(percent, label).then(() => undefined),
+      resolveArtDirection: async (input) => {
+        const resolved = await this.resolvePlanFor(companyId, {
+          brief: input.brief as unknown as Record<string, unknown>,
+          segment: input.segment,
+          format: input.format,
+          issueId: job.issueId,
+          persist: true,
+          name,
+        });
+        return { plan: resolved.plan, rowId: resolved.row?.id ?? null, summary: artDirectionSummary(resolved.plan) };
+      },
+      selectReferences: async (input) => {
+        const baseFilter = {
+          companyId,
+          clientId: spec.clientId ?? null,
+          campaignId: spec.campaignId ?? null,
+          statuses: ["approved"],
+          approved: true as const,
+          limit: 200,
+        };
+        let rows = await this.db.listAssets(baseFilter);
+        if (rows.length === 0) {
+          rows = await this.db.listAssets({ companyId, statuses: ["approved"], approved: true, limit: 200 });
+        }
+        const ranked = rankReferenceAssets(rows, input.brief).slice(0, input.limit ?? 12);
+        const references: PipelineReference[] = ranked.map((asset) => ({
+          id: asset.id,
+          kind: asset.kind,
+          name: asset.name,
+          role: selectReferenceRole(asset.kind),
+          assetId: asset.id,
+          approved: asset.approved && asset.status === "approved",
+        }));
+        for (const logo of brand.logos.slice(0, 2)) {
+          if (logo.filePath) {
+            references.push({
+              id: `brand-logo-${logo.id}`,
+              kind: "logo",
+              name: logo.filename,
+              role: "logo",
+              filePath: logo.filePath,
+              approved: true,
+            });
+          }
+        }
+        return references;
+      },
+      generateVisual: async (input) => {
+        if (config.externalProvidersEnabled !== true) return [];
+        const available = describeGatewayProviders(config).filter((provider) =>
+          provider.available
+          && provider.operations.includes("text_to_image")
+          && (!input.providerId || provider.id === input.providerId));
+        if (available.length === 0) return [];
+        const provider = available[0]!;
+        const basePrompt = input.plan.imagery?.assetPrompts?.[0]?.prompt
+          ?? `${input.plan.creativeConcept}. ${input.plan.photography.subject}, ${input.plan.photography.lighting}, ${input.plan.photography.framing}, ${input.plan.photography.lens}.`;
+        const contextParts = [
+          input.brief.objective,
+          input.brief.product ? `Contexto do produto (sem redesenhar embalagem/logotipo/texto): ${input.brief.product}` : "",
+          input.brief.mood ? `Atmosfera: ${input.brief.mood}` : "",
+          input.brief.audience ? `Público: ${input.brief.audience}` : "",
+        ].filter(Boolean);
+        let prompt = `${basePrompt} ${contextParts.join(". ")}`;
+        if (input.feedback && input.feedback.suggestions.length > 0) {
+          prompt += `\nAjustes solicitados pela revisão visual anterior (tentativa ${input.feedback.attempt}, score ${input.feedback.score}): ${input.feedback.suggestions.slice(0, 5).join("; ")}`;
+        }
+        const negativePrompt = [
+          input.plan.imagery?.assetPrompts?.[0]?.negativePrompt,
+          input.brief.negativePrompt,
+          "texto, letras, tipografia renderizada, logotipo inventado, marca d'água, assinatura",
+        ].filter(Boolean).join(", ");
+        const width = spec.width ?? (spec.kind === "story" ? 1080 : 1080);
+        const height = spec.height ?? (spec.kind === "story" ? 1920 : 1080);
+        const result = await this.gateway.executeOperation(
+          config,
+          {
+            operation: "text_to_image",
+            providerId: provider.id,
+            prompt,
+            negativePrompt,
+            width: Math.round(width),
+            height: Math.round(height),
+            model: spec.model ?? undefined,
+            seed: Math.floor(Math.random() * 2_147_483_647),
+          },
+          {
+            companyId,
+            jobId: job.id,
+            workDir,
+            signal: ctx.signal,
+            authorizeSpend: spec.authorizeSpend === true,
+          },
+        );
+        if (!result.bytes) return [];
+        const ext = /jpe?g/i.test(result.contentType) ? "jpg" : /webp/i.test(result.contentType) ? "webp" : "png";
+        const filename = `pipeline-${provider.id}-${newId().slice(0, 6)}.${ext}`;
+        const asset = await this.assets.save({
+          companyId,
+          clientId: spec.clientId ?? null,
+          campaignId: spec.campaignId ?? null,
+          kind: "image",
+          name: `${input.brief.product ?? "Cena"} — visual gerado (${provider.id})`,
+          description: prompt.slice(0, 1000),
+          tags: ["pipeline", "generated", provider.type],
+          bytes: result.bytes,
+          filename,
+          contentType: result.contentType,
+          provenance: {
+            source: "provider",
+            providerId: provider.id,
+            providerType: provider.type,
+            model: result.metadata.model ?? provider.model ?? null,
+            operation: "text_to_image",
+            prompt,
+            negativePrompt,
+            seed: result.metadata.seed ?? null,
+            pipelineRunId: runId,
+            jobId: job.id,
+            attempt: input.attempt,
+            ...result.metadata,
+          },
+          license: {
+            type: "provider-terms",
+            holder: provider.type,
+            restrictions: provider.licenseNote,
+            commercialUse: null,
+          },
+          status: "draft",
+          approved: false,
+          createdBy: job.agentId ?? null,
+          metadata: { pipelineRunId: runId, attempt: input.attempt, providerId: provider.id, ...result.metadata },
+        });
+        const generated: PipelineGeneratedAsset = {
+          assetId: asset.id,
+          filePath: asset.filePath,
+          filename: asset.filename,
+          contentType: asset.contentType,
+          providerId: provider.id,
+          provenance: asset.provenance,
+          width: asset.width,
+          height: asset.height,
+        };
+        return [generated];
+      },
+      persistStudioProject: async (input) => {
+        const existing = input.previousProjectId ? await this.db.getStudioProject(input.previousProjectId) : null;
+        const row = await this.persistStudioProjectRow({
+          companyId,
+          existing: existing && existing.companyId === companyId ? existing : null,
+          document: input.document,
+          name: input.name,
+          kind: input.kind,
+          clientId: input.clientId,
+          campaignId: input.campaignId,
+          status: "review",
+          createdBy: job.agentId ?? null,
+          note: `pipeline:attempt:${input.attempt}`,
+        });
+        return { projectId: row.id, version: row.version };
+      },
+      review: async (input) => {
+        const briefText = [
+          input.brief.objective,
+          input.brief.product ? `Produto: ${input.brief.product}` : "",
+          input.brief.offer ? `Oferta: ${input.brief.offer}` : "",
+          input.brief.audience ? `Público: ${input.brief.audience}` : "",
+          input.brief.tone ? `Tom: ${input.brief.tone}` : "",
+          input.brief.mood ? `Atmosfera: ${input.brief.mood}` : "",
+          input.brief.requiresPhotorealism ? "Exige fotorrealismo fotográfico." : "",
+        ].filter(Boolean).join(". ").slice(0, 3000);
+        let sceneDoc: SceneDocument | null = null;
+        let sceneAudit: SceneAudit | null = null;
+        try {
+          const converted = await studioDocumentToSceneDocument(input.document, input.plan, brand, async (source) => {
+            const resolved = await this.assets.resolveSource(companyId, source);
+            if (!resolved?.bytes?.length) return null;
+            const contentType = resolved.contentType ?? "image/png";
+            if (!/^image\/(png|jpeg|webp)$/i.test(contentType)) return null;
+            return `data:${contentType};base64,${resolved.bytes.toString("base64")}`;
+          });
+          const prepared = await prepareScene(converted, {
+            theme: {
+              palette: input.plan.color.palette,
+              fonts: { heading: input.plan.typography.headingFont, body: input.plan.typography.bodyFont },
+              artDirection: input.plan,
+            },
+          });
+          sceneDoc = prepared.scene;
+          sceneAudit = prepared.audit;
+        } catch (err) {
+          this.logger.warn(`Auditoria de scene graph do Studio falhou (usando revisão só de pixels): ${errorMessageOf(err)}`);
+        }
+        const evaluated = await this.runFileVisualReview({
+          companyId,
+          jobId: job.id,
+          workDir,
+          signal: ctx.signal,
+          filePath: input.filePath,
+          filename: input.filename,
+          contentType: input.contentType,
+          brand,
+          plan: input.plan,
+          scene: sceneDoc,
+          audit: sceneAudit,
+          brief: briefText,
+          expectedText: input.expectedText,
+          forbiddenText: input.forbiddenText,
+          mandatoryElements: input.mandatoryElements,
+          forbiddenElements: input.forbiddenElements,
+          expectedWidth: input.document.width,
+          expectedHeight: input.document.height,
+          artifactId: null,
+          sceneId: null,
+          authorizeSpend: spec.authorizeSpend === true,
+          config,
+          threshold: input.threshold,
+          visionProvider: asString(params.visionProvider),
+        });
+        const report = evaluated.report;
+        const outcome: PipelineReviewOutcome = {
+          passed: report.passed && report.score >= input.threshold && report.criticalFailures.length === 0,
+          score: Math.round(report.score),
+          threshold: report.threshold,
+          criticalFailures: report.criticalFailures.map((failure) => ({ code: failure.code, message: failure.message })),
+          suggestions: report.suggestions,
+          rubric: report.rubric as unknown as JsonObject,
+          methods: report.methods as unknown as JsonObject,
+          visualReviewId: evaluated.reviewId,
+          limitations: report.limitations,
+        };
+        return outcome;
+      },
+      deliver: async (input) => {
+        const artifact = await this.artifacts.registerFile({
+          sourcePath: input.filePath,
+          filename: input.filename,
+          contentType: input.contentType,
+          context: {
+            companyId,
+            issueId: job.issueId,
+            jobId: job.id,
+            runId: job.runId,
+            agentId: job.agentId,
+          },
+          metadata: {
+            tool: TOOLS.productionRun,
+            pipelineRunId: runId,
+            pipelineStatus: "delivered",
+            attempt: input.attempt,
+            studioProjectId: input.projectId,
+            artDirectionId: input.plan.id ?? null,
+            score: input.review.score,
+            threshold: input.review.threshold,
+            visualReviewId: input.review.visualReviewId ?? null,
+            visualReview: {
+              passed: input.review.passed,
+              score: input.review.score,
+              threshold: input.review.threshold,
+              criticalFailures: input.review.criticalFailures,
+              suggestions: input.review.suggestions,
+              methods: input.review.methods ?? {},
+              limitations: input.review.limitations ?? [],
+            },
+            brief: input.brief as unknown as JsonObject,
+            summary: studioDocumentSummary(input.document),
+            exactFidelityElements: ["typography", "logo", "product-photo", "cta"],
+            qualityGate: "score >= threshold + zero falhas críticas + revisão multimodal obrigatória quando exigida",
+          },
+          reviewState: "pending_approval",
+        });
+        return {
+          artifactId: artifact.id,
+          filename: artifact.filename,
+          attachmentId: artifact.attachmentId,
+          workProductId: artifact.workProductId,
+        };
+      },
+      resolveStudioSource: this.studioSourceResolverFor(companyId, workDir, ctx.signal),
+      remainingCostCents: async (run) => {
+        const maxCost = run.maxCostCents > 0 ? run.maxCostCents : (config.maxCostCentsPerJob ?? 0);
+        const used = job.id ? (await this.db.listProviderUsage(job.id)).filter((row) => row.status === "succeeded").reduce((sum, row) => sum + (row.costCents ?? 0), 0) : 0;
+        return Math.max(0, maxCost - used);
+      },
+      usedCostCents: async () => {
+        if (!job.id) return 0;
+        const usage = await this.db.listProviderUsage(job.id);
+        return usage.filter((row) => row.status === "succeeded").reduce((sum, row) => sum + (row.costCents ?? 0), 0);
+      },
+    };
+    const result = await executeProductionPipeline(runtime, {
+      runId,
+      name,
+      brief: params.brief ?? params,
+      spec: params.spec ?? params,
+      issueId: job.issueId,
+      projectId,
+      db: this.db,
+    });
+    return JSON.parse(JSON.stringify(result)) as JsonObject;
+  }
+
   private registerExecutors(executors: Map<string, (job: JobRow, ctx: JobExecutionContext) => Promise<JsonObject>>): void {
     executors.set("components.install", async (job, ctx) => this.execInstallComponent(job, ctx));
     executors.set("image.generate", async (job, ctx) => this.execGenerateImage(job, ctx));
@@ -1661,6 +3956,12 @@ export class CreativeEngine {
     executors.set("asset.edit", async (job, ctx) => this.execAssetEdit(job, ctx));
     executors.set("visual.review", async (job, ctx) => this.execVisualReview(job, ctx));
     executors.set("video.timeline", async (job, ctx) => this.execVideoTimeline(job, ctx));
+    // Creative Studio & Advanced Media Engine (fb28)
+    executors.set("studio.render", async (job, ctx) => this.execStudioRender(job, ctx));
+    executors.set("provider.operation", async (job, ctx) => this.execProviderOperation(job, ctx));
+    executors.set("blender.render", async (job, ctx) => this.execBlenderRender(job, ctx));
+    executors.set("blender.export", async (job, ctx) => this.execBlenderExport(job, ctx));
+    executors.set("production.run", async (job, ctx) => this.execProductionRun(job, ctx));
   }
 
   private async execSceneRender(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {

@@ -1,5 +1,5 @@
 export const PLUGIN_ID = "squadia.creative-engine";
-export const PLUGIN_VERSION = "0.2.0";
+export const PLUGIN_VERSION = "0.3.0";
 
 /**
  * PostgreSQL schema derived by the Paperclip plugin-database service from
@@ -76,4 +76,28 @@ export const TOOLS = {
   visualReview: "creative_visual_review",
   videoStoryboard: "creative_video_storyboard",
   renderVideoTimeline: "creative_render_video_timeline",
+  // Creative Studio & Advanced Media Engine (fb28)
+  studioProjectCreate: "creative_studio_project_create",
+  studioProjectGet: "creative_studio_project_get",
+  studioProjectList: "creative_studio_project_list",
+  studioProjectSave: "creative_studio_project_save",
+  studioProjectDelete: "creative_studio_project_delete",
+  studioLayerEdit: "creative_studio_layer_edit",
+  studioRender: "creative_studio_render",
+  studioOtioExport: "creative_studio_otio_export",
+  studioOtioImport: "creative_studio_otio_import",
+  studioVersion: "creative_studio_version",
+  assetLibrarySave: "creative_asset_library_save",
+  assetLibraryList: "creative_asset_library_list",
+  assetLibraryGet: "creative_asset_library_get",
+  assetLibraryUpdate: "creative_asset_library_update",
+  providerCapabilities: "creative_provider_capabilities",
+  mediaGenerate: "creative_media_generate",
+  designBridge: "creative_design_bridge",
+  blenderRender: "creative_blender_render",
+  blenderExport: "creative_blender_export",
+  productionRun: "creative_production_run",
+  productionGet: "creative_production_get",
+  productionList: "creative_production_list",
+  recommendEngine: "creative_recommend_engine",
 } as const;

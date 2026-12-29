@@ -13,6 +13,14 @@ Este plugin distribui ou baixa os componentes abaixo. Nenhum binário GPL do FFm
 | `pptxgenjs` | 4.0.1 | MIT | https://gitbrent.github.io/PptxGenJS/ |
 | `fflate` | 0.8.4 | MIT | https://github.com/101arrowz/fflate |
 | `opentype.js` | 1.3.4 | MIT | https://opentype.js.org/ |
+| `@napi-rs/canvas` | 0.1.80 | MIT (bindings nativos Skia; binários `@napi-rs/canvas-*` por SO/arch) | https://github.com/Brooooooklyn/canvas |
+
+### UI (não empacotada no worker do plugin)
+
+| Pacote | Versão | Licença | Projeto |
+|---|---|---|---|
+| `konva` | 10.x | MIT | https://konvajs.org/ |
+| `react-konva` | 19.x | MIT | https://github.com/konvajs/react-konva |
 
 ## Fontes licenciadas embarcadas (`assets/fonts/`, copiadas para `dist/fonts/`)
 
@@ -37,8 +45,15 @@ Os binários nativos por plataforma do `sharp` (`@img/sharp-*`, `@img/sharp-libv
 | Vozes Piper (pt-BR Faber medium, en-US Lessac medium, es-ES Davefx medium) | rhasspy/piper-voices (Hugging Face) | MIT | ~63 MB cada | Requer autorização explícita. |
 | whisper.cpp (`whisper-cli`) | ggml-org/whisper.cpp `b5907` | MIT | 4–10 MB | Linux/Windows; requer autorização. |
 | Modelos Whisper `ggml-tiny` / `ggml-base` | ggerganov/whisper.cpp (Hugging Face) | MIT | ~74 MB / ~141 MB | Requer autorização explícita. |
+| **Blender 4.2.9 LTS** (Linux x64 tar.xz, Windows x64 zip, macOS arm64/x64 dmg) | Builds oficiais `download.blender.org/release/Blender4.2` | GPL-3.0-or-later (o material gerado não é derivado da GPL) | 308–387 MB | SHA-256/tamanho fixados no catálogo; requer autorização explícita; execução headless isolada. |
+| **ComfyUI** (commit `b4856d12a93d5521c5722d80b903a47550947e9a`) | GitHub codeload (commit fixo) | GPL-3.0-only | ~14 MB (código) | SHA-256 fixado; runtime gerenciado com Python 3.12 + dependências instaladas via `uv` (o download efetivo de torch/dependências é feito pelo gerenciador de pacotes, centenas de MB a GB). |
+| **uv** 0.14.0 | GitHub `astral-sh/uv` (Linux x64/arm64, Windows x64/arm64, macOS x64/arm64) | Apache-2.0 / MIT | 15–18 MB | Usado apenas pelo instalador do runtime ComfyUI; SHA-256/tamanho fixados por plataforma. |
 
 URLs, SHA-256 e tamanhos exatos ficam em `src/components.ts` (`COMPONENT_CATALOG`).
+
+### Runtime ComfyUI (dependências Python e modelos)
+
+O componente `comfyui` baixa apenas `uv` e o código do ComfyUI em commit fixo (verificados por SHA-256). As dependências Python (torch, torchvision, transformers, etc.) são resolvidas e baixadas pelo `uv` a partir do PyPI e do índice CPU oficial do PyTorch (`https://download.pytorch.org/whl/cpu`), com verificação de integridade do próprio gerenciador. Modelos/checkpoints (ex.: Stable Diffusion, Flux) **não** são baixados automaticamente: o usuário/operador deve baixá-los respeitando as licenças de cada modelo. O Blender não é redistribuído pelo plugin; é baixado do site oficial com SHA-256 fixado no catálogo e licença GPL-3.0-or-later.
 
 ## Ferramentas do sistema (não redistribuídas)
 

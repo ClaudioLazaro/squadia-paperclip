@@ -1,7 +1,9 @@
 import { Router, type NextFunction, type Request, type Response } from "express";
+import type { Db } from "@paperclipai/db";
 import { registerCoreRoutes } from "./routes-core.js";
 import { registerMarketingRoutes } from "./routes-marketing.js";
 import { registerOAuthRoutes, timingSafeEquals } from "./routes-oauth.js";
+import { registerStudioRoutes } from "./routes-studio.js";
 import { startScheduler } from "./scheduler.js";
 import { syncProcessEnvFromIntegrations } from "./storage.js";
 
@@ -30,7 +32,7 @@ function sessionTokenGuard(req: Request, res: Response, next: NextFunction): voi
   next();
 }
 
-export function squadiaRoutes() {
+export function squadiaRoutes(db?: Db) {
   const router = Router();
   // Make stored integration credentials available to agent child processes
   // (in memory only — no plaintext .env is written by default).
@@ -39,6 +41,7 @@ export function squadiaRoutes() {
   registerCoreRoutes(router);
   registerOAuthRoutes(router);
   registerMarketingRoutes(router);
+  registerStudioRoutes(router, db);
   startScheduler();
   return router;
 }

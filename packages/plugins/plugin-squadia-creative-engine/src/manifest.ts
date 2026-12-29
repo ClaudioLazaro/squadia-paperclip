@@ -25,7 +25,7 @@ const manifest: PaperclipPluginManifestV1 = {
   version: PLUGIN_VERSION,
   displayName: "SquadIA Creative Engine",
   description:
-    "Creative Engine 2.0: direção de arte por segmento, scene graph em camadas com tipografia medida e auditoria de layout, geração/edição de assets separada da composição, revisão de qualidade visual (0–100, rubrica + OCR/multimodal quando disponível), storyboard/timeline de vídeo com keyframes e transições, além de imagens, carrosséis, motion, áudio, documentos, apresentações e entrega versionada no Artifact Manager.",
+    "Creative Studio & Advanced Media Engine: estúdio em camadas (Skia/Konva) com keyframes, máscaras, transições, vetores, tipografia e OTIO; biblioteca de ativos versionada com proveniência/licenças; gateway multimodal (OpenAI, Google, fal, Replicate, Runway, ComfyUI, Canva, Penpot); Blender headless estruturado; pipeline com revisão visual real e entrega no Artifact Manager.",
   author: "SquadIA",
   categories: ["automation"],
   capabilities: [
@@ -57,7 +57,7 @@ const manifest: PaperclipPluginManifestV1 = {
       externalProvidersEnabled: {
         type: "boolean",
         title: "Habilitar provedores externos",
-        description: "Necessário para usar provedores opcionais (OpenAI-compatível, ComfyUI). O padrão é local-first.",
+        description: "Necessário para usar provedores opcionais/multimodais (OpenAI, Gemini/Nano Banana/Veo, fal.ai, Replicate, Runway, ComfyUI, Canva, Penpot). O padrão é local-first.",
       },
       allowPaidProviders: { type: "boolean", title: "Permitir provedores pagos" },
       maxExternalCallsPerJob: { type: "number", title: "Máximo de chamadas externas por job", minimum: 1, maximum: 50 },
@@ -80,10 +80,11 @@ const manifest: PaperclipPluginManifestV1 = {
           type: "object",
           properties: {
             id: { type: "string" },
-            kind: { type: "string", enum: ["image", "video", "tts", "stt", "vision"] },
-            type: { type: "string", enum: ["openai", "comfyui"] },
+            kind: { type: "string", enum: ["image", "video", "tts", "stt", "vision", "design", "multimodal"] },
+            type: { type: "string", enum: ["openai", "comfyui", "gemini", "google", "fal", "replicate", "runway", "canva", "penpot"] },
             baseUrl: { type: "string" },
             secretRef: { type: "string", format: "secret-ref" },
+            secretRefSecondary: { type: "string", format: "secret-ref" },
             model: { type: "string" },
             voice: { type: "string" },
             workflow: { type: "object" },
@@ -91,6 +92,11 @@ const manifest: PaperclipPluginManifestV1 = {
             enabled: { type: "boolean" },
             costPerCallCents: { type: "number" },
             timeoutMs: { type: "number" },
+            capabilities: { type: "array", items: { type: "string" } },
+            formats: { type: "array", items: { type: "string" } },
+            limits: { type: "object" },
+            pricingNote: { type: "string" },
+            extra: { type: "object" },
           },
           required: ["id", "kind"],
         },
@@ -843,6 +849,346 @@ const manifest: PaperclipPluginManifestV1 = {
           visionProvider: { type: "string" }, authorizeSpend: { type: "boolean" },
           slug: { type: "string" },
           ...commonOutputProps,
+        },
+      },
+    },
+    {
+      name: TOOLS.studioProjectCreate,
+      displayName: "Studio: criar projeto criativo",
+      description:
+        "Cria um projeto editável/versionado do Creative Studio (imagem, banner, anúncio, carrossel, vídeo, story ou thumbnail) com documento em camadas (squadia.studio.v1), template inicial com brand kit ou documento/camadas fornecidos. Agentes manipulam o projeto por ferramentas estruturadas, sem depender de GUI.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          name: { type: "string" }, kind: { type: "string", enum: ["image", "banner", "ad", "carousel", "video", "story", "thumbnail"] },
+          width: { type: "number" }, height: { type: "number" }, fps: { type: "number" }, durationMs: { type: "number" },
+          background: { type: "string" }, layers: { type: "array", items: { type: "object" } },
+          tracks: { type: "array", items: { type: "object" } }, audio: { type: "array", items: { type: "object" } },
+          markers: { type: "array", items: { type: "object" } },
+          document: { type: "object", description: "Documento completo squadia.studio.v1 (opcional)." },
+          palette: { type: "object" }, clientId: { type: "string" }, campaignId: { type: "string" }, status: { type: "string" },
+        },
+      },
+    },
+    {
+      name: TOOLS.studioProjectGet,
+      displayName: "Studio: obter projeto criativo",
+      description: "Retorna projeto do Creative Studio (documento em camadas, dimensões, fps, duração, versão e histórico de versões com hash/sumário).",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" }, includeDocument: { type: "boolean" }, includeVersions: { type: "boolean" },
+          includeVersionDocuments: { type: "boolean" }, versionLimit: { type: "number" },
+        },
+        required: ["projectId"],
+      },
+    },
+    {
+      name: TOOLS.studioProjectList,
+      displayName: "Studio: listar projetos criativos",
+      description: "Lista projetos do Creative Studio da empresa com filtros por cliente, campanha, tipo, status e busca por nome, incluindo sumário de camadas/textos/keyframes.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          clientId: { type: "string" }, campaignId: { type: "string" }, kind: { type: "string" },
+          status: { type: "string" }, search: { type: "string" }, limit: { type: "number" },
+        },
+      },
+    },
+    {
+      name: TOOLS.studioProjectSave,
+      displayName: "Studio: salvar projeto criativo",
+      description:
+        "Atualiza documento/camadas/tracks/áudio/marcadores do projeto (validação de schema, limites e cores), incrementa versão e cria snapshot versionado. Use para edições completas ou parciais; para operações por camada prefira creative_studio_layer_edit.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" }, document: { type: "object" }, name: { type: "string" }, kind: { type: "string" },
+          width: { type: "number" }, height: { type: "number" }, fps: { type: "number" }, durationMs: { type: "number" },
+          background: { type: "string" }, layers: { type: "array", items: { type: "object" } },
+          tracks: { type: "array", items: { type: "object" } }, audio: { type: "array", items: { type: "object" } },
+          markers: { type: "array", items: { type: "object" } },
+          clientId: { type: "string" }, campaignId: { type: "string" }, status: { type: "string" },
+          snapshot: { type: "boolean" }, note: { type: "string" },
+        },
+        required: ["projectId"],
+      },
+    },
+    {
+      name: TOOLS.studioProjectDelete,
+      displayName: "Studio: excluir/arquivar projeto",
+      description: "Remove permanentemente um projeto do Creative Studio e suas versões (ou arquiva com archive=true preservando histórico).",
+      parametersSchema: {
+        type: "object",
+        properties: { projectId: { type: "string" }, archive: { type: "boolean" } },
+        required: ["projectId"],
+      },
+    },
+    {
+      name: TOOLS.studioLayerEdit,
+      displayName: "Studio: editar camada (estruturado)",
+      description:
+        "Manipula camadas do projeto por ação estruturada: add (rect, ellipse, line, polygon, star, text, image, video, vector, group, audio), update (posição, tipografia, preenchimento, gradiente, efeitos, máscara, source, crop, fit, keyframes), remove, duplicate ou reorder. Suporta keyframe dedicado (patch.keyframe) e remoção por índice (removeKeyframe).",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" },
+          action: { type: "string", enum: ["add", "update", "remove", "duplicate", "reorder"] },
+          layerId: { type: "string" }, parentId: { type: "string" },
+          layer: { type: "object", description: "Definição da camada (add) ou patch (update)." },
+          patch: { type: "object", description: "Atualização parcial da camada (update)." },
+          keyframe: { type: "object", description: "Keyframe {property,timeMs,value,easing} para adicionar/atualizar." },
+          removeKeyframe: { type: "number" }, index: { type: "number" },
+        },
+        required: ["projectId", "action"],
+      },
+    },
+    {
+      name: TOOLS.studioRender,
+      displayName: "Studio: renderizar imagem ou vídeo",
+      description:
+        "Renderiza o projeto com Skia (@napi-rs/canvas) ou exporta vídeo via FFmpeg (frames reais + áudio): formatos PNG/JPEG/WebP ou MP4/WebM/MOV, scale/width/height, timeMs, qualidade, fps/duração/CRF. Resolve ativos da biblioteca/artefatos/anexos/arquivos autorizados, registra artefato no Artifact Manager e salva na biblioteca (saveToLibrary). Retorna missingAssets/missingFonts para QA.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" }, timeMs: { type: "number" },
+          format: { type: "string", description: "png, jpeg, webp, mp4, webm ou mov." },
+          quality: { type: "number" }, scale: { type: "number" }, width: { type: "number" }, height: { type: "number" },
+          transparent: { type: "boolean" },
+          exportVideo: { type: "boolean" }, output: { type: "string" }, mediaFormat: { type: "string", enum: ["mp4", "webm", "mov"] },
+          fps: { type: "number" }, durationMs: { type: "number" }, crf: { type: "number" }, preset: { type: "string" },
+          filename: { type: "string" }, slug: { type: "string" }, saveToLibrary: { type: "boolean" },
+          issueId: { type: "string" }, waitMs: commonOutputProps.waitMs,
+        },
+        required: ["projectId"],
+      },
+    },
+    {
+      name: TOOLS.studioOtioExport,
+      displayName: "Studio: exportar OpenTimelineIO",
+      description: "Converte o projeto em JSON OpenTimelineIO (Timeline.1, Stack/Track/Clip/Gap/ExternalReference/Transition) com metadata squadia_studio para round-trip fiel. Opcionalmente registra o arquivo .otio no Artifact Manager (registerArtifact=true).",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" }, registerArtifact: { type: "boolean" }, filename: { type: "string" }, issueId: { type: "string" },
+        },
+        required: ["projectId"],
+      },
+    },
+    {
+      name: TOOLS.studioOtioImport,
+      displayName: "Studio: importar OpenTimelineIO",
+      description: "Importa timeline OpenTimelineIO (objeto OTIO_SCHEMA=Timeline.1 ou arquivo .otio via source/attachmentId/artifactId/filePath/dataBase64) e cria projeto Creative Studio editável (camadas, clipes, gaps, transições, áudio e markers). URLs remotas não são baixadas implicitamente.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          otio: { type: "object" }, source: sourceSchema,
+          name: { type: "string" }, kind: { type: "string" }, width: { type: "number" }, height: { type: "number" },
+          fps: { type: "number" }, durationMs: { type: "number" }, background: { type: "string" },
+          clientId: { type: "string" }, campaignId: { type: "string" }, registerProject: { type: "boolean" },
+        },
+      },
+    },
+    {
+      name: TOOLS.studioVersion,
+      displayName: "Studio: versões do projeto",
+      description: "Lista versões salvas (hash/sumário), cria snapshot manual ou restaura uma versão anterior como nova versão corrente sem perder histórico.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" }, action: { type: "string", enum: ["list", "snapshot", "restore"] },
+          version: { type: "number" }, note: { type: "string" }, limit: { type: "number" },
+        },
+        required: ["projectId", "action"],
+      },
+    },
+    {
+      name: TOOLS.assetLibrarySave,
+      displayName: "Biblioteca: salvar ativo criativo",
+      description:
+        "Salva um ativo persistente na Creative Asset Library segregado por empresa/cliente/campanha, com tipo (brand-kit, product-photo, character, moodboard, style, 3d-model, texture, material, font, logo, icon, graphic, template, editable-project, prompt, mask, composition-reference, reference etc.), tags, proveniência, licença, hash SHA-256 e versão. Aceita source (anexo/artefato/arquivo autorizado/dataBase64), bytesBase64, textContent (prompts/workflows) ou copyOfAssetId.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          kind: { type: "string" }, name: { type: "string" }, description: { type: "string" },
+          tags: { type: "array", items: { type: "string" } },
+          clientId: { type: "string" }, campaignId: { type: "string" },
+          status: { type: "string", enum: ["draft", "approved", "archived"] }, approved: { type: "boolean" },
+          source: sourceSchema, bytesBase64: { type: "string" }, textContent: { type: "string" },
+          copyOfAssetId: { type: "string" }, filename: { type: "string" }, contentType: { type: "string" },
+          metadata: { type: "object" }, provenance: { type: "object" }, license: { type: "object" },
+        },
+        required: ["kind", "name"],
+      },
+    },
+    {
+      name: TOOLS.assetLibraryList,
+      displayName: "Biblioteca: listar/buscar ativos",
+      description: "Lista e filtra ativos da empresa por cliente, campanha, tipos, status, tags, aprovação e busca textual. Ativos aprovados (approved=true) devem ser reutilizados para continuidade visual; draft/archived não são usados automaticamente.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          clientId: { type: "string" }, campaignId: { type: "string" },
+          kinds: { type: "array", items: { type: "string" } }, kind: { type: "string" },
+          statuses: { type: "array", items: { type: "string" } }, status: { type: "string" },
+          tags: { type: "array", items: { type: "string" } }, approved: { type: "boolean" },
+          search: { type: "string" }, limit: { type: "number" },
+        },
+      },
+    },
+    {
+      name: TOOLS.assetLibraryGet,
+      displayName: "Biblioteca: obter ativo",
+      description: "Retorna metadados completos do ativo (proveniência, licença, hash, dimensões, versão) e histórico de versões.",
+      parametersSchema: {
+        type: "object",
+        properties: { assetId: { type: "string" } },
+        required: ["assetId"],
+      },
+    },
+    {
+      name: TOOLS.assetLibraryUpdate,
+      displayName: "Biblioteca: atualizar/aprovar/versionar ativo",
+      description:
+        "Atualiza metadados/tags/licença/proveniência/cliente/campanha, aprova (action=approve) para uso oficial, arquiva (action=archive) ou cria nova versão (action=new_version) com novo arquivo mantendo histórico. Aprovação humana recomendada antes de reutilizar material gerado por IA.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          assetId: { type: "string" }, action: { type: "string", enum: ["update", "approve", "archive", "new_version"] },
+          name: { type: "string" }, description: { type: "string" }, tags: { type: "array", items: { type: "string" } },
+          status: { type: "string" }, approved: { type: "boolean" }, kind: { type: "string" },
+          clientId: { type: "string" }, campaignId: { type: "string" },
+          metadata: { type: "object" }, provenance: { type: "object" }, license: { type: "object" },
+          source: sourceSchema, bytesBase64: { type: "string" }, filename: { type: "string" }, contentType: { type: "string" },
+        },
+        required: ["assetId", "action"],
+      },
+    },
+    {
+      name: TOOLS.providerCapabilities,
+      displayName: "Provedores: capacidades multimodais",
+      description:
+        "Retorna catálogo de adaptadores multimodais (OpenAI, Google Gemini/Nano Banana/Veo, fal.ai, Replicate, Runway, ComfyUI, Canva Connect, Penpot) e provedores configurados com disponibilidade, operações suportadas (text_to_image, image_to_image, image_to_video, text_to_video, video_to_video, inpainting, outpainting, upscaling, segmentation, design_list, design_export), formatos, limites, custos, suporte a referência visual, licenças e políticas de gasto.",
+      parametersSchema: { type: "object", properties: {} },
+    },
+    {
+      name: TOOLS.mediaGenerate,
+      displayName: "Provedores: executar operação multimodal",
+      description:
+        "Executa uma operação multimodal estruturada em provedor configurado (text_to_image, image_to_image, image_to_video, text_to_video, video_to_video, inpainting, outpainting, upscaling, segmentation), com imagens/máscara/vídeo de entrada, prompt, dimensões, duração, seed, modelo e orçamento. Respeita externalProvidersEnabled, allowPaidProviders, maxExternalCallsPerJob, maxCostCentsPerJob e authorizeSpend; salva resultado no Artifact Manager e na biblioteca com proveniência e licença (draft).",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          operation: { type: "string", enum: ["text_to_image", "image_to_image", "image_to_video", "text_to_video", "video_to_video", "inpainting", "outpainting", "upscaling", "segmentation"] },
+          providerId: { type: "string" }, prompt: { type: "string" }, negativePrompt: { type: "string" },
+          width: { type: "number" }, height: { type: "number" }, durationSeconds: { type: "number" }, seed: { type: "number" },
+          model: { type: "string" }, format: { type: "string" }, aspectRatio: { type: "string" },
+          inputImages: { type: "array", items: sourceSchema }, inputImage: sourceSchema, inputVideo: sourceSchema, mask: sourceSchema,
+          extra: { type: "object" }, name: { type: "string" }, filename: { type: "string" },
+          clientId: { type: "string" }, campaignId: { type: "string" }, authorizeSpend: { type: "boolean" },
+          saveToLibrary: { type: "boolean" }, issueId: { type: "string" }, waitMs: commonOutputProps.waitMs,
+        },
+        required: ["operation"],
+      },
+    },
+    {
+      name: TOOLS.designBridge,
+      displayName: "Provedores: ponte de design Canva/Penpot",
+      description:
+        "Integra Canva Connect API e Penpot: lista designs/arquivos acessíveis (design_list) e exporta templates/artes (design_export) para o Artifact Manager e biblioteca de ativos, com metadados de origem. Requer provedor configurado com credencial/OAuth do usuário.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          operation: { type: "string", enum: ["design_list", "design_export", "list", "export"] },
+          providerId: { type: "string" }, designId: { type: "string" }, format: { type: "string" },
+          extra: { type: "object" }, filename: { type: "string" }, name: { type: "string" },
+          clientId: { type: "string" }, campaignId: { type: "string" }, saveToLibrary: { type: "boolean" },
+          issueId: { type: "string" }, waitMs: commonOutputProps.waitMs,
+        },
+        required: ["operation"],
+      },
+    },
+    {
+      name: TOOLS.blenderRender,
+      displayName: "Blender: renderizar cena 3D headless",
+      description:
+        "Renderiza cena 3D estruturada (squadia.blender.scene.v1) no Blender headless via Python API isolada: primitivas/malhas, importação GLB/glTF/OBJ/FBX/STL, materiais PBR com texturas, luzes, câmera/enquadramento, animação por keyframes, Cycles/EEVEE Next/Workbench. Renderiza still (PNG/JPEG/WebP) ou animação (frames + encode MP4 via FFmpeg), registra artefato e salva na biblioteca. Requer componente Blender instalado sob autorização. Sem acesso livre ao SO: apenas spec JSON e assets copiados para workspace isolado.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          scene: { type: "object", description: "Cena estruturada squadia.blender.scene.v1 (name, engine, device, resolution, samples, camera, world, objects, lights, animation, render)." },
+          operation: { type: "string", enum: ["still", "animation"] },
+          outputFormat: { type: "string", description: "still: png/jpeg/webp; animation: mp4." },
+          fps: { type: "number" }, filename: { type: "string" }, name: { type: "string" },
+          clientId: { type: "string" }, campaignId: { type: "string" }, saveToLibrary: { type: "boolean" },
+          timeoutSeconds: { type: "number" }, issueId: { type: "string" }, waitMs: commonOutputProps.waitMs,
+        },
+        required: ["scene"],
+      },
+    },
+    {
+      name: TOOLS.blenderExport,
+      displayName: "Blender: exportar cena/asset 3D",
+      description:
+        "Constrói a cena estruturada no Blender headless e exporta .blend, GLB, glTF, OBJ, FBX ou STL em workspace isolado, registrando artefato e ativo 3D na biblioteca com proveniência e licença. Também pode renderizar cena completa antes de exportar quando aplicável.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          scene: { type: "object" }, format: { type: "string", enum: ["blend", "glb", "gltf", "obj", "fbx", "stl"] },
+          filename: { type: "string" }, name: { type: "string" },
+          clientId: { type: "string" }, campaignId: { type: "string" }, saveToLibrary: { type: "boolean" },
+          timeoutSeconds: { type: "number" }, issueId: { type: "string" }, waitMs: commonOutputProps.waitMs,
+        },
+        required: ["scene"],
+      },
+    },
+    {
+      name: TOOLS.productionRun,
+      displayName: "Produção: executar pipeline de qualidade",
+      description:
+        "Executa pipeline profissional obrigatório: briefing → direção de arte → seleção de referências aprovadas → geração de ativo (quando autorizada) → composição determinística (texto/logo/produto fiéis) → renderização real (Skia) → revisão visual no arquivo renderizado (OCR/determinística/multimodal) → refinamento com limites de tentativas/custo/tempo → entrega no Artifact Manager. Nunca aprova só por validade técnica: exige score ≥ threshold, zero falhas críticas e revisão multimodal quando fotorrealismo for exigido. Sem provedor/autorização faz fallback local determinístico, mas não entrega se o gate de qualidade não passar (status needs_revision).",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          name: { type: "string" }, brief: { type: "object", description: "Briefing: objective, product, offer, audience, channel, format, segment, tone, mood, headline, body, callToAction, keywords, mandatoryElements, forbiddenElements, mandatoryText, forbiddenText, requiresPhotorealism." },
+          spec: { type: "object", description: "Especificação: kind, width, height, threshold, maxAttempts, timeoutMs, maxCostCents, clientId, campaignId, providerId, allowLocalFallback, authorizeSpend, requireVisionReview." },
+          issueId: { type: "string" }, projectId: { type: "string" }, waitMs: commonOutputProps.waitMs,
+        },
+        required: ["brief"],
+      },
+    },
+    {
+      name: TOOLS.productionGet,
+      displayName: "Produção: consultar execução",
+      description: "Retorna execução do pipeline de produção com todas as etapas registradas (status, score, tentativa, detalhes), revisões visuais, artefato entregue e motivo de bloqueio/refinamento.",
+      parametersSchema: {
+        type: "object",
+        properties: { runId: { type: "string" } },
+        required: ["runId"],
+      },
+    },
+    {
+      name: TOOLS.productionList,
+      displayName: "Produção: listar execuções",
+      description: "Lista execuções do pipeline de produção da empresa com status, etapa atual, tentativas, custo, score e artefato entregue.",
+      parametersSchema: {
+        type: "object",
+        properties: { issueId: { type: "string" }, status: { type: "string" }, limit: { type: "number" } },
+      },
+    },
+    {
+      name: TOOLS.recommendEngine,
+      displayName: "Creative: recomendar motor/estratégia",
+      description:
+        "Recomenda motores e ferramentas conforme objetivo, qualidade, hardware detectado (CPU/GPU/VRAM/memória), referências visuais, orçamento e complexidade: Studio local, Blender headless, ComfyUI/provedores externos (imagem/vídeo/edição/design) e combinações com composição determinística para produto/logo/texto exatos. Retorna disponibilidade, requisitos, custo estimado e próximos passos.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          goal: { type: "string" }, task: { type: "string" }, objective: { type: "string" },
+          quality: { type: "string", enum: ["draft", "standard", "high", "premium", "photoreal"] },
+          preserveProduct: { type: "boolean" }, preserveLogo: { type: "boolean" },
+          references: { type: "array", items: { type: "string" } }, referenceAssetIds: { type: "array", items: { type: "string" } },
+          budgetCents: { type: "number" }, allowPaid: { type: "boolean" },
         },
       },
     },

@@ -371,3 +371,387 @@ export const squadiaApi = {
   openExternalUrl: (url: string) =>
     squadiaRequest<{ ok: boolean }>("POST", "/system/open-url", { url }),
 };
+
+// ---------------------------------------------------------------------------
+// Creative Studio & Advanced Media Engine (fb28)
+// ---------------------------------------------------------------------------
+
+export interface CreativeStudioKeyframe {
+  property: string;
+  timeMs: number;
+  value: number | number[] | string;
+  easing?: string;
+}
+
+export interface CreativeStudioSource {
+  assetId?: string;
+  artifactId?: string;
+  attachmentId?: string;
+  filePath?: string;
+  dataBase64?: string;
+  dataUrl?: string;
+  filename?: string;
+  mediaType?: string;
+}
+
+export interface CreativeStudioLayer {
+  id: string;
+  name?: string;
+  type: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotation?: number;
+  opacity?: number;
+  visible?: boolean;
+  locked?: boolean;
+  startMs?: number;
+  endMs?: number;
+  fill?: string;
+  stroke?: string;
+  strokeWidth?: number;
+  radius?: number;
+  points?: number[][];
+  sides?: number;
+  innerRadiusRatio?: number;
+  text?: string;
+  fontFamily?: string;
+  fontSize?: number;
+  fontWeight?: number;
+  color?: string;
+  align?: "left" | "center" | "right" | "justify";
+  verticalAlign?: "top" | "middle" | "bottom";
+  lineHeight?: number;
+  letterSpacing?: number;
+  textTransform?: string;
+  maxLines?: number;
+  source?: CreativeStudioSource;
+  fit?: "cover" | "contain" | "fill" | "none";
+  crop?: { x: number; y: number; width: number; height: number };
+  paths?: Array<{ d: string; fill?: string; stroke?: string; strokeWidth?: number }>;
+  viewBox?: [number, number, number, number];
+  children?: CreativeStudioLayer[];
+  mask?: Record<string, unknown>;
+  effects?: Record<string, unknown>;
+  keyframes?: CreativeStudioKeyframe[];
+  transitionIn?: Record<string, unknown>;
+  transitionOut?: Record<string, unknown>;
+  zIndex?: number;
+  metadata?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface CreativeStudioDocument {
+  schema: "squadia.studio.v1" | string;
+  name: string;
+  kind: string;
+  width: number;
+  height: number;
+  fps: number;
+  durationMs: number;
+  background: string;
+  layers: CreativeStudioLayer[];
+  tracks?: Array<Record<string, unknown>>;
+  audio?: Array<Record<string, unknown>>;
+  markers?: Array<Record<string, unknown>>;
+  metadata?: Record<string, unknown>;
+}
+
+export interface CreativeStudioProject {
+  id: string;
+  companyId: string;
+  clientId: string | null;
+  campaignId: string | null;
+  name: string;
+  kind: string;
+  width: number;
+  height: number;
+  fps: number;
+  durationMs: number;
+  version: number;
+  status: string;
+  thumbnailArtifactId: string | null;
+  createdBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+  layerCount?: number;
+  document?: CreativeStudioDocument;
+  summary?: Record<string, unknown>;
+}
+
+export interface CreativeStudioVersion {
+  id: string;
+  version: number;
+  sha256: string;
+  summary: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface CreativeAsset {
+  id: string;
+  companyId: string;
+  clientId: string | null;
+  campaignId: string | null;
+  kind: string;
+  name: string;
+  description: string | null;
+  tags: string[];
+  status: string;
+  filename: string;
+  contentType: string;
+  byteSize: number;
+  sha256: string;
+  width: number | null;
+  height: number | null;
+  durationMs: number | null;
+  metadata: Record<string, unknown>;
+  provenance: Record<string, unknown>;
+  license: Record<string, unknown>;
+  version: number;
+  approved: boolean;
+  createdAt: string;
+  updatedAt: string;
+  contentUrl?: string;
+}
+
+export interface CreativeRenderJob {
+  jobId: string;
+  companyId: string;
+  projectId: string | null;
+  toolName: string;
+  kind: string;
+  status: string;
+  progress: number;
+  progressLabel: string | null;
+  result: Record<string, unknown> | null;
+  error: string | null;
+  errorCode: string | null;
+  attempts: number;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+
+export interface CreativeProductionRun {
+  id: string;
+  companyId: string;
+  clientId: string | null;
+  campaignId: string | null;
+  issueId: string | null;
+  projectId: string | null;
+  name: string;
+  brief: Record<string, unknown>;
+  spec: Record<string, unknown>;
+  status: string;
+  currentStage: string | null;
+  attempts: number;
+  maxAttempts: number;
+  costCents: number;
+  maxCostCents: number;
+  result: Record<string, unknown> | null;
+  createdAt: string;
+  updatedAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+
+export interface CreativeProductionStep {
+  id: string;
+  runId: string;
+  stage: string;
+  attempt: number;
+  status: string;
+  score: number | null;
+  details: Record<string, unknown>;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+export interface CreativeVisualReview {
+  id: string;
+  artifactId: string | null;
+  sceneId: string | null;
+  score: number;
+  passed: boolean;
+  threshold: number;
+  rubric: Record<string, unknown>;
+  criticalFailures: unknown;
+  methods: Record<string, unknown>;
+  createdAt: string;
+}
+
+async function squadiaFetchBlob(path: string): Promise<Blob> {
+  const headers: Record<string, string> = {};
+  const token = getSquadiaSessionToken();
+  if (token) headers["x-squadia-token"] = token;
+  let res: Response;
+  try {
+    res = await fetch(`/api/squadia${path}`, { headers, credentials: "include", cache: "no-store" });
+  } catch {
+    throw new Error("Não foi possível carregar o arquivo do servidor local do SquadIA.");
+  }
+  if (!res.ok) {
+    let message = `Erro HTTP ${res.status}`;
+    try {
+      const parsed = (await res.json()) as { error?: string };
+      if (parsed.error) message = parsed.error;
+    } catch {
+      // ignore non-JSON error bodies
+    }
+    throw new Error(message);
+  }
+  return res.blob();
+}
+
+function queryString(params: Record<string, string | number | boolean | null | undefined>): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === "") continue;
+    search.set(key, String(value));
+  }
+  const text = search.toString();
+  return text ? `?${text}` : "";
+}
+
+export const creativeStudioApi = {
+  listProjects: (companyId: string, filters: Record<string, string | number | undefined> = {}) =>
+    squadiaRequest<{ projects: CreativeStudioProject[] }>(
+      "GET",
+      `/creative/projects${queryString({ companyId, ...filters })}`,
+    ),
+  getProject: (companyId: string, projectId: string) =>
+    squadiaRequest<{ project: CreativeStudioProject; versions: CreativeStudioVersion[] }>(
+      "GET",
+      `/creative/projects/${encodeURIComponent(projectId)}${queryString({ companyId })}`,
+    ),
+  createProject: (
+    companyId: string,
+    payload: {
+      name: string;
+      kind: string;
+      width?: number;
+      height?: number;
+      fps?: number;
+      durationMs?: number;
+      clientId?: string;
+      campaignId?: string;
+      document?: CreativeStudioDocument;
+    },
+  ) =>
+    squadiaRequest<{ project: CreativeStudioProject }>("POST", "/creative/projects", {
+      companyId,
+      ...payload,
+    }),
+  saveProject: (
+    companyId: string,
+    projectId: string,
+    payload: {
+      name?: string;
+      kind?: string;
+      document?: CreativeStudioDocument;
+      clientId?: string | null;
+      campaignId?: string | null;
+      status?: string;
+      note?: string;
+      snapshot?: boolean;
+    },
+  ) =>
+    squadiaRequest<{ project: CreativeStudioProject }>(
+      "PUT",
+      `/creative/projects/${encodeURIComponent(projectId)}`,
+      { companyId, ...payload },
+    ),
+  deleteProject: (companyId: string, projectId: string, archive = false) =>
+    squadiaRequest<{ projectId: string; deleted?: boolean; archived?: boolean }>(
+      "DELETE",
+      `/creative/projects/${encodeURIComponent(projectId)}${queryString({ companyId, archive: archive ? "true" : undefined })}`,
+    ),
+  duplicateProject: (companyId: string, projectId: string) =>
+    squadiaRequest<{ project: CreativeStudioProject }>(
+      "POST",
+      `/creative/projects/${encodeURIComponent(projectId)}/duplicate`,
+      { companyId },
+    ),
+  renderProject: (
+    companyId: string,
+    projectId: string,
+    payload: {
+      exportVideo?: boolean;
+      format?: string;
+      timeMs?: number;
+      scale?: number;
+      width?: number;
+      height?: number;
+      quality?: number;
+      fps?: number;
+      durationMs?: number;
+      filename?: string;
+      saveToLibrary?: boolean;
+    } = {},
+  ) =>
+    squadiaRequest<{ jobId: string; status: string; projectId: string }>(
+      "POST",
+      `/creative/projects/${encodeURIComponent(projectId)}/render`,
+      { companyId, ...payload },
+    ),
+  getJob: (companyId: string, jobId: string) =>
+    squadiaRequest<{ job: CreativeRenderJob }>(
+      "GET",
+      `/creative/jobs/${encodeURIComponent(jobId)}${queryString({ companyId })}`,
+    ),
+  cancelJob: (companyId: string, jobId: string) =>
+    squadiaRequest<{ jobId: string; cancelRequested: boolean }>(
+      "POST",
+      `/creative/jobs/${encodeURIComponent(jobId)}/cancel`,
+      { companyId },
+    ),
+  listAssets: (companyId: string, filters: Record<string, string | number | boolean | undefined> = {}) =>
+    squadiaRequest<{ assets: CreativeAsset[] }>(
+      "GET",
+      `/creative/assets${queryString({ companyId, ...filters })}`,
+    ),
+  getAsset: (companyId: string, assetId: string) =>
+    squadiaRequest<{ asset: CreativeAsset; versions: Array<Record<string, unknown>> }>(
+      "GET",
+      `/creative/assets/${encodeURIComponent(assetId)}${queryString({ companyId })}`,
+    ),
+  updateAsset: (
+    companyId: string,
+    assetId: string,
+    payload: {
+      action?: "approve" | "archive" | "update";
+      name?: string;
+      description?: string | null;
+      tags?: string[];
+      status?: string;
+      approved?: boolean;
+      license?: Record<string, unknown>;
+      metadata?: Record<string, unknown>;
+    },
+  ) =>
+    squadiaRequest<{ asset: CreativeAsset }>(
+      "PATCH",
+      `/creative/assets/${encodeURIComponent(assetId)}`,
+      { companyId, ...payload },
+    ),
+  fetchAssetBlob: (companyId: string, assetId: string) =>
+    squadiaFetchBlob(`/creative/assets/${encodeURIComponent(assetId)}/content${queryString({ companyId })}`),
+  fetchArtifactBlob: (companyId: string, artifactId: string) =>
+    squadiaFetchBlob(`/creative/artifacts/${encodeURIComponent(artifactId)}/content${queryString({ companyId })}`),
+  listRuns: (companyId: string, filters: Record<string, string | number | undefined> = {}) =>
+    squadiaRequest<{ runs: CreativeProductionRun[] }>(
+      "GET",
+      `/creative/runs${queryString({ companyId, ...filters })}`,
+    ),
+  getRun: (companyId: string, runId: string) =>
+    squadiaRequest<{ run: CreativeProductionRun; steps: CreativeProductionStep[] }>(
+      "GET",
+      `/creative/runs/${encodeURIComponent(runId)}${queryString({ companyId })}`,
+    ),
+  listReviews: (companyId: string, limit = 30) =>
+    squadiaRequest<{ reviews: CreativeVisualReview[] }>(
+      "GET",
+      `/creative/reviews${queryString({ companyId, limit })}`,
+    ),
+};

@@ -72,7 +72,7 @@ describe("bundled licensed fonts & cross-platform distribution", () => {
       const info = await engine.systemInfo(runCtx().companyId);
       expect(Array.isArray(info.bundledFonts)).toBe(true);
       expect((info.bundledFonts as unknown[]).length).toBeGreaterThanOrEqual(4);
-      expect(info.engineVersion).toBe("0.2.0");
+      expect(info.engineVersion).toBe("0.3.0");
       expect(JSON.stringify(info.localProviders)).toContain("pattern");
     } finally {
       await cleanup();

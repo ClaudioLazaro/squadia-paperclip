@@ -145,6 +145,7 @@ const JoinRequestQueue = lazy(() => import("./pages/JoinRequestQueue").then((mod
 
 const CompanyExport = lazy(() => import("./pages/CompanyExport").then((module) => ({ default: module.CompanyExport })));
 const SquadiaAgency = lazy(() => import("./pages/SquadiaAgency").then((module) => ({ default: module.SquadiaAgency })));
+const CreativeStudio = lazy(() => import("./pages/squadia/CreativeStudio").then((module) => ({ default: module.CreativeStudio })));
 
 function boardRoutes(combinedInboxTasksEnabled: boolean) {
   const mergedTasks = combinedInboxTasksEnabled;
@@ -153,6 +154,7 @@ function boardRoutes(combinedInboxTasksEnabled: boolean) {
       <Route index element={<CompanyHomeRedirect />} />
       <Route path="dashboard" element={<Dashboard />} />
       <Route path="squadia" element={<SquadiaAgency />} />
+      <Route path="studio" element={<CreativeStudio />} />
       {/* Areas of responsibility (experimental): home when the flag is on. */}
       <Route element={<ResponsibilitiesGate />}>
         <Route path="responsibilities" element={<Responsibilities />} />
@@ -893,6 +895,7 @@ export function App() {
           <Route path="workspaces" element={<UnprefixedBoardRedirect />} />
           <Route path="dashboard" element={<UnprefixedBoardRedirect />} />
           <Route path="squadia" element={<UnprefixedBoardRedirect />} />
+          <Route path="studio" element={<UnprefixedBoardRedirect />} />
           <Route path="apps" element={<UnprefixedBoardRedirect />} />
           <Route path="apps/connect" element={<UnprefixedBoardRedirect />} />
           <Route path="chats" element={<UnprefixedBoardRedirect />} />

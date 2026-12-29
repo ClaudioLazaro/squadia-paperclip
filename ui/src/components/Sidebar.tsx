@@ -25,6 +25,7 @@ import {
   Compass,
   Database,
   Sparkles,
+  Palette,
 } from "lucide-react";
 import { lazy, Suspense, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -193,6 +194,7 @@ function ClassicSidebar({ children }: { children?: ReactNode }) {
           </button>
           <SidebarNavItem to="/search" label="Search" icon={Search} />
           <SidebarNavItem to="/squadia" label="Agência SquadIA" icon={Sparkles} />
+          <SidebarNavItem to="/studio" label="Creative Studio" icon={Palette} />
           {responsibilitiesHome ? (
             <>
               <SidebarNavItem to="/responsibilities" label="Dashboard" icon={Compass} />

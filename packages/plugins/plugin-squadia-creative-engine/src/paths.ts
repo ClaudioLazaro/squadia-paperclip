@@ -11,6 +11,8 @@ export interface DataLayout {
   artifacts: string;
   brands: string;
   tmp: string;
+  assets: string;
+  studio: string;
 }
 
 export function defaultDataDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -55,6 +57,8 @@ export function layoutFor(root: string): DataLayout {
     artifacts: path.join(resolved, "artifacts"),
     brands: path.join(resolved, "brands"),
     tmp: path.join(resolved, "tmp"),
+    assets: path.join(resolved, "assets"),
+    studio: path.join(resolved, "studio"),
   };
 }
 
@@ -66,6 +70,8 @@ export async function ensureLayout(layout: DataLayout): Promise<void> {
     mkdir(layout.artifacts, { recursive: true }),
     mkdir(layout.brands, { recursive: true }),
     mkdir(layout.tmp, { recursive: true }),
+    mkdir(layout.assets, { recursive: true }),
+    mkdir(layout.studio, { recursive: true }),
   ]);
 }
 

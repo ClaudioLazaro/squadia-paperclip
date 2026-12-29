@@ -1,129 +1,109 @@
-# SquadIA Creative Engine 2.0 (`squadia.creative-engine`)
+# SquadIA Creative Studio & Advanced Media Engine (`squadia.creative-engine`)
 
-Plugin nativo do Paperclip que transforma briefing em **criativos com qualidade de agência**: direção de arte por segmento, composição em scene graph editável/versionada, geração/edição de assets separada da composição, vídeo em timeline com storyboard/keyframes, revisão de qualidade visual 0–100 com evidências e entrega versionada no **Artifact Manager** (anexos + work products `artifact`). Local-first, multiplataforma (Linux/Windows/macOS x64/arm64) e com provedores externos opcionais governados por custo/credenciais.
+Plugin nativo do Paperclip que evolui o Creative Engine 2.0 para um **estúdio de produção multimídia profissional**, operável por agentes (ferramentas estruturadas `creative_*`) e por usuários (página `/studio` da UI do Paperclip). Local-first, multiplataforma (Linux/Windows/macOS x64/arm64), com biblioteca de ativos versionada, gateway multimodal sem acoplamento a fornecedores, Blender headless, ComfyUI gerenciado/remoto, OpenTimelineIO e pipeline de qualidade com revisão visual real.
 
-## O que ele faz
+> Documento arquitetural completo, matriz de decisão tecnológica e detalhes de segurança: [`docs/CREATIVE_STUDIO.md`](../../../../docs/CREATIVE_STUDIO.md) no repositório raiz.
 
-- **Art Direction Engine:** `creative_art_direction`/`creative_art_direction_get` geram plano por segmento (saúde, food, tech, varejo, beleza, imobiliário, educação, fitness, jurídico, finanças, indústria, turismo, pets, serviços, genérico): conceito, moodboard, fotografia/iluminação, composição, tipografia embarcada, paleta do cliente (nunca aplica a estética SquadIA a clientes), prompts de assets e direção de motion. 15 perfis de segmento com paletas/fontes/layouts distintos.
-- **Scene Graph Engine:** `creative_scene_save/get/list/adapt/render` com documento `squadia.scene.v1` versionado: camadas `text/image/shape/vector/group/frame`, posição/escala/rotação/opacidade/sombras/máscaras/clip, grids e auto-layout (`stack`/`row`/`grid`), tipografia com medição real (opentype.js + fontes OFL embarcadas: Inter, Poppins, DM Serif Display, Bebas Neue), kerning, quebra balanceada, autoFit e auditoria de overflow/corte/sobreposição/contraste/distorção. Adaptação inteligente para 1:1, 4:5, 9:16, 16:9, 1.91:1 e 3:4. Renderização com Resvg/Sharp; templates agora são pontos de partida.
-- **Media Generation Engine:** `creative_generate_asset` e `creative_edit_asset` separam geração de assets (sem texto/logo) da composição final: provedores OpenAI-compatível/ComfyUI com `productImages`/`referenceImages` para preservar produto, remove/replace background, inpaint/outpaint e upscale (locais informam honestamente `generative: false`); `provider: "local"` cria fundos/padrões procedurais. Requer autorização para gasto em provedores pagos.
-- **Visual Quality Engine:** `creative_visual_review` pontua o artefato efetivamente renderizado em 0–100 (composição 25, elementos visuais 20, tipografia 15, marca 15, briefing 15, técnico 10), com limiar 85 e zero falhas críticas; combina verificações determinísticas + scene graph, OCR e modelo multimodal apenas quando um provedor de visão está configurado (métodos declarados como `vision` ou `unavailable` — nunca inventa revisão por IA). Persiste revisões e evidências.
-- **Vídeo/motion 2.0:** `creative_video_storyboard` monta storyboard cinematográfico (beats, narração, câmeras, transições, keyframes, legendas) e `creative_render_video_timeline` renderiza MP4/WebM quadro a quadro pelo Scene Graph com keyframes/easing, transições, mix de narração/trilha, legendas queimadas + SRT/VTT e revisão de frames representativos.
-- **Imagens legado/editorial:** `creative_generate_image` com `artDirectionId`/`brief`/`segment`/`engine:"scene-graph"` usa o pipeline 2.0; sem esses campos mantém o compositor clássico de templates. Edição de imagem (crop, resize, compressão, overlays) e carrosséis multi-slide com PDF continuam disponíveis.
-- **Vídeo e motion:** `creative_compose_video` (cenas, transições fade, Ken Burns, narração + música com ducking/sidechain, legendas gravadas e sidecar SRT/VTT) e `creative_generate_motion_graphics` (animação quadro a quadro com SVG → Resvg → FFmpeg, estilos `fade`, `slide-up`, `zoom`, `typewriter`, `reveal`, `pulse`, `slide-left`).
-- **Áudio e fala:** narração local com **Piper TTS**, transcrição local com **whisper.cpp** (modelos ggml tiny/base), geração de legendas SRT/VTT e mixagem/transcodificação via FFmpeg.
-- **Documentos e apresentações:** `creative_create_document` (MD/HTML/PDF/DOCX com capa, títulos, listas, tabelas, callouts e rodapé), `creative_create_presentation` (PPTX real via pptxgenjs + PDF/PNG de preview), `creative_render` (SVG/HTML → PNG/JPEG/WebP/PDF; HTML via Chromium headless isolado sem JS/rede).
-- **Conversão/compressão:** imagens, áudios e vídeos (`creative_convert_file`) com limite de tamanho (`maxBytes`), bitrate, fps, resolução, corte e extração de frame.
-- **Validação técnica e entrega:** `creative_validate_artifact` (dimensões, proporção, duração, codecs, FPS, páginas, PDF/DOCX/PPTX, legendas, idioma, placeholders, brilho/contraste, cores da marca — não substitui a revisão estética), `creative_register_artifact`, `creative_request_approval`, `creative_list_artifacts`.
-- **Sistema e componentes:** detecção de SO/arquitetura/CPU/GPU/memória/encoders, catálogo com licença/tamanho/SHA-256, instalação com verificação de integridade e autorização para itens pesados.
+## Novidades 3.0 (fb28)
 
-Lista completa de ferramentas: veja `src/manifest.ts` (**40 tools**, prefixo `squadia.creative-engine:` no catálogo de agentes).
+- **Creative Studio em camadas** (`squadia.studio.v1`): imagem/banner/anúncio/carrossel/vídeo/story/thumbnail com camadas `rect/ellipse/line/polygon/star/text/image/video/vector/group/audio`, gradientes, sombras/filtros, máscaras (rect/elipse/path/alpha), keyframes com easing, transições, tipografia com fontes OFL, crop/fit e timeline com áudio/marcadores. Render server-side em **Skia** (`@napi-rs/canvas`) e export de vídeo com **FFmpeg**; edição e preview em tempo real na UI com **Konva** (`react-konva`). Projetos editáveis, versionados (snapshot + hash + restore) e reutilizáveis.
+- **OpenTimelineIO**: import/export JSON `Timeline.1` (Stack/Track/Clip/Gap/ExternalReference/Transition) em TypeScript nativo, com round-trip fiel via `metadata.squadia_studio`.
+- **Creative Asset Library**: ativos persistentes segregados por empresa/cliente/campanha com tipo, tags, status/aprovação, SHA-256, proveniência preservada, licença, versão e histórico (`creative_assets`, `creative_asset_versions`); diretório `<dataDir>/assets/<company>/<client>/<campaign>/`. Inclui prompts/workflows textuais, brand kits, fotos de produto, personagens, moodboards, modelos 3D, texturas, fontes, logos, templates, máscaras e referências. Pipeline só reutiliza ativos **aprovados**.
+- **Gateway multimodal** (`creative_provider_capabilities`, `creative_media_generate`, `creative_design_bridge`): adaptadores para **OpenAI Images**, **Google Gemini / Nano Banana / Gemini Omni / Veo**, **fal.ai**, **Replicate**, **Runway**, **ComfyUI**, **Canva Connect API** e **Penpot**; operações `text_to_image`, `image_to_image`, `image_to_video`, `text_to_video`, `video_to_video`, `inpainting`, `outpainting`, `upscaling`, `segmentation` + `design_list`/`design_export`. Cada provedor declara operações, disponibilidade, formatos, limites, custo, suporte a referência visual e licença. Mantém governança de custo/segredo e o `ProviderService` legado.
+- **Blender headless** (`creative_blender_render`, `creative_blender_export`): cena estruturada `squadia.blender.scene.v1` (primitivas, malhas, imports GLB/glTF/OBJ/FBX/STL, PBR/texturas, luzes, câmera, keyframes, Cycles/EEVEE Next/Workbench) executada em workspace isolado com `--factory-startup --disable-autoexec`, sem shell; render still/animação (frames → MP4) e export `.blend/GLB/glTF/OBJ/FBX/STL`. Componente `blender` 4.2.9 LTS oficial com SHA-256 fixado e instalação sob autorização.
+- **ComfyUI gerenciado**: provedor HTTP/workflows + componente `comfyui` que instala runtime local sem Python/Node/Docker manuais (`uv` 0.14.0 + ComfyUI em commit fixo `b4856d12…`, SHA-256, Python 3.12 gerenciado e venv); quando instalado, o engine inicia o launcher em porta loopback livre e o expõe como `comfyui-managed`. Modelos/checkpoints são baixados à parte respeitando licenças.
+- **Pipeline de produção** (`creative_production_run/get/list`): briefing → direção de arte → seleção de referências aprovadas → geração de ativo (quando autorizada) → composição determinística (texto/logo/produto fiéis) → renderização real → revisão visual no arquivo renderizado (determinística + scene graph + OCR/multimodal quando configurado) → refinamento limitado por tentativas/custo/tempo → entrega no Artifact Manager (`pending_approval`). Nunca aprova só por validade técnica: exige score ≥ threshold (mín. 85; padrão 88), zero falhas críticas e bloqueia fotorrealismo sem revisão multimodal.
+- **Recomendação de motor** (`creative_recommend_engine`): escolhe Studio/Blender/ComfyUI/provedores externos/ponte de design conforme objetivo, qualidade, hardware (CPU/GPU/VRAM/memória), referências, orçamento e fidelidade de produto/logo/texto.
+- **Hardware e capacidades** (`src/hardware.ts`, `creative_system_info`): perfil de hardware multiplataforma, relatório de capacidades com indisponibilidades/fallbacks por SO/arquitetura/GPU e status dos componentes gerenciados.
+- **UI Creative Studio** (`/studio`): editor Konva em tempo real com timeline/keyframes, biblioteca de ativos (aprovar/arquivar/inserir), render server-side (PNG/JPEG/WebP/vídeo) e painel do pipeline/revisões.
+
+Lista completa de ferramentas: `src/manifest.ts` (**63 tools**, prefixo `squadia.creative-engine:` no catálogo de agentes).
+
+## Funcionalidades preservadas (2.0 e 1.0)
+
+- **Art Direction Engine** (`creative_art_direction`, `creative_art_direction_get`): 15 perfis de segmento, conceito, moodboard, fotografia/iluminação, composição, tipografia, paleta do cliente (nunca aplica estética SquadIA a clientes), prompts de assets e motion.
+- **Scene Graph Engine** (`creative_scene_save/get/list/adapt/render`): `squadia.scene.v1` versionado, camadas, grid/auto-layout, tipografia medida (opentype.js + fontes OFL), autoFit, auditoria de layout, adaptação de formatos (1:1, 4:5, 9:16, 16:9, 1.91:1, 3:4), render Resvg/Sharp.
+- **Media Generation 2.0** (`creative_generate_asset`, `creative_edit_asset`): assets separados da composição, provedores OpenAI/ComfyUI, operações locais determinísticas (`generative: false` quando aplicável), remove/replace background, inpaint/outpaint/upscale.
+- **Visual Quality Engine** (`creative_visual_review`): rubrica 0–100 (25/20/15/15/15/10), limiar 85, evidências, falhas críticas; OCR/multimodal só com provedor de visão, métodos declarados honestamente.
+- **Vídeo/motion**: `creative_video_storyboard`, `creative_render_video_timeline` (Scene Graph por frame, keyframes, transições, narração/trilha, legendas queimadas + SRT/VTT, revisão de frames), `creative_generate_voiceover`, `creative_transcribe_audio`, `creative_generate_subtitles`, `creative_mix_audio`, legados `creative_compose_video`/`creative_generate_motion_graphics`.
+- **Imagens/carrosséis/documentos/apresentações/render/conversão**: `creative_generate_image`, `creative_edit_image`, `creative_generate_carousel`, `creative_create_document`, `creative_create_presentation`, `creative_render`, `creative_convert_file`.
+- **Validação/entrega/gestão**: `creative_validate_artifact`, `creative_register_artifact`, `creative_request_approval`, `creative_list_artifacts`, `creative_job_status/wait/cancel`, `creative_jobs_list`, `creative_system_info`, `creative_components_status`, `creative_components_install`.
 
 ## Arquitetura
 
 ```
 src/
-  manifest.ts / worker.ts     Manifesto V1 + registro das tools no PluginContext
-  engine.ts                   Orquestração, bridge com o host e executors dos jobs
-  sql-store.ts                Acesso ao schema plugin_squadia_creative_55108a1ae6
-  job-queue.ts                Fila persistente (DB), concorrência, timeout, cancelamento, recuperação
-  components.ts / archive.ts  Catálogo de componentes, download HTTPS, SHA-256, extração zip/tar.gz/tar.xz
-  process-runner.ts           Execução allowlisted de binários (sem shell), timeout/abort, env mínimo
-  media.ts                    Probe (ffprobe/ffmpeg), seleção de encoders, aceleração + fallback CPU
-  providers.ts                Provedores externos opcionais (OpenAI-compatível, ComfyUI), segredos e custos
-  fonts.ts                    Registro de fontes OFL embarcadas, resolução multiplataforma, métricas reais (opentype.js)
-  art-direction.ts            Art Direction Engine (15 segmentos, conceito/moodboard/paleta/tipografia/prompts)
-  scene-builder.ts            Composição inicial de alta qualidade a partir da direção de arte
-  scene-graph.ts              Scene Graph Engine (layout, auditoria, SVG, render, adaptação)
-  media-assets.ts             Prompts de assets, asset procedural local, edições Sharp (recorte/fundo/upscale/extensão)
-  visual-review.ts            Visual Quality Engine (rubrica 0–100, evidências, OCR/multimodal opcional)
-  timeline.ts                 Storyboard e timeline de vídeo por frames do Scene Graph
-  composer.ts / image-ops.ts  Composição legada/template + integração art-directed, edição, compressão
-  video.ts / audio.ts / subtitles.ts  FFmpeg, Piper, whisper.cpp, SRT/VTT, mixagem
-  documents.ts / presentations.ts / render.ts  PDF/DOCX/MD/HTML/PPTX/PNG/SVG
-  validation.ts               Validação técnica + visual + de marca
-  brand.ts / templates.ts     Brand kit por empresa e templates parametrizados
-  artifact-service.ts         Cópia versionada, registro e upload via ctx.issues.createAttachment
-  source-resolver.ts          Origens permitidas: attachmentId, artifactId, filePath autorizado, dataBase64
+  manifest.ts / worker.ts       Manifesto V1 + registro das tools no PluginContext
+  engine.ts                     Orquestração, bridge com host, executors de jobs
+  sql-store.ts                  Persistência no schema plugin_squadia_creative_55108a1ae6
+  job-queue.ts                  Fila persistente (DB), concorrência, timeout, cancelamento, recuperação
+  studio.ts                     Creative Studio: modelo squadia.studio.v1, render Skia, vídeo FFmpeg, OTIO
+  asset-library.ts              Biblioteca de ativos, segregação, versões, proveniência/licença
+  provider-gateway.ts           Gateway multimodal (adaptadores por tipo, capacidades, custos)
+  blender.ts                    Blender headless isolado (spec estruturada + script Python + execução)
+  pipeline.ts                   Pipeline de produção (briefing → ... → revisão → refinamento → entrega)
+  hardware.ts                   Detecção de hardware/capacidades/fallbacks multiplataforma
+  components.ts / archive.ts    Catálogo, download HTTPS, SHA-256, extração zip/tar.gz/tar.xz/dmg, runtime ComfyUI
+  process-runner.ts             Execução allowlisted sem shell, timeout/abort, ambiente mínimo, saída limitada
+  media.ts / fonts.ts           Probe/encoders FFmpeg; fontes OFL embarcadas e métricas reais
+  providers.ts                  ProviderService legado (OpenAI-compatível/ComfyUI; TTS/STT/visão)
+  art-direction.ts / scene-builder.ts / scene-graph.ts / media-assets.ts / visual-review.ts / timeline.ts
+  composer.ts / image-ops.ts / video.ts / audio.ts / subtitles.ts / documents.ts / presentations.ts / render.ts
+  validation.ts / brand.ts / templates.ts / artifact-service.ts / source-resolver.ts / paths.ts
 migrations/001_creative_engine.sql
-migrations/002_creative_engine_v2.sql  Art directions, scenes versionadas, revisões visuais
-assets/fonts/                 Fontes OFL licenciadas + textos de licença (copiadas para dist/fonts)
-tests/                        Testes reais de geração, render, validação, fila, componentes, provedores, regressão visual (tests/visual-refs)
+migrations/002_creative_engine_v2.sql
+migrations/003_creative_studio.sql     Studio projects/versions, assets/versions, production runs/steps
+assets/fonts/                           Fontes OFL + licenças (copiadas para dist/fonts)
+tests/                                  Testes reais (studio/render/OTIO, assets, gateway mock HTTP, Blender mock, pipeline, SQL, manifest, regressão visual)
 ```
 
 ### Banco de dados
 
-Namespace derivado pelo host: `plugin_squadia_creative_55108a1ae6` (slug `squadia_creative` + sha256 do plugin key). Tabelas:
+Namespace `plugin_squadia_creative_55108a1ae6` (slug `squadia_creative` + hash do plugin key):
 
-- `creative_brand_kits`, `creative_templates`
-- `creative_jobs`, `creative_job_events` (fila persistente e logs por job)
-- `creative_artifacts` (versão, sha256, caminho local, attachmentId, workProductId, reviewState, metadados)
-- `creative_components` (componentes instalados, licença, sha256, binários)
-- `creative_provider_usage` (chamadas externas e custo estimado por job)
+- `creative_brand_kits`, `creative_templates`, `creative_jobs`, `creative_job_events`, `creative_artifacts`, `creative_components`, `creative_provider_usage`
+- `creative_art_directions`, `creative_scenes`, `creative_visual_reviews`
+- `creative_studio_projects`, `creative_studio_versions`
+- `creative_assets`, `creative_asset_versions`
+- `creative_production_runs`, `creative_production_steps`
 
-O plugin usa `ctx.db.query/execute` (validador SQL do Paperclip) e `ctx.db.query` em `public.heartbeat_runs` (core read table) para resolver a issue da run atual quando `issueId` não é informado.
+O plugin usa `ctx.db.query/execute` (validado pelo host) e lê `public.heartbeat_runs` (core read table) para resolver a issue da run atual. A fila faz poll a cada ~2 s (`SQUADIA_CREATIVE_QUEUE_POLL_MS`) para permitir render enfileirado pela UI.
 
 ### Entrega de artefatos
 
-Toda geração copia o arquivo para `<dataDir>/artifacts/<companyId>/` e registra uma linha em `creative_artifacts` (versão incrementada por `slug` + issue). Quando há issue, chama `ctx.issues.createAttachment` (capability `issue.attachments.write`), que:
-
-1. valida empresa/issue, tipo permitido, tamanho e sanitização de SVG;
-2. grava no storage do Paperclip (`issues/<issueId>`);
-3. cria o anexo e, quando `createdByRunId` é uma run registrada, o **work product `artifact`** no Artifact Manager.
-
-O evento também é registrado em `activity_log` (`issue.attachment.created`).
+Arquivos são copiados para `<dataDir>/artifacts/<companyId>/` e registrados em `creative_artifacts` (versão, SHA-256, attachmentId, workProductId, reviewState, metadados). Com issue, `ctx.issues.createAttachment` anexa via storage do Paperclip e cria work product `artifact` quando há run registrada. Renderizações do Studio pela UI (sem issue) ficam disponíveis para preview/download pelas rotas `/api/squadia/creative/artifacts/:id/content`.
 
 ### Fila persistente
 
-Jobs longos (render, vídeo, download de componentes, TTS/STT) passam pela fila em `creative_jobs`:
-
-- **Concorrência** configurável (padrão 2).
-- **Progresso** (`progress`, `progressLabel`) + eventos (`creative_job_events`).
-- **Timeout** por job (padrão 10 min; máximo 30 min) com abort de FFmpeg/Piper.
-- **Cancelamento** (`creative_job_cancel`) encerra o processo e marca `canceled`.
-- **Recuperação após reinício**: jobs `running` órfãos voltam para `queued` se ainda há tentativas, ou falham com `interrupted_by_restart`.
-- Ferramentas retornam `jobId` se o job não terminou em ~20s; use `creative_job_wait` para aguardar.
+Concorrência configurável (padrão 2), progresso/eventos, timeout (padrão 10 min, máx. 30 min), cancelamento, recuperação após reinício (`queued`/`interrupted_by_restart`). Ferramentas retornam `jobId` se o job exceder ~20 s; use `creative_job_wait`.
 
 ### Componentes e licenças
 
-O binário do plugin não inclui FFmpeg GPL. Os componentes são baixados de builds **LGPL** com SHA-256 fixado no catálogo (`src/components.ts`):
-
 | Componente | Licença | Plataformas | Observação |
 |---|---|---|---|
-| `ffmpeg` (FFmpeg + FFprobe) | LGPL-2.1-or-later | Linux x64/arm64, Windows x64/arm64 (BtbN LGPL, tag fixa `autobuild-2026-12-28-13-27`); macOS arm64/x64 (mt-mograph `ffmpeg-lgpl` 8.1.2, somente FFmpeg) | Essencial, instala automaticamente quando necessário. No macOS o probe usa fallback `ffmpeg -i` (sem ffprobe). |
-| `piper` | MIT | Linux x64/arm64, macOS x64/arm64, Windows x64 | Requer autorização (`authorize=true`). |
-| `piper-voice-*` (pt-BR Faber, en-US Lessac, es-ES Davefx) | MIT | Todas | ~63 MB cada; requer autorização. |
-| `whisper` (whisper.cpp CLI) | MIT | Linux x64/arm64, Windows x64/arm64 | macOS usa provedor STT externo ou `SQUADIA_WHISPER_PATH`. |
-| `whisper-model-tiny` / `whisper-model-base` | MIT | Todas | ~74 MB / ~141 MB; requer autorização. |
+| `ffmpeg` (FFmpeg + FFprobe) | LGPL-2.1-or-later | Linux x64/arm64, Windows x64/arm64 (BtbN LGPL tag fixa); macOS arm64/x64 (ffmpeg-lgpl, sem ffprobe) | Essencial, instala automaticamente. |
+| `piper` / vozes | MIT | Linux/macOS/Windows | Requer autorização. |
+| `whisper` (whisper.cpp) / modelos | MIT | Linux/Windows (macOS via `SQUADIA_WHISPER_PATH`) | Requer autorização. |
+| `blender` 4.2.9 LTS | GPL-3.0-or-later | Linux x64 tar.xz, Windows x64 zip, macOS arm64/x64 dmg | Builds oficiais com SHA-256; requer autorização; extração dmg via `hdiutil`. |
+| `comfyui` | GPL-3.0-only (ComfyUI) + dependências/modelos próprios | Linux x64/arm64, Windows x64/arm64, macOS arm64/x64 | Runtime gerenciado via `uv` 0.14.0 + ComfyUI commit fixo (SHA-256); requer autorização; modelos/checkpoints baixados pelo usuário. |
 
-`sharp` (Apache-2.0; libvips LGPL-2.1-or-later), `@resvg/resvg-js` (MPL-2.0), `pdf-lib` (MIT), `docx` (MIT), `pptxgenjs` (MIT) e `fflate` (MIT) são dependências npm embutidas no runtime do lado Paperclip (binários nativos por plataforma). Chromium/Chrome não é redistribuído: `creative_render` para HTML usa Chromium do sistema ou `SQUADIA_CHROMIUM_PATH`, com `--disable-javascript`, bloqueio de DNS externo, perfil temporário e isolamento; SVG/PDF/DOCX/PPTX/HTML→PDF via `creative_create_document` não dependem de Chromium. Detalhes em `THIRD_PARTY_NOTICES.md`.
+Dependências npm do runtime: `sharp` (Apache-2.0 / libvips LGPL), `@resvg/resvg-js` (MPL-2.0), **`@napi-rs/canvas` (MIT; binários Skia por plataforma)**, `pdf-lib` (MIT), `docx` (MIT), `pptxgenjs` (MIT), `fflate` (MIT), `opentype.js` (MIT). A UI usa `konva`/`react-konva` (MIT). Detalhes em `THIRD_PARTY_NOTICES.md`.
 
-### Provedores externos (opcionais)
+### Provedores externos
 
 Configuração por empresa (`instanceConfigSchema`):
 
-- `externalProvidersEnabled: true` (obrigatório para qualquer provedor externo)
-- `openaiBaseUrl`, `openaiApiKey` (`secret_ref`), `openaiImageModel`, `openaiTtsModel`, `openaiTtsVoice`, `openaiSttModel`, `openaiVisionModel`
-- `comfyuiUrl`, `comfyuiApiKey` (`secret_ref`), `comfyuiWorkflow` (workflow com placeholders `{{prompt}}`, `{{width}}`, `{{height}}`, `{{seed}}`, `{{input_image}}`, `{{mask_image}}`), `comfyuiCheckpoint`
-- `providers[]`: `{ id, kind: image|video|tts|stt|vision, type: openai|comfyui, baseUrl, secretRef, model, voice, workflow, checkpoint, costPerCallCents, timeoutMs }`
-- `kind: "vision"` (`/chat/completions` com `image_url` data URI) é usado apenas pela revisão multimodal/OCR; sem provedor configurado a revisão declara `methods.multimodal = "unavailable"` e `methods.ocr = "unavailable"`. Edições com máscara usam `/images/edits` (OpenAI-compatível) ou workflow ComfyUI com `{{input_image}}`/`{{mask_image}}`.
-- `allowPaidProviders`, `maxExternalCallsPerJob`, `maxCostCentsPerJob`
-
-Segredos nunca são gravados em log/config/artefato: são resolvidos em tempo de chamada via `ctx.secrets.resolve`. Provedores pagos exigem `allowPaidProviders`, teto de custo e `authorizeSpend: true` na chamada; cada chamada é registrada em `creative_provider_usage`. O catálogo de provedores é extensível (novos adaptadores podem ser adicionados em `src/providers.ts`).
+- Flags: `externalProvidersEnabled`, `allowPaidProviders`, `maxExternalCallsPerJob`, `maxCostCentsPerJob`.
+- Shorthands: `openaiBaseUrl`, `openaiApiKey` (secret-ref), `openaiImageModel/TtsModel/TtsVoice/SttModel/VisionModel`; `comfyuiUrl`, `comfyuiApiKey`, `comfyuiWorkflow`, `comfyuiCheckpoint`.
+- `providers[]`: `{ id, kind: image|video|tts|stt|vision|design|multimodal, type: openai|comfyui|gemini|google|fal|replicate|runway|canva|penpot, baseUrl, secretRef, secretRefSecondary, model, voice, workflow, checkpoint, enabled, costPerCallCents, timeoutMs, capabilities, formats, limits, pricingNote, extra }`.
+- Segredos resolvidos em tempo de chamada via `ctx.secrets.resolve`; nunca logados/gravados. Provedores pagos exigem `allowPaidProviders`, teto configurado e `authorizeSpend: true`; uso em `creative_provider_usage`.
+- Sem provedor de visão (`kind: vision`/`multimodal` compatível com `/chat/completions` ou provedor Google via gateway), a revisão declara `methods.multimodal/ocr = "unavailable"`.
 
 ### Diretório de dados e segurança
 
-- Padrão: app data do SquadIA (`~/.local/share/com.squadia.desktop/creative-engine` no Linux; `~/Library/Application Support/com.squadia.desktop/creative-engine` no macOS; `%LOCALAPPDATA%\com.squadia.desktop\creative-engine` no Windows). Pode ser sobrescrito por `dataDir` (absoluto) ou `SQUADIA_CREATIVE_DATA_DIR`.
-- Entradas `filePath` só são aceitas dentro do diretório de dados do Creative Engine ou de `SQUADIA_CREATIVE_ALLOWED_ROOTS` (separados por `path.delimiter`); prefira `attachmentId`/`artifactId`.
-- Processos externos são executados com `spawn` sem shell, ambiente mínimo (sem segredos), allowlist de binários do catálogo, timeout/abort e captura limitada de saída.
-- Nenhum download ocorre sem HTTPS; componentes têm tamanho e SHA-256 verificados; arquivos `.zip/.tar.gz` têm proteção contra path traversal e limites de entradas/tamanho. `.tar.xz` usa o `tar` do sistema para extração.
-
-## Build, testes e desenvolvimento
-
-```bash
-pnpm --dir paperclip --filter @paperclipai/plugin-squadia-creative-engine build
-pnpm --dir paperclip --filter @paperclipai/plugin-squadia-creative-engine typecheck
-pnpm --dir paperclip --filter @paperclipai/plugin-squadia-creative-engine test
-```
-
-Requisitos para o build: compilar antes `@paperclipai/plugin-sdk` (inclui `issues.createAttachment` e capability `issue.attachments.write`). O build copia `assets/fonts/` (fontes OFL + licenças) para `dist/fonts/` para que o worker empacotado resolva as mesmas fontes em Linux/Windows/macOS. Os testes cobrem geração real de imagens/PDF/DOCX/PPTX/vídeo/áudio/GIF, render SVG/HTML, validação, análise de fila, instalação de componentes via HTTP local com SHA-256, provedores externos com servidor HTTP local (OpenAI-compatível/ComfyUI, edição com máscara, visão multimodal, gasto/limites/segredos), Art Direction Engine (segmentos distintos), Scene Graph (layout/auditoria/adaptação/versionamento), Media Assets (procedural local, recorte/fundo/upscale/extensão), Visual Quality Engine (rubrica 85, falhas críticas, OCR/multimodal), timeline de vídeo com áudio/legendas, regressão visual contra imagens de referência em `tests/visual-refs/` (atualize com `UPDATE_VISUAL_REFS=1`), fontes/licenças multiplataforma, validação SQL contra os validadores do Paperclip e o schema do manifesto. Total atual: **86 testes**.
+- Padrão: app data do SquadIA (`~/.local/share/com.squadia.desktop/creative-engine` no Linux; `~/Library/Application Support/com.squadia.desktop/creative-engine` no macOS; `%LOCALAPPDATA%\com.squadia.desktop\creative-engine` no Windows); sobrescrevível por `dataDir` absoluto ou `SQUADIA_CREATIVE_DATA_DIR`.
+- Layout: `components/`, `jobs/`, `artifacts/`, `brands/`, `tmp/`, `assets/<company>/<client>/<campaign>/`, `studio/`.
+- `filePath` só é aceito dentro do diretório de dados ou `SQUADIA_CREATIVE_ALLOWED_ROOTS`; prefira `attachmentId`/`artifactId`/`assetId`.
+- Processos externos via `spawn` sem shell, ambiente mínimo (sem segredos), timeout/abort, saída limitada; Blender em workspace isolado copiando assets e sem caminhos do host; ComfyUI gerenciado em loopback com porta dinâmica.
+- Downloads exigem HTTPS com SHA-256/tamanho verificados; archives têm proteção contra path traversal e limites; `.dmg` só é extraído no macOS via `hdiutil`.
+- Documentos do Studio/OTIO são validados e sanitizados no worker e nas rotas da UI (limites de tamanho/camadas/chaves; sem protótipos/URLs remotas implícitas).

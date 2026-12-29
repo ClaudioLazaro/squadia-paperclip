@@ -6,7 +6,7 @@ import { createPluginBundlerPresets } from "@paperclipai/plugin-sdk/bundlers";
 
 // Native and large runtime libraries stay external and resolve from the
 // plugin package's node_modules (the workspace mirror ships them).
-const runtimeExternals = ["sharp", "@resvg/resvg-js", "pdf-lib", "docx", "pptxgenjs"];
+const runtimeExternals = ["sharp", "@resvg/resvg-js", "@napi-rs/canvas", "pdf-lib", "docx", "pptxgenjs"];
 const presets = createPluginBundlerPresets({});
 const workerOptions = {
   ...presets.esbuild.worker,

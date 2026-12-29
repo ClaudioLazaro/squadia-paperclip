@@ -164,6 +164,53 @@ export async function dispatchTool(
       return engine.videoStoryboardTool(params, runCtx);
     case TOOLS.renderVideoTimeline:
       return engine.renderVideoTimelineTool(params, runCtx);
+    // Creative Studio & Advanced Media Engine (fb28)
+    case TOOLS.studioProjectCreate:
+      return engine.studioProjectCreate(params, runCtx);
+    case TOOLS.studioProjectGet:
+      return engine.studioProjectGet(runCtx.companyId, params);
+    case TOOLS.studioProjectList:
+      return engine.studioProjectList(runCtx.companyId, params);
+    case TOOLS.studioProjectSave:
+      return engine.studioProjectSave(params, runCtx);
+    case TOOLS.studioProjectDelete:
+      return engine.studioProjectDelete(params, runCtx);
+    case TOOLS.studioLayerEdit:
+      return engine.studioLayerEdit(params, runCtx);
+    case TOOLS.studioRender:
+      return engine.studioRender(params, runCtx);
+    case TOOLS.studioOtioExport:
+      return engine.studioOtioExport(params, runCtx);
+    case TOOLS.studioOtioImport:
+      return engine.studioOtioImport(params, runCtx);
+    case TOOLS.studioVersion:
+      return engine.studioVersionTool(params, runCtx);
+    case TOOLS.assetLibrarySave:
+      return engine.assetLibrarySave(params, runCtx);
+    case TOOLS.assetLibraryList:
+      return engine.assetLibraryList(runCtx.companyId, params);
+    case TOOLS.assetLibraryGet:
+      return engine.assetLibraryGet(runCtx.companyId, params);
+    case TOOLS.assetLibraryUpdate:
+      return engine.assetLibraryUpdate(params, runCtx);
+    case TOOLS.providerCapabilities:
+      return engine.providerCapabilities(runCtx.companyId);
+    case TOOLS.mediaGenerate:
+      return engine.mediaGenerate(params, runCtx);
+    case TOOLS.designBridge:
+      return engine.designBridge(params, runCtx);
+    case TOOLS.blenderRender:
+      return engine.blenderRender(params, runCtx);
+    case TOOLS.blenderExport:
+      return engine.blenderExport(params, runCtx);
+    case TOOLS.productionRun:
+      return engine.productionRun(params, runCtx);
+    case TOOLS.productionGet:
+      return engine.productionGet(runCtx.companyId, params);
+    case TOOLS.productionList:
+      return engine.productionList(runCtx.companyId, params);
+    case TOOLS.recommendEngine:
+      return engine.recommendEngine(runCtx.companyId, params);
     default:
       return { error: `Ferramenta desconhecida: ${name}` };
   }

@@ -19,6 +19,7 @@ describe("plugin database SQL compatibility", () => {
     const migrations = await Promise.all([
       readFile(new URL("../migrations/001_creative_engine.sql", import.meta.url), "utf8"),
       readFile(new URL("../migrations/002_creative_engine_v2.sql", import.meta.url), "utf8"),
+      readFile(new URL("../migrations/003_creative_studio.sql", import.meta.url), "utf8"),
     ]);
     const statements = migrations.flatMap((migration) => migration
       .split(/;\s*(?:\n|$)/)
@@ -165,7 +166,27 @@ describe("plugin database SQL compatibility", () => {
     await db.nextSceneVersion(COMPANY_ID, "hero");
     await db.insertVisualReview({ id: "vr1", companyId: COMPANY_ID, artifactId: "a1", sceneId: "sc1", score: 90, passed: true, threshold: 85, rubric: {}, criticalFailures: [], evidence: { evidence: [] }, methods: { deterministic: true }, createdAt: now });
     await db.listVisualReviews({ companyId: COMPANY_ID, artifactId: "a1", sceneId: "sc1", limit: 5 });
-    expect(validated.length).toBeGreaterThanOrEqual(32);
+    // Creative Studio, Asset Library & Production Pipeline (migration 003)
+    await db.insertStudioProject({ id: "sp1", companyId: COMPANY_ID, clientId: "c1", campaignId: "camp1", name: "Projeto", kind: "ad", width: 1080, height: 1080, fps: 30, durationMs: 1000, version: 1, status: "draft", document: { schema: "squadia.studio.v1", layers: [] }, thumbnailArtifactId: null, createdBy: null, createdAt: now, updatedAt: now });
+    await db.updateStudioProject("sp1", { name: "Projeto 2", status: "rendered", document: { schema: "squadia.studio.v1", layers: [] }, version: 2, thumbnailArtifactId: "a1", updatedAt: now });
+    await db.getStudioProject("sp1");
+    await db.listStudioProjects({ companyId: COMPANY_ID, clientId: "c1", campaignId: "camp1", kind: "ad", status: "rendered", search: "Proj", limit: 5 });
+    await db.insertStudioVersion({ id: "sv1", projectId: "sp1", companyId: COMPANY_ID, version: 1, document: { schema: "squadia.studio.v1", layers: [] }, sha256: "abc", summary: { layerCount: 0 }, createdAt: now });
+    await db.listStudioVersions("sp1", COMPANY_ID, 10);
+    await db.insertAsset({ id: "as1", companyId: COMPANY_ID, clientId: "c1", campaignId: "camp1", kind: "product-photo", name: "Produto", description: "Foto", tags: ["produto"], status: "draft", filename: "p.png", contentType: "image/png", byteSize: 10, sha256: "abc", filePath: "/tmp/p.png", width: 100, height: 100, durationMs: null, metadata: {}, provenance: { source: "manual" }, license: { type: "owned" }, version: 1, parentId: null, approved: false, createdBy: null, createdAt: now, updatedAt: now });
+    await db.updateAsset("as1", { status: "approved", approved: true, tags: ["produto", "oficial"], metadata: { x: 1 }, provenance: { source: "manual" }, license: { type: "owned", commercialUse: true }, version: 2, updatedAt: now });
+    await db.getAsset("as1");
+    await db.listAssets({ companyId: COMPANY_ID, clientId: "c1", campaignId: "camp1", kinds: ["product-photo"], statuses: ["approved"], tags: ["produto", "oficial"], approved: true, search: "Prod", limit: 10 });
+    await db.insertAssetVersion({ id: "av1", assetId: "as1", companyId: COMPANY_ID, version: 1, filePath: "/tmp/p.png", sha256: "abc", byteSize: 10, provenance: { source: "manual" }, license: { type: "owned" }, createdAt: now });
+    await db.listAssetVersions("as1", COMPANY_ID, 10);
+    await db.insertProductionRun({ id: "pr1", companyId: COMPANY_ID, clientId: "c1", campaignId: "camp1", issueId: null, projectId: "sp1", name: "Execução", brief: { objective: "x" }, spec: { threshold: 85 }, status: "queued", currentStage: "briefing", attempts: 0, maxAttempts: 3, costCents: 0, maxCostCents: 100, deadlineAt: now, result: null, createdAt: now, updatedAt: now, startedAt: null, finishedAt: null });
+    await db.updateProductionRun("pr1", { status: "running", currentStage: "composition", attempts: 1, costCents: 12, maxCostCents: 200, projectId: "sp1", deadlineAt: now, result: { ok: true }, updatedAt: now, startedAt: now });
+    await db.getProductionRun("pr1");
+    await db.listProductionRuns({ companyId: COMPANY_ID, issueId: null, status: "running", limit: 5 });
+    await db.insertProductionStep({ id: "ps1", runId: "pr1", companyId: COMPANY_ID, stage: "visual_review", attempt: 1, status: "needs_revision", score: 78, details: { score: 78 }, startedAt: now, finishedAt: now });
+    await db.listProductionSteps("pr1", COMPANY_ID, 20);
+    await db.deleteStudioProject("sp1", COMPANY_ID);
+    expect(validated.length).toBeGreaterThanOrEqual(50);
   });
 
   it("resolves the issue for a run through the core heartbeat_runs read table", () => {

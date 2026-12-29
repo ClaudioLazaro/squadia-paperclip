@@ -877,7 +877,7 @@ export async function createApp(
     heartbeat: headlessHeartbeat,
   }));
   apiDispatch.use("/companies", companyRoutes(db, opts.storageService, { companyDeletionDisabled: opts.companyDeletionDisabled }));
-  apiDispatch.use("/squadia", squadiaRoutes());
+  apiDispatch.use("/squadia", squadiaRoutes(db));
   apiDispatch.use(llmRoutes(db));
   apiDispatch.use(folderRoutes(db));
   apiDispatch.use(companySkillRoutes(db, { pluginWorkerManager: workerManager }), { scopeMiddlewareToRoutes: true });

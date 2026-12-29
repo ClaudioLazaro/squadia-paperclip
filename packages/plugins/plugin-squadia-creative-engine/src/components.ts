@@ -18,7 +18,7 @@ export type PlatformKey =
   | "win32-x64"
   | "win32-arm64";
 
-export type BinaryName = "ffmpeg" | "ffprobe" | "piper" | "whisper-cli" | "chromium";
+export type BinaryName = "ffmpeg" | "ffprobe" | "piper" | "whisper-cli" | "chromium" | "blender";
 
 export interface ComponentFileAsset {
   name: string;
@@ -27,11 +27,20 @@ export interface ComponentFileAsset {
   size?: number;
 }
 
+export interface ComponentRuntimeDownload {
+  kind: "comfyui";
+  pythonVersion?: string;
+  uv: { name: string; url: string; sha256: string; size: number; archive: "tar.gz" | "zip" };
+  comfy: { url: string; sha256: string; size: number; commit: string };
+}
+
 export interface ComponentPlatformDownload {
   url: string;
   sha256: string | null;
   size?: number;
-  archive: "zip" | "tar.gz" | "tar.xz" | "gz" | "files";
+  archive: "zip" | "tar.gz" | "tar.xz" | "gz" | "dmg" | "files";
+  /** Managed runtime installer (e.g. ComfyUI via uv + managed Python); bypasses archive extraction. */
+  runtime?: ComponentRuntimeDownload;
   /** Executables expected in the extracted archive (without platform extension). */
   binaries?: string[];
   /** Multi-file components (e.g. voice model + config). */
@@ -40,9 +49,10 @@ export interface ComponentPlatformDownload {
 
 export interface ComponentCatalogEntry {
   id: string;
+  installer?: "comfyui";
   title: string;
   description: string;
-  kind: "tool" | "model" | "voice";
+  kind: "tool" | "model" | "voice" | "runtime";
   license: string;
   licenseUrl?: string;
   homepage?: string;
@@ -334,6 +344,147 @@ export const COMPONENT_CATALOG: readonly ComponentCatalogEntry[] = [
       ),
     };
   }),
+  {
+    id: "blender",
+    title: "Blender (headless 3D)",
+    description:
+      "Renderização 3D headless via Python API do Blender (scene graph estruturado, PBR, câmeras, animação, export .blend/GLB). Build oficial LTS 4.2.9 com verificação SHA-256; requer autorização explícita pelo tamanho.",
+    kind: "runtime",
+    license: "GPL-3.0-or-later (Blender); assets gerados pertencem ao usuário",
+    licenseUrl: "https://www.blender.org/about/license/",
+    homepage: "https://www.blender.org/",
+    autoInstall: false,
+    requiresAuthorization: true,
+    heavy: true,
+    approxBytes: 386_972_284,
+    provides: ["blender"],
+    platforms: {
+      "linux-x64": {
+        url: "https://download.blender.org/release/Blender4.2/blender-4.2.9-linux-x64.tar.xz",
+        sha256: "dfbc127a7d28f9c2175b23bf9d6701b2855f31eedfb391f9a6e60adb24572846",
+        size: 355259956,
+        archive: "tar.xz",
+        binaries: ["blender"],
+      },
+      "win32-x64": {
+        url: "https://download.blender.org/release/Blender4.2/blender-4.2.9-windows-x64.zip",
+        sha256: "223cd22afc5cab3f8cb43006574f1c962ff9bb9e07418c3f4f2542b7c34899cb",
+        size: 386972284,
+        archive: "zip",
+        binaries: ["blender"],
+      },
+      "darwin-arm64": {
+        url: "https://download.blender.org/release/Blender4.2/blender-4.2.9-macos-arm64.dmg",
+        sha256: "955e17301e635610918b24b71c3f4f0f3fc7c60fcfa202656249360747bf48e5",
+        size: 308353193,
+        archive: "dmg",
+        binaries: ["blender"],
+      },
+      "darwin-x64": {
+        url: "https://download.blender.org/release/Blender4.2/blender-4.2.9-macos-x64.dmg",
+        sha256: "306c90f5cd3189658ea5de7aff5237691d77ed23e31398a1736134aea5e7ee1b",
+        size: 335331545,
+        archive: "dmg",
+        binaries: ["blender"],
+      },
+    },
+  },
+  {
+    id: "comfyui",
+    title: "ComfyUI local gerenciado (runtime Python isolado)",
+    description:
+      "Instala runtime local do ComfyUI sem Python/Node/Docker manuais: baixa uv (Astral) e o código do ComfyUI em commit fixo com SHA-256, cria ambiente Python gerenciado e instala dependências com verificação do gerenciador de pacotes. Requer autorização explícita pelo tamanho. Modelos/checkpoints são baixados à parte pelo usuário (licenças próprias).",
+    kind: "runtime",
+    installer: "comfyui",
+    license: "GPL-3.0-only (ComfyUI); dependências Python e modelos têm licenças próprias",
+    licenseUrl: "https://github.com/comfyanonymous/ComfyUI/blob/master/LICENSE",
+    homepage: "https://www.comfy.org/",
+    autoInstall: false,
+    requiresAuthorization: true,
+    heavy: true,
+    approxBytes: 2_500_000_000,
+    provides: ["comfyui"],
+    platforms: {
+      "linux-x64": {
+        url: "https://codeload.github.com/comfyanonymous/ComfyUI/zip/b4856d12a93d5521c5722d80b903a47550947e9a",
+        sha256: "f52eb1352e7813169ee143a18cf2b3198a30708f58cb25dd7e619ad77557f2f7",
+        size: 14149390,
+        archive: "zip",
+        binaries: ["comfyui"],
+        runtime: {
+          kind: "comfyui",
+          pythonVersion: "3.12",
+          uv: { name: "uv-linux-x64.tar.gz", url: "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz", sha256: "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9", size: 17300110, archive: "tar.gz" },
+          comfy: { url: "https://codeload.github.com/comfyanonymous/ComfyUI/zip/b4856d12a93d5521c5722d80b903a47550947e9a", sha256: "f52eb1352e7813169ee143a18cf2b3198a30708f58cb25dd7e619ad77557f2f7", size: 14149390, commit: "b4856d12a93d5521c5722d80b903a47550947e9a" },
+        },
+      },
+      "linux-arm64": {
+        url: "https://codeload.github.com/comfyanonymous/ComfyUI/zip/b4856d12a93d5521c5722d80b903a47550947e9a",
+        sha256: "f52eb1352e7813169ee143a18cf2b3198a30708f58cb25dd7e619ad77557f2f7",
+        size: 14149390,
+        archive: "zip",
+        binaries: ["comfyui"],
+        runtime: {
+          kind: "comfyui",
+          pythonVersion: "3.12",
+          uv: { name: "uv-linux-arm64.tar.gz", url: "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-aarch64-unknown-linux-gnu.tar.gz", sha256: "8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef", size: 16372297, archive: "tar.gz" },
+          comfy: { url: "https://codeload.github.com/comfyanonymous/ComfyUI/zip/b4856d12a93d5521c5722d80b903a47550947e9a", sha256: "f52eb1352e7813169ee143a18cf2b3198a30708f58cb25dd7e619ad77557f2f7", size: 14149390, commit: "b4856d12a93d5521c5722d80b903a47550947e9a" },
+        },
+      },
+      "win32-x64": {
+        url: "https://codeload.github.com/comfyanonymous/ComfyUI/zip/b4856d12a93d5521c5722d80b903a47550947e9a",
+        sha256: "f52eb1352e7813169ee143a18cf2b3198a30708f58cb25dd7e619ad77557f2f7",
+        size: 14149390,
+        archive: "zip",
+        binaries: ["comfyui"],
+        runtime: {
+          kind: "comfyui",
+          pythonVersion: "3.12",
+          uv: { name: "uv-windows-x64.zip", url: "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-pc-windows-msvc.zip", sha256: "4599e5fcab7f4eb1c1524c2ead0a95f825971b5d32015cdc22477193b4b7e27f", size: 15809813, archive: "zip" },
+          comfy: { url: "https://codeload.github.com/comfyanonymous/ComfyUI/zip/b4856d12a93d5521c5722d80b903a47550947e9a", sha256: "f52eb1352e7813169ee143a18cf2b3198a30708f58cb25dd7e619ad77557f2f7", size: 14149390, commit: "b4856d12a93d5521c5722d80b903a47550947e9a" },
+        },
+      },
+      "win32-arm64": {
+        url: "https://codeload.github.com/comfyanonymous/ComfyUI/zip/b4856d12a93d5521c5722d80b903a47550947e9a",
+        sha256: "f52eb1352e7813169ee143a18cf2b3198a30708f58cb25dd7e619ad77557f2f7",
+        size: 14149390,
+        archive: "zip",
+        binaries: ["comfyui"],
+        runtime: {
+          kind: "comfyui",
+          pythonVersion: "3.12",
+          uv: { name: "uv-windows-arm64.zip", url: "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-aarch64-pc-windows-msvc.zip", sha256: "8499027486706f43a068b484e8ff22cc2eafe84d9207da46de848832544ff404", size: 16033577, archive: "zip" },
+          comfy: { url: "https://codeload.github.com/comfyanonymous/ComfyUI/zip/b4856d12a93d5521c5722d80b903a47550947e9a", sha256: "f52eb1352e7813169ee143a18cf2b3198a30708f58cb25dd7e619ad77557f2f7", size: 14149390, commit: "b4856d12a93d5521c5722d80b903a47550947e9a" },
+        },
+      },
+      "darwin-arm64": {
+        url: "https://codeload.github.com/comfyanonymous/ComfyUI/zip/b4856d12a93d5521c5722d80b903a47550947e9a",
+        sha256: "f52eb1352e7813169ee143a18cf2b3198a30708f58cb25dd7e619ad77557f2f7",
+        size: 14149390,
+        archive: "zip",
+        binaries: ["comfyui"],
+        runtime: {
+          kind: "comfyui",
+          pythonVersion: "3.12",
+          uv: { name: "uv-macos-arm64.tar.gz", url: "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-aarch64-apple-darwin.tar.gz", sha256: "9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1", size: 14761448, archive: "tar.gz" },
+          comfy: { url: "https://codeload.github.com/comfyanonymous/ComfyUI/zip/b4856d12a93d5521c5722d80b903a47550947e9a", sha256: "f52eb1352e7813169ee143a18cf2b3198a30708f58cb25dd7e619ad77557f2f7", size: 14149390, commit: "b4856d12a93d5521c5722d80b903a47550947e9a" },
+        },
+      },
+      "darwin-x64": {
+        url: "https://codeload.github.com/comfyanonymous/ComfyUI/zip/b4856d12a93d5521c5722d80b903a47550947e9a",
+        sha256: "f52eb1352e7813169ee143a18cf2b3198a30708f58cb25dd7e619ad77557f2f7",
+        size: 14149390,
+        archive: "zip",
+        binaries: ["comfyui"],
+        runtime: {
+          kind: "comfyui",
+          pythonVersion: "3.12",
+          uv: { name: "uv-macos-x64.tar.gz", url: "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-apple-darwin.tar.gz", sha256: "07fdb9ee2c47f75a690aa112499a47795d16f4d4c6003e1fb039d129a7f75f45", size: 17705571, archive: "tar.gz" },
+          comfy: { url: "https://codeload.github.com/comfyanonymous/ComfyUI/zip/b4856d12a93d5521c5722d80b903a47550947e9a", sha256: "f52eb1352e7813169ee143a18cf2b3198a30708f58cb25dd7e619ad77557f2f7", size: 14149390, commit: "b4856d12a93d5521c5722d80b903a47550947e9a" },
+        },
+      },
+    },
+  },
 ];
 
 const CATALOG_BY_ID = new Map(COMPONENT_CATALOG.map((entry) => [entry.id, entry]));
@@ -359,6 +510,7 @@ const BINARY_ENV: Record<BinaryName, string> = {
   piper: "SQUADIA_PIPER_PATH",
   "whisper-cli": "SQUADIA_WHISPER_PATH",
   chromium: "SQUADIA_CHROMIUM_PATH",
+  blender: "SQUADIA_BLENDER_PATH",
 };
 
 const SYSTEM_BINARY_NAMES: Record<BinaryName, string[]> = {
@@ -367,6 +519,7 @@ const SYSTEM_BINARY_NAMES: Record<BinaryName, string[]> = {
   piper: ["piper"],
   "whisper-cli": ["whisper-cli", "whisper"],
   chromium: ["chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "chrome"],
+  blender: ["blender", "Blender"],
 };
 
 async function isExecutableFile(filePath: string): Promise<boolean> {
@@ -530,20 +683,24 @@ export class ComponentManager {
     if (envPath && (await isExecutableFile(envPath))) {
       return { name, path: path.resolve(envPath), source: "env" };
     }
-    const componentId = name === "ffmpeg" || name === "ffprobe" ? "ffmpeg" : name === "piper" ? "piper" : name === "whisper-cli" ? "whisper" : null;
+    const componentId = name === "ffmpeg" || name === "ffprobe" ? "ffmpeg" : name === "piper" ? "piper" : name === "whisper-cli" ? "whisper" : name === "blender" ? "blender" : null;
     if (componentId) {
       const state = await this.getState(componentId);
       if (state && state.status === "installed") {
         const binaries = await this.stateBinariesValid(state);
         if (binaries) {
-          const binary = binaries[name] ?? binaries[name.replace("-cli", "")];
+          const binary = binaries[name] ?? binaries[name.toLowerCase()] ?? binaries[name.replace("-cli", "")];
           if (binary) {
             return { name, path: binary, source: "managed", componentId, version: state.version };
           }
         }
       }
     }
-    if (name === "chromium" || name === "whisper-cli" || name === "piper") {
+    if (name === "blender" && process.platform === "darwin") {
+      const macCandidate = "/Applications/Blender.app/Contents/MacOS/Blender";
+      if (await isExecutableFile(macCandidate)) return { name, path: macCandidate, source: "system" };
+    }
+    if (name === "chromium" || name === "whisper-cli" || name === "piper" || name === "blender") {
       const fromPath = await findOnPath(SYSTEM_BINARY_NAMES[name], this.env);
       if (fromPath) return { name, path: fromPath, source: "system" };
       return null;
@@ -588,7 +745,9 @@ export class ComponentManager {
         ? "piper"
         : name === "whisper-cli"
           ? "whisper"
-          : null;
+          : name === "blender"
+            ? "blender"
+            : null;
     throw new CreativeError(
       "component_required",
       `Ferramenta "${name}" não encontrada.${componentId ? ` Instale o componente "${componentId}" com creative_components_install.` : ""}`,
@@ -612,7 +771,7 @@ export class ComponentManager {
         download,
         approxBytes: download?.archive === "files"
           ? (download.files ?? []).reduce((sum, f) => sum + (f.size ?? 0), 0) || entry.approxBytes
-          : download?.size ?? entry.approxBytes,
+          : download?.runtime ? entry.approxBytes : download?.size ?? entry.approxBytes,
         installed: null,
         installedForPlatform: false,
       };
@@ -682,7 +841,7 @@ export class ComponentManager {
         heavy: entry.heavy,
         approxBytes: download?.archive === "files"
           ? (download.files ?? []).reduce((sum, f) => sum + (f.size ?? 0), 0) || entry.approxBytes
-          : download?.size ?? entry.approxBytes,
+          : download?.runtime ? entry.approxBytes : download?.size ?? entry.approxBytes,
         platform: this.platformKey,
         platformSupported: Boolean(download),
         installed: status === "installed",
@@ -801,7 +960,12 @@ export class ComponentManager {
       const filesMap: Record<string, string> = {};
       let primarySha = download.sha256 ?? null;
 
-      if (download.archive === "files") {
+      if (download.runtime?.kind === "comfyui") {
+        const runtimeResult = await this.installComfyUiRuntime(entry, download.runtime, stagingDir, tmpDir, fetchImpl, options.signal);
+        binaries = runtimeResult.binaries;
+        Object.assign(metadata, runtimeResult.metadata);
+        primarySha = download.sha256 ?? null;
+      } else if (download.archive === "files") {
         const files = download.files ?? [];
         if (files.length === 0) throw new CreativeError("component_catalog_invalid", "Componente sem arquivos definidos");
         let completedBytes = 0;
@@ -841,6 +1005,8 @@ export class ComponentManager {
         progress("extract", 0, `Extraindo ${entry.id}`);
         if (download.archive === "tar.xz") {
           await this.extractTarXz(archivePath, stagingDir, options.signal);
+        } else if (download.archive === "dmg") {
+          await this.extractDmg(archivePath, stagingDir, options.signal);
         } else {
           const buffer = await import("node:fs/promises").then((fs) => fs.readFile(archivePath));
           await extractArchiveBuffer(buffer, path.basename(archivePath), stagingDir);
@@ -933,6 +1099,166 @@ export class ComponentManager {
         `Falha ao extrair tar.xz com tar: ${result.stderr.trim().slice(-400)}`,
         { archive: path.basename(archivePath) },
       );
+    }
+  }
+
+  private async installComfyUiRuntime(
+    entry: ComponentCatalogEntry,
+    runtime: ComponentRuntimeDownload,
+    stagingDir: string,
+    tmpDir: string,
+    fetchImpl: typeof fetch,
+    signal?: AbortSignal,
+  ): Promise<{ binaries: Record<string, string>; metadata: Record<string, unknown> }> {
+    const fs = await import("node:fs/promises");
+    const toolsDir = path.join(stagingDir, "tools");
+    await fs.mkdir(toolsDir, { recursive: true });
+    const progress = (phase: InstallProgress["phase"], percent: number, message: string) => {
+      void phase;
+      void percent;
+      void message;
+    };
+    progress("download", 5, "Baixando uv");
+    const uvArchive = path.join(tmpDir, runtime.uv.name);
+    await this.downloadUrl(fetchImpl, runtime.uv.url, uvArchive, { expectedSha256: runtime.uv.sha256, expectedSize: runtime.uv.size, signal });
+    progress("extract", 12, "Extraindo uv");
+    await extractArchiveBuffer(await fs.readFile(uvArchive), runtime.uv.name, toolsDir);
+    const uvLocated = await walkForBinaries(toolsDir, ["uv"]);
+    const uvBinary = uvLocated.uv;
+    if (!uvBinary) throw new CreativeError("component_archive_invalid", "Binário uv não encontrado no pacote baixado.");
+    if (process.platform !== "win32") await chmod(uvBinary, 0o755).catch(() => undefined);
+    await fs.rm(uvArchive, { force: true }).catch(() => undefined);
+
+    progress("download", 18, "Baixando ComfyUI (commit fixo)");
+    const comfyArchive = path.join(tmpDir, "comfyui.zip");
+    await this.downloadUrl(fetchImpl, runtime.comfy.url, comfyArchive, { expectedSha256: runtime.comfy.sha256, expectedSize: runtime.comfy.size, signal });
+    progress("extract", 25, "Extraindo ComfyUI");
+    const extractDir = path.join(stagingDir, "comfyui-extract");
+    await fs.mkdir(extractDir, { recursive: true });
+    await extractArchiveBuffer(await fs.readFile(comfyArchive), "comfyui.zip", extractDir);
+    await fs.rm(comfyArchive, { force: true }).catch(() => undefined);
+    const findMain = async (dir: string, depth = 0): Promise<string | null> => {
+      if (depth > 3) return null;
+      if (await fs.stat(path.join(dir, "main.py")).then((s) => s.isFile()).catch(() => false)) return dir;
+      const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+      for (const child of entries) {
+        if (!child.isDirectory()) continue;
+        const found = await findMain(path.join(dir, child.name), depth + 1);
+        if (found) return found;
+      }
+      return null;
+    };
+    const comfyRoot = await findMain(extractDir);
+    if (!comfyRoot) throw new CreativeError("component_archive_invalid", "main.py do ComfyUI não encontrado no arquivo baixado.");
+    const comfyDest = path.join(stagingDir, "ComfyUI");
+    await fs.rename(comfyRoot, comfyDest).catch(async () => {
+      await fs.cp(comfyRoot, comfyDest, { recursive: true });
+    });
+    await fs.rm(extractDir, { recursive: true, force: true }).catch(() => undefined);
+
+    const uvEnv = {
+      UV_CACHE_DIR: path.join(tmpDir, "uv-cache"),
+      UV_PYTHON_INSTALL_DIR: path.join(stagingDir, "python"),
+      UV_PYTHON_DOWNLOADS: "automatic",
+      UV_NO_CONFIG: "1",
+      UV_LINK_MODE: "copy",
+    };
+    const venvDir = path.join(stagingDir, "venv");
+    progress("extract", 32, "Criando ambiente Python gerenciado");
+    const venvResult = await runProcess(uvBinary, ["venv", venvDir, "--python", runtime.pythonVersion ?? "3.12"], {
+      cwd: stagingDir,
+      env: uvEnv,
+      timeoutMs: 10 * 60_000,
+      signal,
+      maxOutputBytes: 256 * 1024,
+    });
+    if (venvResult.exitCode !== 0) {
+      throw new CreativeError("component_install_failed", `Falha ao criar ambiente Python do ComfyUI: ${(venvResult.stderr || venvResult.stdout).slice(-400)}`);
+    }
+    const pythonBinary = process.platform === "win32"
+      ? path.join(venvDir, "Scripts", "python.exe")
+      : path.join(venvDir, "bin", "python");
+    if (!(await stat(pythonBinary).then((s) => s.isFile()).catch(() => false))) {
+      throw new CreativeError("component_install_failed", "Python do ambiente virtual não foi criado pelo uv.");
+    }
+    progress("extract", 40, "Instalando dependências Python do ComfyUI (torch etc.)");
+    const requirements = path.join(comfyDest, "requirements.txt");
+    const installResult = await runProcess(
+      uvBinary,
+      ["pip", "install", "--python", pythonBinary, "--index-strategy", "unsafe-best-match", "--extra-index-url", "https://download.pytorch.org/whl/cpu", "-r", requirements],
+      {
+        cwd: comfyDest,
+        env: uvEnv,
+        timeoutMs: 35 * 60_000,
+        signal,
+        maxOutputBytes: 512 * 1024,
+      },
+    );
+    if (installResult.exitCode !== 0) {
+      throw new CreativeError("component_install_failed", `Falha ao instalar dependências do ComfyUI: ${(installResult.stderr || installResult.stdout).slice(-500)}`);
+    }
+    const launcher = path.join(stagingDir, process.platform === "win32" ? "start-comfyui.bat" : "start-comfyui.sh");
+    if (process.platform === "win32") {
+      await fs.writeFile(
+        launcher,
+        `@echo off\r\ncd /d "%~dp0ComfyUI"\r\n"%~dp0venv\\Scripts\\python.exe" main.py --listen 127.0.0.1 --port %COMFYUI_PORT% %*\r\n`,
+        "utf8",
+      );
+    } else {
+      await fs.writeFile(
+        launcher,
+        `#!/bin/sh\ncd "$(dirname "$0")/ComfyUI" || exit 1\nexec "$(dirname "$0")/venv/bin/python" main.py --listen 127.0.0.1 --port "\${COMFYUI_PORT:-8188}" "$@"\n`,
+        "utf8",
+      );
+      await chmod(launcher, 0o755).catch(() => undefined);
+    }
+    void entry;
+    return {
+      binaries: { comfyui: launcher },
+      metadata: {
+        runtime: "comfyui",
+        comfyCommit: runtime.comfy.commit,
+        pythonVersion: runtime.pythonVersion ?? "3.12",
+        launcher,
+        note: "Runtime ComfyUI local sem Python/Node/Docker manuais. Modelos/checkpoints devem ser baixados pelo usuário respeitando licenças.",
+      },
+    };
+  }
+
+  async resolveManagedComfyUi(): Promise<{ launcherPath: string; installPath: string; version: string } | null> {
+    const state = await this.getState("comfyui");
+    if (!state || state.status !== "installed") return null;
+    const binaries = (state.metadata?.binaries ?? {}) as Record<string, string>;
+    const launcher = binaries.comfyui;
+    if (!launcher || !(await isExecutableFile(launcher))) return null;
+    return { launcherPath: launcher, installPath: state.installPath, version: state.version };
+  }
+
+  private async extractDmg(archivePath: string, destDir: string, signal?: AbortSignal): Promise<void> {
+    if (process.platform !== "darwin") {
+      throw new CreativeError("component_extract_failed", "Arquivos .dmg só podem ser extraídos no macOS.");
+    }
+    const mountPoint = path.join(path.dirname(archivePath), `mnt-${process.pid}-${Date.now()}`);
+    await mkdir(mountPoint, { recursive: true });
+    const attach = await runProcess("hdiutil", ["attach", "-nobrowse", "-readonly", "-mountpoint", mountPoint, archivePath], {
+      timeoutMs: 120_000,
+      signal,
+      cwd: path.dirname(archivePath),
+    });
+    if (attach.exitCode !== 0) {
+      await rm(mountPoint, { recursive: true, force: true }).catch(() => undefined);
+      throw new CreativeError("component_extract_failed", `Falha ao montar DMG: ${attach.stderr.trim().slice(-400)}`);
+    }
+    try {
+      const entries = await readdir(mountPoint);
+      for (const entry of entries) {
+        if (!entry.toLowerCase().endsWith(".app")) continue;
+        const { cp } = await import("node:fs/promises");
+        await cp(path.join(mountPoint, entry), path.join(destDir, entry), { recursive: true, verbatimSymlinks: true });
+      }
+    } finally {
+      await runProcess("hdiutil", ["detach", mountPoint, "-quiet"], { timeoutMs: 60_000, cwd: path.dirname(archivePath) }).catch(() => undefined);
+      await rm(mountPoint, { recursive: true, force: true }).catch(() => undefined);
     }
   }
 

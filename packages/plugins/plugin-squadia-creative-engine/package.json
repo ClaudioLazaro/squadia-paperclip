@@ -1,6 +1,6 @@
 {
   "name": "@paperclipai/plugin-squadia-creative-engine",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "private": true,
   "description": "SquadIA Creative Engine: local-first multimedia production tools (images, carousels, video, motion graphics, audio, documents, presentations, validation and artifact delivery) for Paperclip agents.",
@@ -31,6 +31,7 @@
   "author": "SquadIA",
   "license": "MIT",
   "dependencies": {
+    "@napi-rs/canvas": "0.1.80",
     "@resvg/resvg-js": "2.6.2",
     "docx": "9.22.0",
     "fflate": "0.8.4",

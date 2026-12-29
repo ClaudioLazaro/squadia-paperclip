@@ -55,7 +55,9 @@ function resolveProviders(config: RuntimeConfig, kind: ResolvedProvider["kind"])
   for (const provider of config.providers ?? []) {
     if (!provider || typeof provider !== "object" || provider.enabled === false) continue;
     if (provider.kind !== kind) continue;
-    const type = provider.type ?? (provider.workflow || provider.checkpoint ? "comfyui" : "openai");
+    const rawType = provider.type ?? (provider.workflow || provider.checkpoint ? "comfyui" : "openai");
+    if (rawType !== "openai" && rawType !== "comfyui") continue;
+    const type: "openai" | "comfyui" = rawType;
     const baseUrl = provider.baseUrl?.trim() || (type === "openai" ? DEFAULT_OPENAI_BASE : "");
     if (!baseUrl) continue;
     result.push({

@@ -21,6 +21,16 @@ import type {
   UploadedAttachment,
   VisualReviewFilter,
   VisualReviewRow,
+  StudioProjectRow,
+  StudioProjectFilter,
+  StudioVersionRow,
+  CreativeAssetRow,
+  CreativeAssetFilter,
+  CreativeAssetVersionRow,
+  ProductionRunRow,
+  ProductionRunFilter,
+  ProductionRunPatch,
+  ProductionStepRow,
 } from "../src/types.js";
 import type { ComponentCatalogEntry, PlatformKey } from "../src/components.js";
 
@@ -35,6 +45,12 @@ export class MemoryCreativeDb implements CreativeDb {
   artDirections = new Map<string, ArtDirectionRow>();
   scenes = new Map<string, SceneRow>();
   visualReviews = new Map<string, VisualReviewRow>();
+  studioProjects = new Map<string, StudioProjectRow>();
+  studioVersions: StudioVersionRow[] = [];
+  assets = new Map<string, CreativeAssetRow>();
+  assetVersions: CreativeAssetVersionRow[] = [];
+  productionRuns = new Map<string, ProductionRunRow>();
+  productionSteps: ProductionStepRow[] = [];
 
   async getBrandKit(companyId: string): Promise<BrandKit | null> {
     return this.brands.get(companyId) ?? null;
@@ -179,6 +195,111 @@ export class MemoryCreativeDb implements CreativeDb {
     if (filter.sceneId) rows = rows.filter((row) => row.sceneId === filter.sceneId);
     rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     return rows.slice(0, filter.limit ?? 20).map((row) => ({ ...row }));
+  }
+
+  async insertStudioProject(row: StudioProjectRow): Promise<void> {
+    this.studioProjects.set(row.id, { ...row });
+  }
+  async updateStudioProject(id: string, patch: Partial<StudioProjectRow>): Promise<boolean> {
+    const row = this.studioProjects.get(id);
+    if (!row) return false;
+    Object.assign(row, patch);
+    return true;
+  }
+  async getStudioProject(id: string): Promise<StudioProjectRow | null> {
+    const row = this.studioProjects.get(id);
+    return row ? { ...row } : null;
+  }
+  async listStudioProjects(filter: StudioProjectFilter): Promise<StudioProjectRow[]> {
+    let rows = [...this.studioProjects.values()].filter((row) => row.companyId === filter.companyId);
+    if (filter.clientId) rows = rows.filter((row) => row.clientId === filter.clientId);
+    if (filter.campaignId) rows = rows.filter((row) => row.campaignId === filter.campaignId);
+    if (filter.kind) rows = rows.filter((row) => row.kind === filter.kind);
+    if (filter.status) rows = rows.filter((row) => row.status === filter.status);
+    if (filter.search) rows = rows.filter((row) => row.name.toLowerCase().includes(filter.search!.toLowerCase()));
+    rows.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return rows.slice(0, filter.limit ?? 50).map((row) => ({ ...row }));
+  }
+  async deleteStudioProject(id: string, companyId: string): Promise<boolean> {
+    const row = this.studioProjects.get(id);
+    if (!row || row.companyId !== companyId) return false;
+    this.studioProjects.delete(id);
+    this.studioVersions = this.studioVersions.filter((version) => version.projectId !== id);
+    return true;
+  }
+  async insertStudioVersion(row: StudioVersionRow): Promise<void> {
+    this.studioVersions.push({ ...row });
+  }
+  async listStudioVersions(projectId: string, companyId: string, limit = 30): Promise<StudioVersionRow[]> {
+    return this.studioVersions
+      .filter((row) => row.projectId === projectId && row.companyId === companyId)
+      .sort((a, b) => b.version - a.version)
+      .slice(0, limit)
+      .map((row) => ({ ...row }));
+  }
+  async insertAsset(row: CreativeAssetRow): Promise<void> {
+    this.assets.set(row.id, { ...row });
+  }
+  async updateAsset(id: string, patch: Partial<CreativeAssetRow>): Promise<boolean> {
+    const row = this.assets.get(id);
+    if (!row) return false;
+    Object.assign(row, patch);
+    return true;
+  }
+  async getAsset(id: string): Promise<CreativeAssetRow | null> {
+    const row = this.assets.get(id);
+    return row ? { ...row } : null;
+  }
+  async listAssets(filter: CreativeAssetFilter): Promise<CreativeAssetRow[]> {
+    let rows = [...this.assets.values()].filter((row) => row.companyId === filter.companyId);
+    if (filter.clientId) rows = rows.filter((row) => row.clientId === filter.clientId);
+    if (filter.campaignId) rows = rows.filter((row) => row.campaignId === filter.campaignId);
+    if (filter.kinds && filter.kinds.length > 0) rows = rows.filter((row) => filter.kinds!.includes(row.kind));
+    if (filter.statuses && filter.statuses.length > 0) rows = rows.filter((row) => filter.statuses!.includes(row.status));
+    if (filter.approved !== undefined && filter.approved !== null) rows = rows.filter((row) => row.approved === filter.approved);
+    if (filter.search) rows = rows.filter((row) => row.name.toLowerCase().includes(filter.search!.toLowerCase()) || (row.description ?? "").toLowerCase().includes(filter.search!.toLowerCase()));
+    if (filter.tags && filter.tags.length > 0) rows = rows.filter((row) => filter.tags!.every((tag) => row.tags.includes(tag)));
+    rows.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return rows.slice(0, filter.limit ?? 100).map((row) => ({ ...row }));
+  }
+  async insertAssetVersion(row: CreativeAssetVersionRow): Promise<void> {
+    this.assetVersions.push({ ...row });
+  }
+  async listAssetVersions(assetId: string, companyId: string, limit = 30): Promise<CreativeAssetVersionRow[]> {
+    return this.assetVersions
+      .filter((row) => row.assetId === assetId && row.companyId === companyId)
+      .sort((a, b) => b.version - a.version)
+      .slice(0, limit)
+      .map((row) => ({ ...row }));
+  }
+  async insertProductionRun(row: ProductionRunRow): Promise<void> {
+    this.productionRuns.set(row.id, { ...row });
+  }
+  async updateProductionRun(id: string, patch: ProductionRunPatch): Promise<boolean> {
+    const row = this.productionRuns.get(id);
+    if (!row) return false;
+    Object.assign(row, patch);
+    return true;
+  }
+  async getProductionRun(id: string): Promise<ProductionRunRow | null> {
+    const row = this.productionRuns.get(id);
+    return row ? { ...row } : null;
+  }
+  async listProductionRuns(filter: ProductionRunFilter): Promise<ProductionRunRow[]> {
+    let rows = [...this.productionRuns.values()].filter((row) => row.companyId === filter.companyId);
+    if (filter.issueId) rows = rows.filter((row) => row.issueId === filter.issueId);
+    if (filter.status) rows = rows.filter((row) => row.status === filter.status);
+    rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return rows.slice(0, filter.limit ?? 50).map((row) => ({ ...row }));
+  }
+  async insertProductionStep(row: ProductionStepRow): Promise<void> {
+    this.productionSteps.push({ ...row });
+  }
+  async listProductionSteps(runId: string, companyId: string, limit = 200): Promise<ProductionStepRow[]> {
+    return this.productionSteps
+      .filter((row) => row.runId === runId && row.companyId === companyId)
+      .slice(0, limit)
+      .map((row) => ({ ...row }));
   }
 }
 
@@ -347,4 +468,8 @@ export async function createTestEngine(options: {
 
 export function makeRunResultData(result: JsonObject): JsonObject {
   return result;
+}
+
+export function nowForTest(): string {
+  return new Date().toISOString();
 }

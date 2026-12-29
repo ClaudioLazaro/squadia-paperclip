@@ -30,12 +30,41 @@ export interface RuntimeConfig {
   providers?: ExternalProviderConfig[];
 }
 
+export type ProviderKind = "image" | "video" | "tts" | "stt" | "vision" | "design" | "multimodal";
+
+export type ProviderType =
+  | "openai"
+  | "comfyui"
+  | "gemini"
+  | "google"
+  | "fal"
+  | "replicate"
+  | "runway"
+  | "canva"
+  | "penpot";
+
+export type MediaOperation =
+  | "text_to_image"
+  | "image_to_image"
+  | "image_to_video"
+  | "text_to_video"
+  | "video_to_video"
+  | "inpainting"
+  | "outpainting"
+  | "upscaling"
+  | "segmentation"
+  | "design_list"
+  | "design_import"
+  | "design_export";
+
 export interface ExternalProviderConfig {
   id: string;
-  kind: "image" | "video" | "tts" | "stt" | "vision";
-  type?: "openai" | "comfyui";
+  kind: ProviderKind;
+  type?: ProviderType;
   baseUrl?: string;
   secretRef?: SecretRefLike;
+  /** Optional secondary secret (e.g. Canva OAuth refresh/access token pair). */
+  secretRefSecondary?: SecretRefLike;
   model?: string;
   voice?: string;
   workflow?: JsonObject;
@@ -44,6 +73,12 @@ export interface ExternalProviderConfig {
   /** Estimated price in cents per call; 0/missing means unpriced (blocked unless free). */
   costPerCallCents?: number;
   timeoutMs?: number;
+  /** Overrides declared operations/formats/limits for providers with custom deployments. */
+  capabilities?: MediaOperation[];
+  formats?: string[];
+  limits?: JsonObject;
+  pricingNote?: string;
+  extra?: JsonObject;
 }
 
 export interface HostLogger {
@@ -413,4 +448,183 @@ export interface CreativeDb {
   nextSceneVersion(companyId: string, sceneKey: string): Promise<number>;
   insertVisualReview(row: VisualReviewRow): Promise<void>;
   listVisualReviews(filter: VisualReviewFilter): Promise<VisualReviewRow[]>;
+}
+
+// ---------------------------------------------------------------------------
+// Creative Studio, Asset Library & Production Pipeline (fb28)
+// ---------------------------------------------------------------------------
+
+export interface StudioProjectRow {
+  id: string;
+  companyId: string;
+  clientId: string | null;
+  campaignId: string | null;
+  name: string;
+  kind: string;
+  width: number;
+  height: number;
+  fps: number;
+  durationMs: number;
+  version: number;
+  status: string;
+  document: JsonObject;
+  thumbnailArtifactId: string | null;
+  createdBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StudioProjectFilter {
+  companyId: string;
+  clientId?: string | null;
+  campaignId?: string | null;
+  kind?: string | null;
+  status?: string | null;
+  search?: string | null;
+  limit?: number;
+}
+
+export interface StudioVersionRow {
+  id: string;
+  projectId: string;
+  companyId: string;
+  version: number;
+  document: JsonObject;
+  sha256: string;
+  summary: JsonObject;
+  createdAt: string;
+}
+
+export interface CreativeAssetRow {
+  id: string;
+  companyId: string;
+  clientId: string | null;
+  campaignId: string | null;
+  kind: string;
+  name: string;
+  description: string | null;
+  tags: string[];
+  status: "draft" | "approved" | "archived";
+  filename: string;
+  contentType: string;
+  byteSize: number;
+  sha256: string;
+  filePath: string;
+  width: number | null;
+  height: number | null;
+  durationMs: number | null;
+  metadata: JsonObject;
+  provenance: JsonObject;
+  license: JsonObject;
+  version: number;
+  parentId: string | null;
+  approved: boolean;
+  createdBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreativeAssetFilter {
+  companyId: string;
+  clientId?: string | null;
+  campaignId?: string | null;
+  kinds?: string[];
+  statuses?: string[];
+  tags?: string[];
+  approved?: boolean | null;
+  search?: string | null;
+  limit?: number;
+}
+
+export interface CreativeAssetVersionRow {
+  id: string;
+  assetId: string;
+  companyId: string;
+  version: number;
+  filePath: string;
+  sha256: string;
+  byteSize: number;
+  provenance: JsonObject;
+  license: JsonObject;
+  createdAt: string;
+}
+
+export interface ProductionRunRow {
+  id: string;
+  companyId: string;
+  clientId: string | null;
+  campaignId: string | null;
+  issueId: string | null;
+  projectId: string | null;
+  name: string;
+  brief: JsonObject;
+  spec: JsonObject;
+  status: "queued" | "running" | "succeeded" | "needs_revision" | "failed" | "canceled";
+  currentStage: string | null;
+  attempts: number;
+  maxAttempts: number;
+  costCents: number;
+  maxCostCents: number;
+  deadlineAt: string | null;
+  result: JsonObject | null;
+  createdAt: string;
+  updatedAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+
+export interface ProductionRunFilter {
+  companyId: string;
+  issueId?: string | null;
+  status?: string | null;
+  limit?: number;
+}
+
+export interface ProductionRunPatch {
+  status?: ProductionRunRow["status"];
+  currentStage?: string | null;
+  attempts?: number;
+  costCents?: number;
+  maxCostCents?: number;
+  result?: JsonObject | null;
+  projectId?: string | null;
+  deadlineAt?: string | null;
+  updatedAt?: string;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+}
+
+export interface ProductionStepRow {
+  id: string;
+  runId: string;
+  companyId: string;
+  stage: string;
+  attempt: number;
+  status: "running" | "succeeded" | "failed" | "skipped" | "needs_revision";
+  score: number | null;
+  details: JsonObject;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+export interface CreativeDb {
+  insertStudioProject(row: StudioProjectRow): Promise<void>;
+  updateStudioProject(id: string, patch: Partial<StudioProjectRow>): Promise<boolean>;
+  getStudioProject(id: string): Promise<StudioProjectRow | null>;
+  listStudioProjects(filter: StudioProjectFilter): Promise<StudioProjectRow[]>;
+  deleteStudioProject(id: string, companyId: string): Promise<boolean>;
+  insertStudioVersion(row: StudioVersionRow): Promise<void>;
+  listStudioVersions(projectId: string, companyId: string, limit?: number): Promise<StudioVersionRow[]>;
+  insertAsset(row: CreativeAssetRow): Promise<void>;
+  updateAsset(id: string, patch: Partial<CreativeAssetRow>): Promise<boolean>;
+  getAsset(id: string): Promise<CreativeAssetRow | null>;
+  listAssets(filter: CreativeAssetFilter): Promise<CreativeAssetRow[]>;
+  insertAssetVersion(row: CreativeAssetVersionRow): Promise<void>;
+  listAssetVersions(assetId: string, companyId: string, limit?: number): Promise<CreativeAssetVersionRow[]>;
+  insertProductionRun(row: ProductionRunRow): Promise<void>;
+  updateProductionRun(id: string, patch: ProductionRunPatch): Promise<boolean>;
+  getProductionRun(id: string): Promise<ProductionRunRow | null>;
+  listProductionRuns(filter: ProductionRunFilter): Promise<ProductionRunRow[]>;
+  insertProductionStep(row: ProductionStepRow): Promise<void>;
+  listProductionSteps(runId: string, companyId: string, limit?: number): Promise<ProductionStepRow[]>;
 }
