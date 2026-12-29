@@ -39,13 +39,43 @@ describe("compact organization layout", () => {
       expect(a.x + a.width <= b.x || b.x + b.width <= a.x || aBottom <= b.y || bBottom <= a.y).toBe(true);
     }
   });
-  it("routes broad and stacked teams with separate orthogonal tracks outside cards", () => {
+  it("routes reports with one centered trunk, a shared bus, and top-center drops", () => {
+    const tree = [node("ceo", ["diretor", "operacao", "aquisicao", "pesquisa", "comercial"].map(id => node(id)))];
+    const result = layoutOrganization(tree, { width: 1770, height: 1030 }, geometry);
+    const [ceo] = result.roots;
+    const routes = routeReportingEdges(result.roots, geometry.gap);
+    const trunkX = ceo.x + ceo.width / 2;
+    const bottom = ceo.y + ceo.height;
+    const busY = bottom + (ceo.children[0].y - bottom) / 2;
+    expect(routes).toHaveLength(ceo.children.length);
+    for (const route of routes) {
+      const child = route.child;
+      const childX = child.x + child.width / 2;
+      expect(route.points[0]).toEqual({ x: trunkX, y: bottom });
+      expect(route.points[route.points.length - 1]).toEqual({ x: childX, y: child.y });
+      if (childX === trunkX) {
+        expect(route.points).toEqual([{ x: trunkX, y: bottom }, { x: childX, y: child.y }]);
+      } else {
+        expect(route.points[route.points.length - 2]).toEqual({ x: childX, y: busY });
+      }
+      for (const point of route.points) {
+        expect(point.x === trunkX || point.x === childX || point.y === busY).toBe(true);
+      }
+    }
+  });
+  it("routes broad and stacked teams orthogonally between parent bottoms and child tops without crossing cards", () => {
     const tree = [node("ceo", [node("cmo", Array.from({ length: 4 }, (_, i) => node(`mkt-${i}`))), node("cto", Array.from({ length: 12 }, (_, i) => node(`eng-${i}`))), ...Array.from({ length: 4 }, (_, i) => node(`staff-${i}`))])];
     for (const viewport of [{ width: 1500, height: 900 }, { width: 390, height: 750 }]) {
       const result = layoutOrganization(tree, viewport, geometry);
       const nodes = flatten(result.roots);
       const routes = routeReportingEdges(result.roots, geometry.gap);
       expect(routes).toHaveLength(nodes.length - 1);
+      for (const route of routes) {
+        const parent = route.parent;
+        const child = route.child;
+        expect(route.points[0]).toEqual({ x: parent.x + parent.width / 2, y: parent.y + parent.height });
+        expect(route.points[route.points.length - 1]).toEqual({ x: child.x + child.width / 2, y: child.y });
+      }
       const segments = routes.flatMap(route => route.points.slice(1).map((end, i) => ({ start: route.points[i], end })));
       for (const segment of segments) {
         const { start: a, end: b } = segment;
@@ -56,15 +86,6 @@ describe("compact organization layout", () => {
             : a.y > card.y && a.y < card.y + card.height && Math.max(a.x, b.x) > card.x && Math.min(a.x, b.x) < card.x + card.width;
           expect(inside, `Line crosses ${card.id}`).toBe(false);
         }
-      }
-      for (let i = 0; i < segments.length; i++) for (let j = i + 1; j < segments.length; j++) {
-        const a = segments[i], b = segments[j];
-        const vertical = a.start.x === a.end.x && b.start.x === b.end.x;
-        const horizontal = a.start.y === a.end.y && b.start.y === b.end.y;
-        const overlap = vertical && a.start.x === b.start.x
-          ? Math.min(Math.max(a.start.y, a.end.y), Math.max(b.start.y, b.end.y)) > Math.max(Math.min(a.start.y, a.end.y), Math.min(b.start.y, b.end.y))
-          : horizontal && a.start.y === b.start.y && Math.min(Math.max(a.start.x, a.end.x), Math.max(b.start.x, b.end.x)) > Math.max(Math.min(a.start.x, a.end.x), Math.min(b.start.x, b.end.x));
-        expect(overlap, `Shared line segments ${i} and ${j}`).toBe(false);
       }
     }
   });

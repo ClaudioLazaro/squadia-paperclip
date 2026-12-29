@@ -108,42 +108,95 @@ export interface ReportingRoute {
   path: string;
 }
 
-/** Give every relationship a separate port, horizontal track, and column lane. */
+function flattenNodes(nodes: LayoutNode[]): LayoutNode[] {
+  return nodes.flatMap(node => [node, ...flattenNodes(node.children)]);
+}
+
+function cleanPolyline(raw: Array<{ x: number; y: number }>) {
+  const points: Array<{ x: number; y: number }> = [];
+  for (const point of raw) {
+    const last = points[points.length - 1];
+    if (last && Math.abs(last.x - point.x) < 0.01 && Math.abs(last.y - point.y) < 0.01) continue;
+    points.push(point);
+  }
+  return points;
+}
+
+/** Pick the free vertical corridor closest to the preferred column lane. */
+function safeLaneX(preferred: number, yStart: number, yEnd: number, cards: LayoutNode[], gap: number) {
+  const blocked = cards
+    .filter(card => card.y < yEnd - 0.5 && card.y + card.height > yStart + 0.5)
+    .map(card => [card.x, card.x + card.width] as [number, number])
+    .sort((a, b) => a[0] - b[0]);
+  const merged: Array<[number, number]> = [];
+  for (const [start, end] of blocked) {
+    const last = merged[merged.length - 1];
+    if (last && start <= last[1] + 0.01) last[1] = Math.max(last[1], end);
+    else merged.push([start, end]);
+  }
+  if (!merged.some(([start, end]) => preferred > start - 1 && preferred < end + 1)) return preferred;
+  const margin = Math.min(4, gap / 8);
+  let best = preferred;
+  let bestDistance = Infinity;
+  const consider = (start: number, end: number) => {
+    if (end - start < margin * 2) return;
+    const candidate = Math.min(Math.max(preferred, start + margin), end - margin);
+    const distance = Math.abs(candidate - preferred);
+    if (distance < bestDistance) { best = candidate; bestDistance = distance; }
+  };
+  let cursor = -Infinity;
+  for (const [start, end] of merged) { consider(cursor, start); cursor = Math.max(cursor, end); }
+  consider(cursor, Infinity);
+  return best;
+}
+
+/** Draw one centered trunk and shared bus per parent, with top-center child drops. */
 export function routeReportingEdges(roots: LayoutNode[], gap: number): ReportingRoute[] {
   const routes: ReportingRoute[] = [];
+  const cards = flattenNodes(roots);
+  const push = (parent: LayoutNode, child: LayoutNode, raw: Array<{ x: number; y: number }>) => {
+    const points = cleanPolyline(raw);
+    routes.push({ parent, child, points, path: points.map((point, i) => `${i ? "L" : "M"} ${point.x} ${point.y}`).join(" ") });
+  };
   const visit = (parent: LayoutNode) => {
-    const columns = new Map<number, LayoutNode[]>();
-    for (const child of parent.children) {
-      const column = columns.get(child.x) ?? [];
-      column.push(child);
-      columns.set(child.x, column);
-    }
-    const lanes: Array<{ child: LayoutNode; x: number; port: number }> = [];
-    for (const column of columns.values()) {
-      column.sort((a, b) => a.y - b.y);
-      column.forEach((child, row) => lanes.push({
-        child, x: child.x - gap * (row + 1) / (column.length + 1), port: 0,
-      }));
-    }
-    lanes.sort((a, b) => a.x - b.x);
-    lanes.forEach((lane, index) => {
-      lane.port = parent.x + gap / 2 + (parent.width - gap) * (index + 1) / (lanes.length + 1);
-    });
-    const left = lanes.filter(lane => lane.x < lane.port);
-    const right = lanes.filter(lane => lane.x >= lane.port).reverse();
-    const tracks = [...left, ...right];
+    const children = parent.children;
+    if (!children.length) return;
+    const trunkX = parent.x + parent.width / 2;
     const bottom = parent.y + parent.height;
-    const firstRow = Math.min(...parent.children.map(child => child.y));
-    tracks.forEach((lane, index) => {
-      const trackY = bottom + (firstRow - bottom) * (index + 1) / (tracks.length + 1);
-      const endY = lane.child.y + lane.child.height / 2;
-      const points = [
-        { x: lane.port, y: bottom }, { x: lane.port, y: trackY },
-        { x: lane.x, y: trackY }, { x: lane.x, y: endY }, { x: lane.child.x, y: endY },
-      ];
-      routes.push({ parent, child: lane.child, points, path: points.map((point, i) => `${i ? "L" : "M"} ${point.x} ${point.y}`).join(" ") });
-    });
-    parent.children.forEach(visit);
+    const firstRow = Math.min(...children.map(child => child.y));
+    const busY = bottom + (firstRow - bottom) / 2;
+    const elbow = Math.min(12, gap / 2, Math.max(2, (firstRow - bottom) / 2 - 1));
+    const singleRow = new Set(children.map(child => Math.round(child.y * 100) / 100)).size === 1;
+    if (singleRow) {
+      for (const child of children) {
+        const childX = child.x + child.width / 2;
+        push(parent, child, Math.abs(childX - trunkX) < 0.01
+          ? [{ x: trunkX, y: bottom }, { x: childX, y: child.y }]
+          : [{ x: trunkX, y: bottom }, { x: trunkX, y: busY }, { x: childX, y: busY }, { x: childX, y: child.y }]);
+      }
+    } else {
+      // Wrapped rows share a column lane; keep the lane outside every card.
+      const columns = new Map<number, LayoutNode[]>();
+      for (const child of children) {
+        const key = Math.round(child.x * 100) / 100;
+        const column = columns.get(key) ?? [];
+        column.push(child);
+        columns.set(key, column);
+      }
+      for (const [columnX, column] of [...columns.entries()].sort((a, b) => a[0] - b[0])) {
+        const entryYs = column.map(child => child.y - elbow);
+        const laneX = safeLaneX(columnX - gap / 2, busY, Math.max(...entryYs), cards, gap);
+        column.forEach((child, index) => {
+          const childX = child.x + child.width / 2;
+          const entryY = entryYs[index];
+          push(parent, child, [
+            { x: trunkX, y: bottom }, { x: trunkX, y: busY }, { x: laneX, y: busY },
+            { x: laneX, y: entryY }, { x: childX, y: entryY }, { x: childX, y: child.y },
+          ]);
+        });
+      }
+    }
+    children.forEach(visit);
   };
   roots.forEach(visit);
   return routes;

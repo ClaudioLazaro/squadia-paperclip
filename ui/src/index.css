@@ -7708,7 +7708,7 @@ html[data-design-proposal] .agent-markdown-name-field [data-slot="input"],
   --org-badge-slot-height: 16px;
   --org-badge-rule: 1px solid color-mix(in oklab, var(--foreground) 5%, transparent);
   --org-task-height: 32px;
-  --org-report-line: color-mix(in oklab, var(--foreground) 22%, transparent);
+  --org-report-line: color-mix(in oklab, var(--foreground) 22%, var(--background));
   --org-task-line: color-mix(in oklab, var(--foreground) 35%, transparent);
 }
 .org-chart-agent-card { padding: calc(var(--spacing) * 4); }
@@ -7747,7 +7747,7 @@ html[data-design-proposal] .agent-markdown-name-field [data-slot="input"],
 .org-chart-agent-card[data-leader="false"] :is(.org-card-title, .org-card-model) { font-size: var(--org-member-detail-size); line-height: var(--org-member-detail-leading); }
 .org-chart-agent-card[data-leader="false"] .org-card-model { grid-column: 1; grid-row: 3; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; text-align: left; }
 .org-chart-agent-card[data-leader="false"] .org-card-model-mark, .org-chart-agent-card[data-leader="false"] .org-card-model-mark > :is(img, svg) { width: var(--text-xs); height: var(--text-xs); }
-.org-reporting-edge { stroke: var(--org-report-line); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.org-reporting-edge { stroke: var(--org-report-line); stroke-width: 1.5; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
 .org-task-edge { stroke: var(--org-task-line); stroke-width: 1; stroke-dasharray: 4 5; vector-effect: non-scaling-stroke; }
 .org-task-label { background: var(--background); }
 .org-task-legend { max-width: 32ch; }
