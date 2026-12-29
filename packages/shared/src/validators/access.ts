@@ -165,9 +165,11 @@ export const searchAdminUsersQuerySchema = z.object({
 export type SearchAdminUsersQuery = z.infer<typeof searchAdminUsersQuerySchema>;
 
 const profileImageAssetPathPattern = /^\/api\/assets\/[^/?#]+\/content(?:\?[^#]*)?(?:#.*)?$/;
+const profileImageStaticAssetPathPattern = /^\/brands\/[a-zA-Z0-9/_-]+\.(?:svg|png|jpe?g|webp|gif)$/;
 
 function isValidProfileImage(value: string): boolean {
   if (profileImageAssetPathPattern.test(value)) return true;
+  if (profileImageStaticAssetPathPattern.test(value)) return true;
 
   try {
     const url = new URL(value);

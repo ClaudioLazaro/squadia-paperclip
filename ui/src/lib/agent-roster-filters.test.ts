@@ -95,7 +95,7 @@ describe("agent roster filters", () => {
     expect(byAgentId.get("pending")?.model.label).toBe("Not available yet");
     expect(options.connection.map(c => c.label)).toEqual(["Connection pool", "Local credentials", "Managed externally", "Not configured", "Responsible user's default"]);
     expect(options.model.map(m => m.label)).toEqual(["Harness default", "Not available yet"]);
-    expect(options.createdBy.map(c => c.label)).toEqual(["Alice", "Former member", "Local user", "Unknown"]);
+    expect(options.createdBy.map(c => c.label)).toEqual(["Alice", "Former member", "SquadIA", "Unknown"]);
     expect(byAgentId.has("hidden")).toBe(false);
     expect(byAgentId.has("approval")).toBe(false);
     expect(options.status.map(s => s.value)).toEqual(["idle", "paused"]);

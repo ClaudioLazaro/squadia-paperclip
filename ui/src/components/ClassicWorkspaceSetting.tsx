@@ -32,7 +32,7 @@ export function ClassicWorkspaceSetting() {
         Off by default. Turn it off to return to Coordinator. Your work and your teammates’ settings stay the same.
       </p>
       {workspace.userId === "local-board" && (
-        <p className="text-xs">This local instance uses the shared Local user identity.</p>
+        <p className="text-xs">This local instance uses the shared SquadIA identity.</p>
       )}
       {workspace.isSaving && <p role="status" className="mt-3 text-sm text-muted-foreground">Saving your workspace…</p>}
       {!workspace.loaded && <p role="status" className="mt-3 text-sm text-muted-foreground">Loading your preference…</p>}

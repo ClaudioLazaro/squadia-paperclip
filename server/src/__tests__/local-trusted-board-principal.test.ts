@@ -88,6 +88,19 @@ function createConcurrentRaceDb(companyIds: string[]) {
         },
       };
     },
+    update(table: unknown) {
+      return {
+        set(values: Record<string, unknown>) {
+          return {
+            async where() {
+              if (table !== authUsers) throw new Error(`unexpected update table: ${String(table)}`);
+              const current = users.get("local-board");
+              if (current) users.set("local-board", { ...current, ...values });
+            },
+          };
+        },
+      };
+    },
     insert(table: unknown) {
       return {
         values(values: Record<string, unknown>) {
@@ -129,3 +142,66 @@ describe("ensureLocalTrustedBoardPrincipal", () => {
     expect(race.memberships.size).toBe(1);
   });
 });
+
+function createExistingUserDb(existing: { id: string; name: string | null; image: string | null }) {
+  const updates: Array<Record<string, unknown>> = [];
+  const db = {
+    select() {
+      return {
+        from(table: unknown) {
+          if (table === companies) return Promise.resolve([]);
+          return {
+            async where() {
+              if (table === authUsers) return [existing];
+              if (table === instanceUserRoles) return [{ id: "role-1" }];
+              return [];
+            },
+          };
+        },
+      };
+    },
+    update(table: unknown) {
+      return {
+        set(values: Record<string, unknown>) {
+          return {
+            async where() {
+              if (table !== authUsers) throw new Error(`unexpected update table: ${String(table)}`);
+              updates.push(values);
+            },
+          };
+        },
+      };
+    },
+    insert() {
+      throw new Error("unexpected insert for existing local board user");
+    },
+  };
+  return { db, updates };
+}
+
+describe("ensureLocalTrustedBoardPrincipal profile defaults", () => {
+  it("migrates the legacy local board name and avatar to SquadIA defaults", async () => {
+    const legacy = createExistingUserDb({ id: "local-board", name: "Local user", image: null });
+
+    await ensureLocalTrustedBoardPrincipal(legacy.db);
+
+    expect(legacy.updates).toHaveLength(1);
+    expect(legacy.updates[0]).toMatchObject({
+      name: "SquadIA",
+      image: "/brands/squadia/app-icon.svg",
+    });
+  });
+
+  it("keeps a customized local board name and avatar", async () => {
+    const customized = createExistingUserDb({
+      id: "local-board",
+      name: "Maya Chen",
+      image: "/api/assets/custom-avatar/content",
+    });
+
+    await ensureLocalTrustedBoardPrincipal(customized.db);
+
+    expect(customized.updates).toHaveLength(0);
+  });
+});
+

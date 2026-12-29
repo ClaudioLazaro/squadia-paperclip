@@ -347,15 +347,16 @@ function initializeRuntimeConfigConsumers(config: ReturnType<typeof loadConfig>)
 
 const LOCAL_BOARD_USER_ID = "local-board";
 const LOCAL_BOARD_USER_EMAIL = "local@paperclip.local";
-const LOCAL_BOARD_USER_NAME = "Local user";
+const LOCAL_BOARD_USER_NAME = "SquadIA";
+const LOCAL_BOARD_USER_IMAGE = "/brands/squadia/app-icon.svg";
 
 export async function ensureLocalTrustedBoardPrincipal(db: any): Promise<void> {
   const now = new Date();
   const existingUser = await db
-    .select({ id: authUsers.id })
+    .select({ id: authUsers.id, name: authUsers.name, image: authUsers.image })
     .from(authUsers)
     .where(eq(authUsers.id, LOCAL_BOARD_USER_ID))
-    .then((rows: Array<{ id: string }>) => rows[0] ?? null);
+    .then((rows: Array<{ id: string; name: string | null; image: string | null }>) => rows[0] ?? null);
 
   if (!existingUser) {
     await db.insert(authUsers).values({
@@ -363,10 +364,25 @@ export async function ensureLocalTrustedBoardPrincipal(db: any): Promise<void> {
       name: LOCAL_BOARD_USER_NAME,
       email: LOCAL_BOARD_USER_EMAIL,
       emailVerified: true,
-      image: null,
+      image: LOCAL_BOARD_USER_IMAGE,
       createdAt: now,
       updatedAt: now,
     }).onConflictDoNothing();
+  } else {
+    const legacyNames = ["", "Board", "Local Board", "Local user"];
+    const nextName = legacyNames.includes((existingUser.name ?? "").trim())
+      ? LOCAL_BOARD_USER_NAME
+      : existingUser.name;
+    const nextImage = existingUser.image && existingUser.image.trim().length > 0
+      ? existingUser.image
+      : LOCAL_BOARD_USER_IMAGE;
+    if (nextName !== existingUser.name || nextImage !== existingUser.image) {
+      await db.update(authUsers).set({
+        name: nextName,
+        image: nextImage,
+        updatedAt: now,
+      }).where(eq(authUsers.id, LOCAL_BOARD_USER_ID));
+    }
   }
 
   const role = await db

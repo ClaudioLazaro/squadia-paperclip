@@ -13,7 +13,7 @@ type CompanyUserRecord = Pick<CompanyMember, "principalId" | "status" | "user">
   | CompanyUserDirectoryEntry;
 
 function fallbackUserLabel(userId: string): string {
-  if (userId === "local-board") return "Local user";
+  if (userId === "local-board") return "SquadIA";
   return userId.slice(0, 5);
 }
 
@@ -49,9 +49,10 @@ export function buildCompanyUserProfileMap(
 ): Map<string, CompanyUserProfile> {
   const profiles = new Map<string, CompanyUserProfile>();
   for (const member of members ?? []) {
-    profiles.set(member.principalId, {
+    const principalId = member.principalId;
+    profiles.set(principalId, {
       label: baseMemberLabel(member),
-      image: member.user?.image ?? null,
+      image: member.user?.image ?? (principalId === "local-board" ? "/brands/squadia/app-icon.svg" : null),
     });
   }
   return profiles;

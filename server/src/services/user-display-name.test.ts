@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { userDisplayName } from "./user-display-name.js";
 
 describe("userDisplayName", () => {
-  it.each(["Board", "Local Board"])("recognizes the generated local name %s", (name) => {
-    expect(userDisplayName("local-board", name)).toBe("Local user");
+  it.each(["Board", "Local Board", "Local user"])("recognizes the generated local name %s", (name) => {
+    expect(userDisplayName("local-board", name)).toBe("SquadIA");
     expect(userDisplayName("another-user", name)).toBe(name);
   });
 

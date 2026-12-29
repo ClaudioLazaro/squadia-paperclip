@@ -52,9 +52,9 @@ describe("resolveActorLabel", () => {
     expect(resolveActorLabel("user-1", new Map([["user-1", "Dotta"]]))).toBe("Dotta");
   });
 
-  it("falls back to 'Local user' for the local board principal", () => {
-    expect(resolveActorLabel("local-board", new Map())).toBe("Local user");
-    expect(resolveActorLabel("local-board", undefined)).toBe("Local user");
+  it("falls back to 'SquadIA' for the local board principal", () => {
+    expect(resolveActorLabel("local-board", new Map())).toBe("SquadIA");
+    expect(resolveActorLabel("local-board", undefined)).toBe("SquadIA");
   });
 
   it("falls back to 'Someone' for an unknown actor", () => {

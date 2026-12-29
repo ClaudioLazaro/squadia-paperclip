@@ -55,10 +55,10 @@ describe("resolveAgentCreatorProfile", () => {
     });
   });
 
-  it("falls back to Local user for local-board when absent from directory", () => {
+  it("falls back to SquadIA for local-board when absent from directory", () => {
     expect(resolveAgentCreatorProfile("local-board", profiles, true)).toEqual({
-      label: "Local user",
-      avatarUrl: null,
+      label: "SquadIA",
+      avatarUrl: "/brands/squadia/app-icon.svg",
     });
   });
 

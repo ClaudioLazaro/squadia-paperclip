@@ -90,6 +90,29 @@ describe("currentUserProfileSchema", () => {
     expect(result.success && result.data.email).toBe(null);
   });
 
+  it("accepts bundled brand asset paths as profile images", () => {
+    const result = currentUserProfileSchema.safeParse({
+      id: "local-board",
+      email: "local@paperclip.local",
+      name: "SquadIA",
+      image: "/brands/squadia/app-icon.svg",
+    });
+    expect(result.success).toBe(true);
+    expect(result.success && result.data.image).toBe("/brands/squadia/app-icon.svg");
+  });
+
+  it("rejects unsafe or non-image static asset profile paths", () => {
+    for (const image of ["/brands/../secret.svg", "/brands/squadia/app-icon.js", "/etc/passwd.svg"]) {
+      const result = currentUserProfileSchema.safeParse({
+        id: "u1",
+        email: "a@b.com",
+        name: "Jane",
+        image,
+      });
+      expect(result.success).toBe(false);
+    }
+  });
+
   it("still rejects a malformed non-empty email", () => {
     const result = currentUserProfileSchema.safeParse({
       id: "u1",

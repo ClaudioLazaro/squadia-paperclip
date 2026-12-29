@@ -69,7 +69,7 @@ function useRevisionAuthor(agent: AgentDetailRecord, companyId: string | undefin
       const entry = directoryQuery.data?.users.find((candidate) => candidate.principalId === revision.createdByUserId);
       const label = entry?.user?.name?.trim() || entry?.user?.email;
       if (label) return label;
-      if (revision.createdByUserId === "local-board") return "Local user";
+      if (revision.createdByUserId === "local-board") return "SquadIA";
       return directoryQuery.isPending ? "Loading…" : "Former member";
     }
     return "Unknown";

@@ -51,7 +51,7 @@ export function resolveDocumentRevisionActor(
       name:
         profile?.label ??
         (revision.createdByUserId === "local-board"
-          ? "Local user"
+          ? "SquadIA"
           : revision.createdByUserId.slice(0, 8)),
       imageUrl: profile?.image ?? null,
     };

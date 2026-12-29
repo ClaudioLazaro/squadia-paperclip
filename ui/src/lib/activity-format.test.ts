@@ -57,8 +57,8 @@ describe("activity formatting", () => {
       ],
     };
 
-    expect(formatActivityVerb("issue.approvers_updated", details)).toBe("removed approver Local user from");
-    expect(formatIssueActivityAction("issue.approvers_updated", details)).toBe("removed approver Local user");
+    expect(formatActivityVerb("issue.approvers_updated", details)).toBe("removed approver SquadIA from");
+    expect(formatIssueActivityAction("issue.approvers_updated", details)).toBe("removed approver SquadIA");
   });
 
   it("falls back to updated wording when reviewers are both added and removed", () => {

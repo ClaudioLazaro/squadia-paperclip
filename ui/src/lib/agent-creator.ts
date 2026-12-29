@@ -43,7 +43,7 @@ export function resolveAgentCreatorProfile(
     return { label: profile.label, avatarUrl: profile.image };
   }
   if (createdByUserId === LOCAL_BOARD_USER_ID) {
-    return { label: "Local user", avatarUrl: null };
+    return { label: "SquadIA", avatarUrl: "/brands/squadia/app-icon.svg" };
   }
   if (!directoryLoaded) return null;
   return { label: "Former member", avatarUrl: null, isFormerMember: true };

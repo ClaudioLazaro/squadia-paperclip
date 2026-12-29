@@ -1338,7 +1338,7 @@ function StreamlinedInbox({
     if (currentUserId) {
       options.set(`user:${currentUserId}`, {
         id: `user:${currentUserId}`,
-        label: currentUserId === "local-board" ? "Local user" : "Me",
+        label: currentUserId === "local-board" ? "SquadIA" : "Me",
         kind: "user",
         searchText: currentUserId === "local-board" ? "board me human local-board" : `me user human ${currentUserId}`,
       });

@@ -361,7 +361,7 @@ export function actorMiddleware(db: Db, opts: ActorMiddlewareOptions): RequestHa
         ? {
             type: "board",
             userId: "local-board",
-            userName: "Local user",
+            userName: "SquadIA",
             userEmail: null,
             isInstanceAdmin: true,
             source: "local_implicit",

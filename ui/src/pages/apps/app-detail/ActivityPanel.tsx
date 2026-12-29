@@ -153,7 +153,7 @@ export function resolveActorLabel(
   if (actorId) {
     const label = userLabelById?.get(actorId);
     if (label) return label;
-    if (actorId === "local-board") return "Local user";
+    if (actorId === "local-board") return "SquadIA";
   }
   return "Someone";
 }

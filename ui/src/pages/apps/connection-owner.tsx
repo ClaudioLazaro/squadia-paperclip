@@ -11,7 +11,7 @@ export function connectionOwnerProfile(
 ): ConnectionOwnerProfile | null {
   if (!connection.createdByUserId) return null;
   return profiles.get(connection.createdByUserId) ?? {
-    label: connection.createdByUserId === "local-board" ? "Local user" : "User",
+    label: connection.createdByUserId === "local-board" ? "SquadIA" : "User",
     image: null,
   };
 }

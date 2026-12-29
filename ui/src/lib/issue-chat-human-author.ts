@@ -24,7 +24,7 @@ export function resolveIssueChatHumanAuthor(args: {
       trimmedActorProfile ||
       profile?.label?.trim() ||
       authorName?.trim() ||
-      (authorUserId === "local-board" ? "Local user" : isCurrentUser ? "You" : "User"),
+      (authorUserId === "local-board" ? "SquadIA" : isCurrentUser ? "You" : "User"),
     avatarUrl: trimmedActorProfile ? null : (profile?.image ?? null),
   };
 }

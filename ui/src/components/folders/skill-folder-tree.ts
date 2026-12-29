@@ -188,7 +188,7 @@ export function skillFolderPathDisplayFallback(folderPath: string | null | undef
   const labels = segments.map(humanizeFolderPathSegment);
   if (root === "my") {
     labels[0] = "My Skills";
-    if (segments[1] === "local-board") labels[1] = "Local user";
+    if (segments[1] === "local-board") labels[1] = "SquadIA";
   } else if (root === "projects") labels[0] = "Projects";
   else if (root === "bundled") labels[0] = "Bundled";
   else labels.unshift("Organization");

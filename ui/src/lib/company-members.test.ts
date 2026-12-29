@@ -31,7 +31,7 @@ describe("company-members helpers", () => {
     ]);
 
     expect(labels.get("user-1")).toBe("Taylor");
-    expect(labels.get("local-board")).toBe("Local user");
+    expect(labels.get("local-board")).toBe("SquadIA");
   });
 
   it("builds user profiles with labels and avatars", () => {
@@ -48,8 +48,8 @@ describe("company-members helpers", () => {
       image: "https://example.com/taylor.png",
     });
     expect(profiles.get("local-board")).toEqual({
-      label: "Local user",
-      image: null,
+      label: "SquadIA",
+      image: "/brands/squadia/app-icon.svg",
     });
   });
 

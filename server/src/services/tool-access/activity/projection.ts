@@ -106,7 +106,7 @@ export function toToolCallEvent(
 }
 
 export function userFallbackName(userId: string): string {
-  if (userId === "local-board") return "Local user";
+  if (userId === "local-board") return "SquadIA";
   return userId;
 }
 
