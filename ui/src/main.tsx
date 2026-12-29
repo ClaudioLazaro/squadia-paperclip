@@ -48,6 +48,7 @@ import {
 import "@mdxeditor/editor/style.css";
 import "./index.css";
 import "./squadia-brand.css";
+import { installDomTranslator } from "./i18n/dom-translator";
 
 captureLocalOperatorToken();
 installLocalOperatorFetch();
@@ -161,6 +162,8 @@ function CompanyLinkPreviews({ children }: { children: React.ReactNode }) {
 
 const rootElement = document.getElementById("root");
 if (!rootElement) throw new Error("Paperclip root element is missing");
+
+installDomTranslator();
 
 getOrCreatePaperclipReactRoot(window, rootElement).render(
   <StrictMode>
