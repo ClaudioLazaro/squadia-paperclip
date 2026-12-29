@@ -10,7 +10,7 @@ import { useDialogActions } from "@/context/DialogContext";
 import { useCoordinatorWorkspaceEnabled } from "@/hooks/useCoordinatorWorkspaceEnabled";
 import { prefetchInboxMineIssues } from "@/hooks/useInboxMineIssues";
 import { loadTaskListView, taskListViewStorageKey } from "@/lib/task-list-views";
-import { DEFAULT_TASK_VIEW, ORGANIZATION_SCOPED_PARAMS, normalizeTaskViewKey, resolveInitialTaskView, taskView, type TaskViewKey } from "@/lib/task-views";
+import { COORDINATOR_TASK_VIEW_PREFIX, DEFAULT_TASK_VIEW, ORGANIZATION_SCOPED_PARAMS, normalizeTaskViewKey, resolveInitialTaskView, taskView, type TaskViewKey } from "@/lib/task-views";
 import { Navigate, useLocation, useNavigate, useSearchParams } from "@/lib/router";
 import { Inbox } from "./Inbox";
 
@@ -20,8 +20,13 @@ function loadView(key: string, userId: string | null): TaskViewKey {
   try {
     const saved = normalizeTaskViewKey(localStorage.getItem(key));
     if (saved) return saved;
-    const previous = userId ? loadTaskListView(taskListViewStorageKey("coordinator", userId), undefined, "inbox") : DEFAULT_TASK_VIEW;
-    return previous === "inbox" ? "mine" : previous === "blocked" ? "needs_attention" : previous;
+    if (userId) {
+      const previous = loadTaskListView(taskListViewStorageKey("coordinator", userId), undefined, "inbox");
+      if (previous === "unread" || previous === "all") return previous;
+      if (previous === "blocked") return "needs_attention";
+      // Legacy v1 "inbox" was the auto-saved Mine default; new workspaces open Active.
+    }
+    return DEFAULT_TASK_VIEW;
   } catch {
     return DEFAULT_TASK_VIEW;
   }
@@ -44,7 +49,7 @@ export function CoordinatorTaskViews() {
       navigate(`/issues?view=${next}`);
     });
   }, [navigate]);
-  const key = JSON.stringify(["paperclip:coordinator-task-view:v2", selectedCompanyId, userId]);
+  const key = JSON.stringify([COORDINATOR_TASK_VIEW_PREFIX, selectedCompanyId, userId]);
   const [preference, setPreference] = useState(() => ({ key, view: loadView(key, userId) }));
   const savedView = preference.key === key ? preference.view : loadView(key, userId);
   const requested = params.get("view") === "inbox" ? "mine" : params.get("view");

@@ -300,7 +300,7 @@ describe("useInboxMinePrefetchHandlers & TaskViewsMenu hover dwell", () => {
       coordinatorWorkspaceEnabled: true,
     });
     window.localStorage.setItem(
-      JSON.stringify(["paperclip:coordinator-task-view:v2", "company-1", "user-1"]),
+      JSON.stringify(["paperclip:coordinator-task-view:v3", "company-1", "user-1"]),
       "mine",
     );
     const tasksProbe = mountPrefetchHandlers(client, "company-1", { userId: "user-1", target: "issues" });
@@ -311,7 +311,7 @@ describe("useInboxMinePrefetchHandlers & TaskViewsMenu hover dwell", () => {
       tasksProbe.unmount();
     }
 
-    // New user in Coordinator workspace (no saved view) defaults to Mine and prefetches /inbox/mine.
+    // New users in a Coordinator workspace default to Active (not Mine), so hovering Tasks does not fetch /inbox/mine.
     window.localStorage.clear();
     const newUserClient = new QueryClient();
     newUserClient.setQueryData(queryKeys.workspacePreferences.mine("user-2"), {
@@ -321,7 +321,8 @@ describe("useInboxMinePrefetchHandlers & TaskViewsMenu hover dwell", () => {
     const newUserProbe = mountPrefetchHandlers(newUserClient, "company-1", { userId: "user-2", target: "issues" });
     try {
       newUserProbe.handlers().onMouseEnter?.({} as never);
-      await vi.waitFor(() => expect(mineSpy).toHaveBeenCalledTimes(2));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(mineSpy).toHaveBeenCalledTimes(1);
     } finally {
       newUserProbe.unmount();
     }
@@ -331,7 +332,7 @@ describe("useInboxMinePrefetchHandlers & TaskViewsMenu hover dwell", () => {
     const inboxProbe = mountPrefetchHandlers(client2, "company-1", { userId: "user-1", target: "inbox" });
     try {
       inboxProbe.handlers().onMouseEnter?.({} as never);
-      await vi.waitFor(() => expect(mineSpy).toHaveBeenCalledTimes(3));
+      await vi.waitFor(() => expect(mineSpy).toHaveBeenCalledTimes(2));
     } finally {
       inboxProbe.unmount();
     }

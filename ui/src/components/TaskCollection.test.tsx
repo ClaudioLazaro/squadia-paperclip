@@ -253,7 +253,7 @@ describe("TaskCollection", () => {
     });
   });
 
-  it("hides agent-created tasks by default and honors persisted showAgentCreatedTasks preference", async () => {
+  it("shows agent-created tasks by default and honors persisted showAgentCreatedTasks preference", async () => {
     const issues = [
       makeIssue({ id: "human-1", title: "Human created task", createdByUserId: "user-1", createdByAgentId: null }),
       makeIssue({ id: "agent-1", title: "Agent created task", createdByUserId: null, createdByAgentId: "agent-1" }),
@@ -268,6 +268,16 @@ describe("TaskCollection", () => {
         issues={issues}
         onUpdateIssue={vi.fn()}
       />,
+    );
+    await flush();
+
+    expect(container.textContent).toContain("Human created task");
+    expect(container.textContent).toContain("Agent created task");
+
+    // SquadIA delegates work between agents; hiding agent-created tasks is opt-in.
+    saveTaskCollectionPreferences(
+      { companyId: COMPANY_ID, collectionKey: "paperclip:project-issues-view" },
+      { viewState: { showAgentCreatedTasks: false }, columns: [] },
     );
     await flush();
 
@@ -420,6 +430,11 @@ describe("TaskCollection", () => {
     });
 
     const liveIds = new Set(["parent-0", "parent-1"]);
+    // Explicitly opt out of agent-created tasks to exercise bounded hierarchy reads.
+    saveTaskCollectionPreferences(
+      { companyId: COMPANY_ID, collectionKey: "paperclip:project-issues-view" },
+      { viewState: { showAgentCreatedTasks: false }, columns: [] },
+    );
     render(
       <TaskCollection
         companyId={COMPANY_ID}
@@ -463,7 +478,7 @@ describe("TaskCollection", () => {
     expect(container.querySelectorAll('[data-testid="board-card"]')).toHaveLength(150);
     expect(mocks.lastKanbanProps?.liveIssueIds).toBe(liveIds);
 
-    // Enabling showAgentCreatedTasks reveals all 250 tasks on the board without extra listCompact calls.
+    // Enabling showAgentCreatedTasks again reveals all 250 tasks on the board without extra listCompact calls.
     const callsBeforeToggle = listCompactCalls;
     saveTaskCollectionPreferences(
       { companyId: COMPANY_ID, collectionKey: "paperclip:project-issues-view" },

@@ -78,10 +78,10 @@ const VIEWS_BY_KEY = new Map<TaskViewKey, TaskView>(
   TASK_VIEW_GROUPS.flatMap((group) => group.views.map((view) => [view.key, view] as const)),
 );
 
-export const DEFAULT_TASK_VIEW: TaskViewKey = "mine";
+export const DEFAULT_TASK_VIEW: TaskViewKey = "active";
 export const TASK_VIEW_PARAM = "view";
 export const TASK_LAST_VIEW_KEY = "paperclip:tasks:last-view";
-export const COORDINATOR_TASK_VIEW_V2_PREFIX = "paperclip:coordinator-task-view:v2";
+export const COORDINATOR_TASK_VIEW_PREFIX = "paperclip:coordinator-task-view:v3";
 export const COORDINATOR_LEGACY_TASK_LIST_VIEW_PREFIX = "paperclip:task-list-view:v1:coordinator:";
 export const SELECTED_COMPANY_STORAGE_KEY = "paperclip.selectedCompanyId";
 export const TASKS_BARE_ROUTE_CONTEXT_KEY = "paperclip:tasks:bare-route-context:v1";
@@ -190,7 +190,7 @@ export interface MineRouteEvaluationConstants {
   defaultView: TaskViewKey;
   viewParam: string;
   lastViewKey: string;
-  v2Prefix: string;
+  coordinatorViewPrefix: string;
   v1Prefix: string;
   selectedCompanyKey: string;
   bareRouteContextKey: string;
@@ -203,7 +203,7 @@ export const MINE_ROUTE_EVALUATION_CONSTANTS: MineRouteEvaluationConstants = {
   defaultView: DEFAULT_TASK_VIEW,
   viewParam: TASK_VIEW_PARAM,
   lastViewKey: TASK_LAST_VIEW_KEY,
-  v2Prefix: COORDINATOR_TASK_VIEW_V2_PREFIX,
+  coordinatorViewPrefix: COORDINATOR_TASK_VIEW_PREFIX,
   v1Prefix: COORDINATOR_LEGACY_TASK_LIST_VIEW_PREFIX,
   selectedCompanyKey: SELECTED_COMPANY_STORAGE_KEY,
   bareRouteContextKey: TASKS_BARE_ROUTE_CONTEXT_KEY,
@@ -255,7 +255,8 @@ export function evaluateMineRouteDecision(
   const normalizeKey = (value: string | null | undefined): TaskViewKey | null =>
     typeof value === "string" && validViews.has(value) ? (value as TaskViewKey) : null;
   const mapLegacyKey = (value: string | null | undefined): TaskViewKey | null => {
-    if (value === "inbox") return "mine";
+    // Legacy coordinator v1 "inbox" was the auto-saved default; let the new default win.
+    if (value === "inbox") return null;
     if (value === "blocked") return "needs_attention";
     if (value === "unread" || value === "all") return value;
     return null;
@@ -335,8 +336,8 @@ export function evaluateMineRouteDecision(
       } else if (mode === "coordinator" && effectiveUserId) {
         let resolved: TaskViewKey | null = null;
         if (effectiveCompanyId) {
-          const v2Key = JSON.stringify([constants.v2Prefix, effectiveCompanyId, effectiveUserId]);
-          resolved = normalizeKey(storage.getItem(v2Key));
+          const coordinatorKey = JSON.stringify([constants.coordinatorViewPrefix, effectiveCompanyId, effectiveUserId]);
+          resolved = normalizeKey(storage.getItem(coordinatorKey));
         }
         if (!resolved) {
           const legacyKey = constants.v1Prefix + encodeURIComponent(effectiveUserId);
@@ -398,7 +399,7 @@ export function evaluateMineRouteDecision(
 /**
  * Resolves which view a bare `/issues` or `/tasks` navigation will land on from
  * stored preferences when the active workspace mode and viewer are known
- * (defaulting to `DEFAULT_TASK_VIEW` (`"mine"`) when no preference is stored
+ * (defaulting to `DEFAULT_TASK_VIEW` (`"active"`) when no preference is stored
  * for an active Coordinator or Streamlined workspace), failing closed to
  * `"all"` when the workspace mode is inactive, organization-only, or unknown.
  */

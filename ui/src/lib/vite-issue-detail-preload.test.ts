@@ -150,7 +150,7 @@ const STREAMLINED_MINE_STORAGE = {
 const COORDINATOR_MINE_STORAGE = {
   [TASKS_BARE_ROUTE_CONTEXT_KEY]: JSON.stringify({ userId: "user-1", mode: "coordinator" }),
   "paperclip.selectedCompanyId": "comp-1",
-  [JSON.stringify(["paperclip:coordinator-task-view:v2", "comp-1", "user-1"])]: "mine",
+  [JSON.stringify(["paperclip:coordinator-task-view:v3", "comp-1", "user-1"])]: "mine",
 };
 
 it.each([
@@ -160,13 +160,7 @@ it.each([
   ["/ACME/issues", "", {
     [TASKS_BARE_ROUTE_CONTEXT_KEY]: JSON.stringify({ userId: "user-1", mode: "coordinator" }),
     "paperclip.selectedCompanyId": "comp-1",
-  }],
-  ["/ACME/issues", "", {
-    [TASKS_BARE_ROUTE_CONTEXT_KEY]: JSON.stringify({ userId: "user-1", mode: "streamlined" }),
-  }],
-  ["/ACME/issues", "", {
-    [TASKS_BARE_ROUTE_CONTEXT_KEY]: JSON.stringify({ userId: "user-1", mode: "coordinator" }),
-    "paperclip:task-list-view:v1:coordinator:user-1": "inbox",
+    [JSON.stringify(["paperclip:coordinator-task-view:v3", "comp-1", "user-1"])]: "mine",
   }],
 ])("starts the early Mine snapshot fetch on bare %s%s when active workspace stored view resolves to Mine", (pathname, search, storageEntries) => {
   const rawPrefix = extractLikelyMineCompanyPrefix(pathname, search, { storage: makeMockStorage(storageEntries) });
@@ -189,22 +183,40 @@ it.each([
   ["/ACME/issues", "?label=bug", COORDINATOR_MINE_STORAGE],
   ["/ACME/issues", "?sortField=updated", COORDINATOR_MINE_STORAGE],
   ["/ACME/tasks", "", undefined],
+  // New workspaces default to Active (not Mine): no early /inbox/mine fetch.
+  ["/ACME/issues", "", {
+    [TASKS_BARE_ROUTE_CONTEXT_KEY]: JSON.stringify({ userId: "user-1", mode: "coordinator" }),
+    "paperclip.selectedCompanyId": "comp-1",
+  }],
+  ["/ACME/issues", "", {
+    [TASKS_BARE_ROUTE_CONTEXT_KEY]: JSON.stringify({ userId: "user-1", mode: "streamlined" }),
+  }],
+  // Legacy auto-saved defaults (v2 Mine, v1 inbox) no longer pin the workspace to Mine.
+  ["/ACME/issues", "", {
+    [TASKS_BARE_ROUTE_CONTEXT_KEY]: JSON.stringify({ userId: "user-1", mode: "coordinator" }),
+    "paperclip.selectedCompanyId": "comp-1",
+    [JSON.stringify(["paperclip:coordinator-task-view:v2", "comp-1", "user-1"])]: "mine",
+  }],
+  ["/ACME/issues", "", {
+    [TASKS_BARE_ROUTE_CONTEXT_KEY]: JSON.stringify({ userId: "user-1", mode: "coordinator" }),
+    "paperclip:task-list-view:v1:coordinator:user-1": "inbox",
+  }],
   ["/ACME/issues", "", {
     [TASKS_BARE_ROUTE_CONTEXT_KEY]: JSON.stringify({ userId: "user-1", mode: "streamlined" }),
     "paperclip.selectedCompanyId": "comp-1",
-    [JSON.stringify(["paperclip:coordinator-task-view:v2", "comp-1", "user-1"])]: "mine",
+    [JSON.stringify(["paperclip:coordinator-task-view:v3", "comp-1", "user-1"])]: "mine",
     "paperclip:tasks:last-view": "all",
   }],
   ["/ACME/issues", "", {
     [TASKS_BARE_ROUTE_CONTEXT_KEY]: JSON.stringify({ userId: "user-1", mode: "organization" }),
     "paperclip.selectedCompanyId": "comp-1",
-    [JSON.stringify(["paperclip:coordinator-task-view:v2", "comp-1", "user-1"])]: "mine",
+    [JSON.stringify(["paperclip:coordinator-task-view:v3", "comp-1", "user-1"])]: "mine",
     "paperclip:tasks:last-view": "mine",
   }],
   ["/ACME/issues", "", {
     [TASKS_BARE_ROUTE_CONTEXT_KEY]: JSON.stringify({ userId: "user-1", mode: "coordinator" }),
     "paperclip.selectedCompanyId": "comp-1",
-    [JSON.stringify(["paperclip:coordinator-task-view:v2", "comp-1", "user-1"])]: "all",
+    [JSON.stringify(["paperclip:coordinator-task-view:v3", "comp-1", "user-1"])]: "all",
     "paperclip:tasks:last-view": "mine",
   }],
   ["/ACME/issues", "?view=all", STREAMLINED_MINE_STORAGE],

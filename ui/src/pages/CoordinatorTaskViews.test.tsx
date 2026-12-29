@@ -58,7 +58,7 @@ describe("CoordinatorTaskViews redirect & view switching", () => {
     container.remove();
   });
 
-  it("redirects /TST/issues without a view param to ?view=mine for new users without hook-order errors", async () => {
+  it("redirects /TST/issues without a view param to ?view=active for new users without hook-order errors", async () => {
     await act(async () => {
       root.render(
         <QueryClientProvider client={client}>
@@ -79,12 +79,12 @@ describe("CoordinatorTaskViews redirect & view switching", () => {
       );
     });
 
-    expect(container.querySelector('[data-testid="location"]')?.textContent).toBe("/TST/issues?view=mine");
-    expect(container.querySelector('[data-testid="mock-inbox"]')?.getAttribute("data-tab")).toBe("mine");
+    expect(container.querySelector('[data-testid="location"]')?.textContent).toBe("/TST/issues?view=active");
+    expect(container.querySelector('[data-testid="mock-coordinator-tasks"]')).not.toBeNull();
   });
 
   it("preserves a saved ?view=all preference when returning to /TST/issues", async () => {
-    localStorage.setItem(JSON.stringify(["paperclip:coordinator-task-view:v2", "company-1", "user-1"]), "all");
+    localStorage.setItem(JSON.stringify(["paperclip:coordinator-task-view:v3", "company-1", "user-1"]), "all");
     await act(async () => {
       root.render(
         <QueryClientProvider client={client}>
@@ -106,6 +106,32 @@ describe("CoordinatorTaskViews redirect & view switching", () => {
     });
 
     expect(container.querySelector('[data-testid="location"]')?.textContent).toBe("/TST/issues?view=all");
+    expect(container.querySelector('[data-testid="mock-coordinator-tasks"]')).not.toBeNull();
+  });
+
+  it("ignores the legacy v2 Mine default and lands on Active", async () => {
+    localStorage.setItem(JSON.stringify(["paperclip:coordinator-task-view:v2", "company-1", "user-1"]), "mine");
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <MemoryRouter initialEntries={["/TST/issues"]}>
+            <Routes>
+              <Route
+                path="/:companyPrefix/issues"
+                element={
+                  <>
+                    <LocationDisplay />
+                    <CoordinatorTaskViews />
+                  </>
+                }
+              />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="location"]')?.textContent).toBe("/TST/issues?view=active");
     expect(container.querySelector('[data-testid="mock-coordinator-tasks"]')).not.toBeNull();
   });
 
