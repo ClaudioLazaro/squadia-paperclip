@@ -749,9 +749,49 @@ export const creativeStudioApi = {
       "GET",
       `/creative/runs/${encodeURIComponent(runId)}${queryString({ companyId })}`,
     ),
+  deleteRun: (companyId: string, runId: string) =>
+    squadiaRequest<{ runId: string; deleted: boolean }>(
+      "DELETE",
+      `/creative/runs/${encodeURIComponent(runId)}${queryString({ companyId })}`,
+    ),
   listReviews: (companyId: string, limit = 30) =>
     squadiaRequest<{ reviews: CreativeVisualReview[] }>(
       "GET",
       `/creative/reviews${queryString({ companyId, limit })}`,
+    ),
+  /**
+   * AI-first creation: a lay user describes the goal in natural language and
+   * the autonomous production pipeline (art direction → approved assets →
+   * generation when authorized → composition → render → visual review →
+   * refinement → delivery) decides the rest.
+   */
+  produce: (
+    companyId: string,
+    payload: {
+      prompt: string;
+      kind?: string;
+      quality?: "draft" | "standard" | "high" | "premium";
+      name?: string;
+      product?: string;
+      offer?: string;
+      audience?: string;
+      callToAction?: string;
+      headline?: string;
+      body?: string;
+      tone?: string;
+      mandatoryText?: string[] | string;
+      forbiddenText?: string[] | string;
+      requiresPhotorealism?: boolean;
+      authorizeSpend?: boolean;
+      providerId?: string;
+      clientId?: string;
+      campaignId?: string;
+      adjustmentOfRunId?: string;
+    },
+  ) =>
+    squadiaRequest<{ runId: string; jobId: string; name: string; kind: string; quality: string; brief: Record<string, unknown>; spec: Record<string, unknown> }>(
+      "POST",
+      "/creative/produce",
+      { companyId, ...payload },
     ),
 };

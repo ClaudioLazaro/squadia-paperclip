@@ -68,6 +68,8 @@ export interface ProductionSpec {
   kind?: StudioProjectKind;
   width?: number;
   height?: number;
+  fps?: number;
+  durationMs?: number;
   threshold?: number;
   maxAttempts?: number;
   timeoutMs?: number;
@@ -172,6 +174,18 @@ export interface ProductionPipelineRuntime {
     projectId: string | null;
   }): Promise<{ artifactId: string; filename: string; attachmentId?: string | null; workProductId?: string | null }>;
   resolveStudioSource: StudioAssetResolver;
+  /** Optional real video renderer (Skia frames + FFmpeg); used when kind === "video". */
+  renderVideo?(input: { document: StudioDocument; workDir: string; attempt: number }): Promise<{
+    outputPath: string;
+    filename: string;
+    contentType: string;
+    width: number;
+    height: number;
+    fps: number;
+    durationMs: number;
+    frames: number;
+    missingAssets: string[];
+  }>;
   remainingCostCents(run: ProductionRunRow): Promise<number>;
   usedCostCents(): Promise<number>;
 }
@@ -210,22 +224,65 @@ function asStringArray(value: unknown): string[] {
   return Array.isArray(value) ? value.map((entry) => String(entry ?? "").trim()).filter(Boolean) : [];
 }
 
+function cleanObjectiveCommand(objective: string): string {
+  let cleaned = objective.trim()
+    .replace(/^(por favor[, ]*)?(quero|preciso|gostaria de|me ajude a|pode|pode criar|vamos)\s+/i, "")
+    .replace(/^(crie|criar|cria|faça|fazer|faz|gere|gerar|gera|produza|produzir|produz|monte|montar|monta|desenhe|desenhar)\s+/i, "")
+    .replace(/^(um|uma|o|a|os|as)?\s*(anúncio|anuncio|post|postagem|story|stories|banner|carrossel|vídeo|video|reels|reel|peça|peca|arte|criativo|imagem|card)\s+(para|de|sobre|com|do|da|no|na)?\s*/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) cleaned = objective.trim();
+  return cleaned;
+}
+
+function deriveLayHeadline(objective: string, product?: string): string {
+  if (product && product.trim()) return product.trim().slice(0, 80);
+  const cleaned = cleanObjectiveCommand(objective);
+  const firstSentence = cleaned.split(/[.!?;\n]/)[0]?.trim() || cleaned;
+  const firstClause = firstSentence.split(/[,:]/)[0]?.trim() || firstSentence;
+  const source = firstClause.length >= 10 ? firstClause : firstSentence;
+  const words = source.split(/\s+/).slice(0, 8).join(" ");
+  const headline = words.length > 58 ? `${words.slice(0, 55).trimEnd()}…` : words;
+  return headline.charAt(0).toUpperCase() + headline.slice(1);
+}
+
+function deriveLayCta(text: string): string {
+  const lower = text.toLowerCase();
+  if (/agend|consulta|avalia[çc][ãa]o|reserv|marcar|sess[ãa]o|terapia|dentista|cl[íi]nica|est[ée]tica/.test(lower)) return "Agende agora";
+  if (/whats|or[çc]amento|fale conosco|falar com a gente|fale com a gente|falar comigo|contato|atendimento/.test(lower)) return "Fale conosco";
+  if (/inscrev|curso|matr[íi]cula|workshop|evento|ingresso|webinar/.test(lower)) return "Inscreva-se";
+  if (/baixe|download|ebook|guia gratuito|material gratuito/.test(lower)) return "Baixar agora";
+  if (/compr|loja|pedido|desconto|promo|oferta|frete|produto|bolsa|roupa|cal[çc]ado|t[êe]nis|kit|cole[çc][ãa]o/.test(lower)) return "Comprar agora";
+  return "Saiba mais";
+}
+
 export function normalizeProductionBrief(raw: unknown): ProductionBrief {
   const record = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+  const objective = asString(record.objective).slice(0, 4000) || asString(record.product).slice(0, 4000) || "Criar material de marketing";
+  const product = asString(record.product).slice(0, 500) || undefined;
+  const offer = asString(record.offer).slice(0, 500) || undefined;
+  const audience = asString(record.audience).slice(0, 500) || undefined;
+  const explicitHeadline = asString(record.headline).slice(0, 240) || undefined;
+  const explicitBody = asString(record.body).slice(0, 1200) || undefined;
+  const explicitCta = asString(record.callToAction).slice(0, 120) || undefined;
+  const derivedHeadline = explicitHeadline ?? deriveLayHeadline(objective, product);
+  const derivedCta = explicitCta ?? deriveLayCta(`${objective} ${offer ?? ""} ${product ?? ""} ${asString(record.keywords)}`);
+  const derivedBody = explicitBody
+    ?? (offer ? `Oferta especial: ${offer}` : audience ? `Feito para ${audience}.` : undefined);
   const brief: ProductionBrief = {
-    objective: asString(record.objective).slice(0, 4000) || asString(record.product).slice(0, 4000) || "Criar material de marketing",
-    product: asString(record.product).slice(0, 500) || undefined,
-    offer: asString(record.offer).slice(0, 500) || undefined,
-    audience: asString(record.audience).slice(0, 500) || undefined,
+    objective,
+    product,
+    offer,
+    audience,
     channel: asString(record.channel).slice(0, 120) || undefined,
     format: asString(record.format).slice(0, 120) || undefined,
     segment: asString(record.segment).slice(0, 120) || undefined,
     tone: asString(record.tone).slice(0, 200) || undefined,
     mood: asString(record.mood).slice(0, 200) || undefined,
     language: asString(record.language).slice(0, 20) || undefined,
-    headline: asString(record.headline).slice(0, 240) || undefined,
-    body: asString(record.body).slice(0, 1200) || undefined,
-    callToAction: asString(record.callToAction).slice(0, 120) || undefined,
+    headline: derivedHeadline || undefined,
+    body: derivedBody,
+    callToAction: derivedCta || undefined,
     keywords: asStringArray(record.keywords).slice(0, 30),
     mandatoryElements: asStringArray(record.mandatoryElements).slice(0, 30),
     forbiddenElements: asStringArray(record.forbiddenElements).slice(0, 30),
@@ -250,6 +307,8 @@ export function normalizeProductionSpec(raw: unknown): ProductionSpec {
     kind,
     width: number(record.width),
     height: number(record.height),
+    fps: number(record.fps) !== undefined ? Math.max(1, Math.min(60, Math.round(number(record.fps)!))) : undefined,
+    durationMs: number(record.durationMs) !== undefined ? Math.max(200, Math.min(60_000, Math.round(number(record.durationMs)!))) : undefined,
     threshold: Math.max(VISUAL_REVIEW_THRESHOLD, Math.min(98, Math.round(number(record.threshold) ?? 88))),
     maxAttempts: Math.max(1, Math.min(5, Math.round(number(record.maxAttempts) ?? 3))),
     timeoutMs: Math.max(10_000, Math.min(30 * 60_000, Math.round(number(record.timeoutMs) ?? 10 * 60_000))),
@@ -510,6 +569,7 @@ export interface ComposePipelineInput {
   brand: BrandKit;
   width: number;
   height: number;
+  fps?: number;
   kind: StudioProjectKind;
   generatedAsset: PipelineGeneratedAsset | null;
   references: PipelineReference[];
@@ -738,11 +798,12 @@ export function composePipelineDocument(input: ComposePipelineInput): StudioDocu
   const textAreaLeft = margin;
   const textAreaWidth = hasGenerated ? width - margin * 2 : portrait ? width - margin * 2 : Math.round(width * (productPanel ? 0.48 : 0.84));
   const headlineBox = fitHeadline(headlineRaw, Math.min(textAreaWidth, width), portrait ? 0.2 : 0.26);
-  const headlineFontSize = headlineBox.fontSize * (refined ? 1.06 : 1);
-  const headlineHeight = Math.round(headlineFontSize * 1.16 * headlineBox.lines + headlineFontSize * 0.3);
   const headlineY = hasGenerated
-    ? Math.min(Math.round(height * 0.64), Math.max(textAreaTop, height - margin - headlineHeight - Math.round(height * 0.22)))
+    ? Math.min(Math.round(height * 0.64), Math.max(textAreaTop, height - margin - Math.round(fitHeadline(headlineRaw, Math.min(textAreaWidth, width), portrait ? 0.2 : 0.26).fontSize * 1.46) - Math.round(height * 0.22)))
     : textAreaTop;
+  const maxHeadlineFont = Math.max(12, Math.floor((height - margin - headlineY) / Math.max(1, headlineBox.lines * 1.16 + 0.3)));
+  const headlineFontSize = Math.min(headlineBox.fontSize * (refined ? 1.06 : 1), maxHeadlineFont);
+  const headlineHeight = Math.round(headlineFontSize * 1.16 * headlineBox.lines + headlineFontSize * 0.3);
   const headlineColor = hasGenerated ? "#FFFFFF" : textColor;
   layers.push({
     id: "headline",
@@ -766,36 +827,49 @@ export function composePipelineDocument(input: ComposePipelineInput): StudioDocu
       : undefined,
   });
 
-  let cursorY = headlineY + headlineHeight + Math.round(height * 0.018);
+  const ctaFontSize = Math.max(16, Math.round(Math.min(width, height) * 0.032));
+  const ctaHeight = Math.max(26, Math.round(ctaFontSize * 2.2));
+  const layoutGap = Math.round(height * 0.018);
+  const ctaReserve = ctaHeight + layoutGap;
+  let cursorY = headlineY + headlineHeight + layoutGap;
+  let renderedBodyText = bodyRaw;
   if (bodyRaw) {
-    const bodySize = Math.max(22, Math.round(Math.min(width, height) * 0.031) + (refined ? 2 : 0));
-    const bodyLines = Math.min(4, Math.ceil(bodyRaw.length / Math.max(24, Math.floor(textAreaWidth / (bodySize * 0.52)))));
-    const bodyHeight = Math.round(bodySize * 1.36 * bodyLines + 8);
-    layers.push({
-      id: "body",
-      name: "Texto de apoio",
-      type: "text",
-      x: textAreaLeft,
-      y: cursorY,
-      width: textAreaWidth,
-      height: bodyHeight,
-      text: bodyRaw,
-      fontFamily: bodyFont,
-      fontSize: bodySize,
-      fontWeight: 400,
-      color: hasGenerated ? "#E9EEF8" : mutedColor,
-      align: input.plan.composition?.alignment === "center" && !hasGenerated && !productPanel ? "center" : "left",
-      verticalAlign: "top",
-      lineHeight: 1.32,
-      maxLines: 4,
-      effects: hasGenerated ? { shadow: { color: "rgba(0,0,0,0.5)", blur: 10, offsetX: 0, offsetY: 3 } } : undefined,
-    });
-    cursorY += bodyHeight + Math.round(height * 0.024);
+    const bodySize = Math.max(14, Math.round(Math.min(width, height) * 0.031) + (refined ? 2 : 0));
+    const availableForBody = height - margin - ctaReserve - cursorY;
+    const estimatedLines = Math.min(4, Math.ceil(bodyRaw.length / Math.max(18, Math.floor(textAreaWidth / (bodySize * 0.52)))));
+    if (availableForBody >= bodySize * 1.36 + 8) {
+      const bodyLines = Math.max(1, Math.min(estimatedLines, Math.floor((availableForBody - 8) / (bodySize * 1.36))));
+      const bodyHeight = Math.round(bodySize * 1.36 * bodyLines + 8);
+      layers.push({
+        id: "body",
+        name: "Texto de apoio",
+        type: "text",
+        x: textAreaLeft,
+        y: cursorY,
+        width: textAreaWidth,
+        height: bodyHeight,
+        text: bodyRaw,
+        fontFamily: bodyFont,
+        fontSize: bodySize,
+        fontWeight: 400,
+        color: hasGenerated ? "#E9EEF8" : mutedColor,
+        align: input.plan.composition?.alignment === "center" && !hasGenerated && !productPanel ? "center" : "left",
+        verticalAlign: "top",
+        lineHeight: 1.32,
+        maxLines: bodyLines,
+        effects: hasGenerated ? { shadow: { color: "rgba(0,0,0,0.5)", blur: 10, offsetX: 0, offsetY: 3 } } : undefined,
+      });
+      cursorY += bodyHeight + Math.round(height * 0.024);
+    } else {
+      // Not enough vertical room (small formats): omit supporting copy instead of overflowing.
+      renderedBodyText = "";
+    }
+  }
+  if (cursorY + ctaHeight > height - margin) {
+    cursorY = Math.max(headlineY + headlineHeight + Math.round(layoutGap / 2), height - margin - ctaHeight);
   }
 
   // CTA pill.
-  const ctaFontSize = Math.max(24, Math.round(Math.min(width, height) * 0.032));
-  const ctaHeight = Math.round(ctaFontSize * 2.2);
   const ctaWidth = Math.min(
     textAreaWidth,
     Math.max(Math.round(ctaHeight * 4.6), Math.round(ctaText.length * ctaFontSize * 0.58 + ctaFontSize * 2.2)),
@@ -836,10 +910,10 @@ export function composePipelineDocument(input: ComposePipelineInput): StudioDocu
   const missingFromFeedback = (input.feedback?.criticalFailures ?? [])
     .map((failure) => /Texto obrigatório ausente:\s*"([^"]+)"/i.exec(failure.message)?.[1])
     .filter((value): value is string => Boolean(value));
-  const composedCopyLower = `${headlineRaw} ${bodyRaw} ${ctaText} ${brief.offer ?? ""}`.toLowerCase();
+  const composedCopyLower = `${headlineRaw} ${renderedBodyText} ${ctaText} ${brief.offer ?? ""}`.toLowerCase();
   const extraTexts = [...new Set([...(brief.mandatoryText ?? []), ...missingFromFeedback].map((text) => text.trim()).filter((text) => text && !composedCopyLower.includes(text.toLowerCase())))].slice(0, 4);
   let footerY = cursorY + ctaHeight + Math.round(height * 0.028);
-  const footerFont = Math.max(22, Math.round(Math.min(width, height) * 0.024));
+  const footerFont = Math.max(14, Math.round(Math.min(width, height) * 0.024));
   for (const [index, text] of extraTexts.entries()) {
     const lines = Math.max(1, Math.min(2, Math.ceil(text.length / Math.max(20, Math.floor(textAreaWidth / (footerFont * 0.52))))));
     const boxHeight = Math.round(lines * footerFont * 1.32 + 8);
@@ -936,13 +1010,41 @@ export function composePipelineDocument(input: ComposePipelineInput): StudioDocu
   }
 
   const kind = input.kind;
+  const durationMs = input.durationMs ?? (kind === "video" ? 5000 : 1000);
+  if (kind === "video") {
+    // Programmatic motion for AI-created videos: subtle push-in on imagery and
+    // choreographed entrance for text/CTA; all deterministic and editable.
+    for (const layer of layers) {
+      if (!layer.transitionIn) {
+        if (layer.id === "headline") layer.transitionIn = { type: "slide-up", durationMs: 500, easing: "ease-out" };
+        else if (layer.id === "body") layer.transitionIn = { type: "fade", durationMs: 550, easing: "ease-out" };
+        else if (layer.id === "cta-pill" || layer.id === "cta-text") layer.transitionIn = { type: "zoom", durationMs: 450, easing: "ease-out" };
+        else if (layer.id === "brand-logo" || layer.id === "brand-wordmark") layer.transitionIn = { type: "fade", durationMs: 400, easing: "ease-out" };
+      }
+      if (layer.id === "hero-visual" || layer.id === "product-photo" || layer.id === "product-photo-overlay") {
+        layer.keyframes = [
+          ...(layer.keyframes ?? []),
+          { property: "scaleX", timeMs: 0, value: layer.id === "hero-visual" ? 1 : 1, easing: "ease-in-out" },
+          { property: "scaleX", timeMs: durationMs, value: layer.id === "hero-visual" ? 1.06 : 1.02, easing: "ease-in-out" },
+          { property: "scaleY", timeMs: 0, value: 1, easing: "ease-in-out" },
+          { property: "scaleY", timeMs: durationMs, value: layer.id === "hero-visual" ? 1.06 : 1.02, easing: "ease-in-out" },
+        ];
+      } else if (layer.id === "accent-orb" || layer.id === "refinement-glow") {
+        layer.keyframes = [
+          ...(layer.keyframes ?? []),
+          { property: "rotation", timeMs: 0, value: 0, easing: "linear" },
+          { property: "rotation", timeMs: durationMs, value: 25, easing: "linear" },
+        ];
+      }
+    }
+  }
   const doc = normalizeStudioDocument({
     name: `${brand.name || "SquadIA"} — ${brief.product || brief.headline || kind}`,
     kind,
     width,
     height,
-    fps: 30,
-    durationMs: input.durationMs ?? (kind === "video" ? 5000 : 1000),
+    fps: input.fps ?? 30,
+    durationMs,
     background: bg,
     layers,
     metadata: {
@@ -1227,6 +1329,8 @@ export async function executeProductionPipeline(
       brand: runtime.brand,
       width,
       height,
+      fps: spec.fps,
+      durationMs: spec.durationMs,
       kind: spec.kind ?? "image",
       generatedAsset,
       references,
@@ -1263,34 +1367,60 @@ export async function executeProductionPipeline(
     // Rendering.
     const renderStarted = nowIso();
     const frameFile = path.join(runtime.workDir, `pipeline-run-${run.id}-attempt-${attempt}.png`);
+    const safeSlug = brief.product ? brief.product.toLowerCase().replace(/[^a-z0-9]+/gi, "-").slice(0, 30) : "creative";
     try {
       await runtime.progress?.(Math.round(55 + ((attempt - 1) / (spec.maxAttempts ?? 3)) * 25), `Tentativa ${attempt}: renderização`);
-      const rendered = await renderStudioFrame(document, {
-        timeMs: 0,
-        resolver: runtime.resolveStudioSource,
-        format: "png",
-        signal: runtime.signal,
-      });
-      if (rendered.missingAssets.length > 0) {
-        await recordStage("rendering", attempt, "failed", { error: "missing_assets", missingAssets: rendered.missingAssets }, null, renderStarted);
-        feedback = { attempt, score: 0, passed: false, criticalFailures: [{ code: "missing_assets", message: `Ativos ausentes na composição: ${rendered.missingAssets.join(", ")}` }], suggestions: ["Verifique os ativos da biblioteca referenciados na composição."] };
-        await recordStage("refinement", attempt, "needs_revision", { reason: "missing_assets", feedback }, 0, nowIso());
-        lastReview = { passed: false, score: 0, threshold: spec.threshold ?? 88, criticalFailures: feedback.criticalFailures, suggestions: feedback.suggestions };
-        if (attempt >= (spec.maxAttempts ?? 3)) break;
-        continue;
+      if (spec.kind === "video" && runtime.renderVideo) {
+        const video = await runtime.renderVideo({ document, workDir: runtime.workDir, attempt });
+        if (video.missingAssets.length > 0) {
+          await recordStage("rendering", attempt, "failed", { error: "missing_assets", missingAssets: video.missingAssets }, null, renderStarted);
+          feedback = { attempt, score: 0, passed: false, criticalFailures: [{ code: "missing_assets", message: `Ativos ausentes na composição: ${video.missingAssets.join(", ")}` }], suggestions: ["Verifique os ativos da biblioteca referenciados na composição."] };
+          await recordStage("refinement", attempt, "needs_revision", { reason: "missing_assets", feedback }, 0, nowIso());
+          lastReview = { passed: false, score: 0, threshold: spec.threshold ?? 88, criticalFailures: feedback.criticalFailures, suggestions: feedback.suggestions };
+          if (attempt >= (spec.maxAttempts ?? 3)) break;
+          continue;
+        }
+        lastFilePath = video.outputPath;
+        lastFilename = video.filename;
+        lastContentType = video.contentType;
+        await recordStage("rendering", attempt, "succeeded", {
+          width: video.width,
+          height: video.height,
+          contentType: video.contentType,
+          fps: video.fps,
+          durationMs: video.durationMs,
+          frames: video.frames,
+          byteSize: await (await import("node:fs/promises")).stat(video.outputPath).then((s) => s.size).catch(() => 0),
+          missingAssets: video.missingAssets,
+        }, null, renderStarted);
+      } else {
+        const rendered = await renderStudioFrame(document, {
+          timeMs: 0,
+          resolver: runtime.resolveStudioSource,
+          format: "png",
+          signal: runtime.signal,
+        });
+        if (rendered.missingAssets.length > 0) {
+          await recordStage("rendering", attempt, "failed", { error: "missing_assets", missingAssets: rendered.missingAssets }, null, renderStarted);
+          feedback = { attempt, score: 0, passed: false, criticalFailures: [{ code: "missing_assets", message: `Ativos ausentes na composição: ${rendered.missingAssets.join(", ")}` }], suggestions: ["Verifique os ativos da biblioteca referenciados na composição."] };
+          await recordStage("refinement", attempt, "needs_revision", { reason: "missing_assets", feedback }, 0, nowIso());
+          lastReview = { passed: false, score: 0, threshold: spec.threshold ?? 88, criticalFailures: feedback.criticalFailures, suggestions: feedback.suggestions };
+          if (attempt >= (spec.maxAttempts ?? 3)) break;
+          continue;
+        }
+        await writeFile(frameFile, rendered.buffer);
+        lastFilePath = frameFile;
+        lastFilename = `pipeline-${safeSlug}-v${attempt}.png`;
+        lastContentType = rendered.contentType;
+        await recordStage("rendering", attempt, "succeeded", {
+          width: rendered.width,
+          height: rendered.height,
+          contentType: rendered.contentType,
+          byteSize: rendered.buffer.length,
+          missingFonts: rendered.missingFonts,
+          layersRendered: rendered.layersRendered,
+        }, null, renderStarted);
       }
-      await writeFile(frameFile, rendered.buffer);
-      lastFilePath = frameFile;
-      lastFilename = `pipeline-${brief.product ? brief.product.toLowerCase().replace(/[^a-z0-9]+/gi, "-").slice(0, 30) : "creative"}-v${attempt}.png`;
-      lastContentType = rendered.contentType;
-      await recordStage("rendering", attempt, "succeeded", {
-        width: rendered.width,
-        height: rendered.height,
-        contentType: rendered.contentType,
-        byteSize: rendered.buffer.length,
-        missingFonts: rendered.missingFonts,
-        layersRendered: rendered.layersRendered,
-      }, null, renderStarted);
     } catch (err) {
       await recordStage("rendering", attempt, "failed", { error: errorMessageOf(err) }, null, renderStarted);
       return fail("render_failed", `Falha ao renderizar: ${errorMessageOf(err)}`, { attempt });
@@ -1302,7 +1432,7 @@ export async function executeProductionPipeline(
     try {
       await runtime.progress?.(Math.round(80 + ((attempt - 1) / (spec.maxAttempts ?? 3)) * 10), `Tentativa ${attempt}: revisão visual`);
       outcome = await runtime.review({
-        filePath: frameFile,
+        filePath: lastFilePath!,
         filename: lastFilename,
         contentType: lastContentType,
         document,
@@ -1340,7 +1470,7 @@ export async function executeProductionPipeline(
       methods: outcome.methods ?? {},
       visualReviewId: outcome.visualReviewId ?? null,
       limitations: outcome.limitations ?? [],
-      reviewedFile: { filename: lastFilename, contentType: lastContentType, byteSize: await (await import("node:fs/promises")).stat(frameFile).then((s) => s.size).catch(() => 0) },
+      reviewedFile: { filename: lastFilename, contentType: lastContentType, byteSize: await (await import("node:fs/promises")).stat(lastFilePath!).then((s) => s.size).catch(() => 0) },
     }, outcome.score, reviewStarted);
 
     // Gate beyond technical validity: threshold + no critical + multimodal gate when required.

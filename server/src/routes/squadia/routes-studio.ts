@@ -363,6 +363,33 @@ function mapJob(row: Record<string, unknown>): Record<string, unknown> {
   };
 }
 
+function inferCreativeKind(text: string): string {
+  const lower = text.toLowerCase();
+  if (/v[íi]deo|reel|clipe|clipe|anima[çc][ãa]o|motion|filme/.test(lower)) return "video";
+  if (/story|stories|vertical|9:16|status/.test(lower)) return "story";
+  if (/carrossel|carousel/.test(lower)) return "carousel";
+  if (/thumbnail|miniatura|capa/.test(lower)) return "thumbnail";
+  if (/banner|1\.91|horizontal/.test(lower)) return "banner";
+  return "ad";
+}
+
+function kindDimensions(kind: string): { width: number; height: number; fps: number; durationMs: number } {
+  switch (kind) {
+    case "video": return { width: 1920, height: 1080, fps: 30, durationMs: 5000 };
+    case "story": return { width: 1080, height: 1920, fps: 30, durationMs: 5000 };
+    case "banner": return { width: 1200, height: 628, fps: 30, durationMs: 1000 };
+    case "thumbnail": return { width: 1280, height: 720, fps: 30, durationMs: 1000 };
+    case "carousel": return { width: 1080, height: 1350, fps: 30, durationMs: 1000 };
+    default: return { width: 1080, height: 1080, fps: 30, durationMs: 1000 };
+  }
+}
+
+function stringArrayFrom(value: unknown): string[] {
+  if (Array.isArray(value)) return value.map((entry) => String(entry ?? "").trim()).filter(Boolean).slice(0, 30);
+  if (typeof value === "string") return value.split(/[\n;,]+/).map((entry) => entry.trim()).filter(Boolean).slice(0, 30);
+  return [];
+}
+
 async function sendStoredFile(res: Response, filePath: string, contentType: string, filename: string): Promise<void> {
   const resolved = path.resolve(filePath);
   const info = await stat(resolved).catch(() => null);
@@ -396,6 +423,111 @@ export function registerStudioRoutes(router: Router, db?: Db): void {
       sendError(res, err);
     }
   };
+
+  // -------------------------------------------------------------------------
+  // AI-first production: a lay user describes the goal; the pipeline decides
+  // format, art direction, approved references, composition, review and delivery.
+  // -------------------------------------------------------------------------
+
+  router.post("/creative/produce", async (req: Request, res: Response) => {
+    await withDb(async (database) => {
+      const body = asRecord(req.body);
+      const companyId = requireCompany(body.companyId ?? req.query.companyId);
+      const adjustmentOfRunId = asString(body.adjustmentOfRunId).trim();
+      let priorBrief: Record<string, unknown> = {};
+      let priorSpec: Record<string, unknown> = {};
+      const promptInput = (asString(body.prompt) || asString(body.objective) || asString(asRecord(body.brief).objective)).trim();
+      if (adjustmentOfRunId) {
+        const runId = requireUuid(adjustmentOfRunId, "adjustmentOfRunId");
+        const previousRows = await rowsOf(database, sql`
+          select brief, spec from ${sql.raw(T.runs)} where id = ${runId} and company_id = ${companyId} limit 1
+        `);
+        if (!previousRows[0]) throw new SquadiaError(404, "Criação anterior não encontrada para ajuste.");
+        priorBrief = asRecord(previousRows[0].brief);
+        priorSpec = asRecord(previousRows[0].spec);
+      }
+      const objective = adjustmentOfRunId
+        ? `${asString(priorBrief.objective)}. Ajuste solicitado pelo usuário: ${promptInput}`.slice(0, 4000)
+        : promptInput.slice(0, 4000);
+      if (objective.trim().length < 3) {
+        throw new SquadiaError(400, "Descreva em poucas palavras o que você quer criar (ex.: post anunciando uma promoção).");
+      }
+      const providedBrief = asRecord(body.brief);
+      const merged: Record<string, unknown> = adjustmentOfRunId ? { ...priorBrief, ...providedBrief } : { ...providedBrief };
+      for (const key of ["product", "offer", "audience", "channel", "format", "segment", "tone", "mood", "language", "headline", "body", "callToAction"]) {
+        const value = asString(body[key]).trim();
+        if (value) merged[key] = value.slice(0, key === "body" ? 1200 : 500);
+      }
+      if (body.mandatoryText !== undefined) merged.mandatoryText = stringArrayFrom(body.mandatoryText);
+      if (body.forbiddenText !== undefined) merged.forbiddenText = stringArrayFrom(body.forbiddenText);
+      if (body.mandatoryElements !== undefined) merged.mandatoryElements = stringArrayFrom(body.mandatoryElements);
+      if (body.forbiddenElements !== undefined) merged.forbiddenElements = stringArrayFrom(body.forbiddenElements);
+      if (body.keywords !== undefined) merged.keywords = stringArrayFrom(body.keywords);
+      if (body.requiresPhotorealism !== undefined) merged.requiresPhotorealism = body.requiresPhotorealism === true;
+      merged.objective = objective;
+
+      const allowedKinds = ["image", "banner", "ad", "carousel", "video", "story", "thumbnail"];
+      const requestedKind = asString(body.kind);
+      const priorKind = asString(priorSpec.kind);
+      const kind = allowedKinds.includes(requestedKind)
+        ? requestedKind
+        : adjustmentOfRunId && allowedKinds.includes(priorKind)
+          ? priorKind
+          : inferCreativeKind(`${objective} ${asString(merged.product)} ${asString(merged.offer)}`);
+      const dims = kindDimensions(kind);
+      const quality = asString(body.quality) || "standard";
+      const threshold = quality === "draft" ? 85 : quality === "premium" ? 91 : quality === "high" ? 90 : 88;
+      const maxAttempts = quality === "draft" ? 1 : quality === "premium" ? 3 : 2;
+      const timeoutMs = Math.max(30_000, Math.min(30 * 60_000, asNumber(body.timeoutMs) ?? 10 * 60_000));
+      const maxCostCents = Math.max(0, Math.round(asNumber(body.maxCostCents) ?? 0));
+      const spec: Record<string, unknown> = {
+        kind,
+        width: dims.width,
+        height: dims.height,
+        fps: dims.fps,
+        durationMs: dims.durationMs,
+        threshold,
+        maxAttempts,
+        timeoutMs,
+        maxCostCents,
+        authorizeSpend: body.authorizeSpend === true,
+        allowLocalFallback: true,
+        requireVisionReview: false,
+        ...(asString(body.providerId) ? { providerId: asString(body.providerId) } : {}),
+        ...(asString(body.clientId) ? { clientId: asString(body.clientId) } : {}),
+        ...(asString(body.campaignId) ? { campaignId: asString(body.campaignId) } : {}),
+      };
+      const rawName = asString(body.name).trim() || asString(merged.product).trim() || objective.split(/[.!?;\n]/)[0]!.trim();
+      const nameWords = rawName.split(/\s+/).filter(Boolean);
+      const name = (nameWords.length > 9 ? `${nameWords.slice(0, 9).join(" ")}…` : rawName).slice(0, 110) || "Nova criação";
+      const runId = randomUUID();
+      const jobId = randomUUID();
+      const now = nowIso();
+      const deadlineAt = new Date(Date.now() + timeoutMs).toISOString();
+      await database.execute(sql`
+        insert into ${sql.raw(T.runs)}
+          (id, company_id, client_id, campaign_id, issue_id, project_id, name, brief, spec, status, current_stage, attempts, max_attempts, cost_cents, max_cost_cents, deadline_at, result, created_at, updated_at, started_at, finished_at)
+        values
+          (${runId}, ${companyId}, ${asString(body.clientId) || null}, ${asString(body.campaignId) || null}, null, null, ${name},
+           ${JSON.stringify(merged)}::jsonb, ${JSON.stringify(spec)}::jsonb, ${"queued"}, ${"briefing"}, 0, ${maxAttempts}, 0, ${maxCostCents},
+           ${deadlineAt}, null, ${now}, ${now}, null, null)
+      `);
+      const jobTimeoutMs = Math.min(30 * 60_000, timeoutMs + 30_000);
+      const jobParams = { runId, brief: merged, spec, name };
+      await database.execute(sql`
+        insert into ${sql.raw(T.jobs)}
+          (id, company_id, issue_id, project_id, run_id, agent_id, tool_name, kind, status, progress, progress_label, params, result, error, error_code, attempts, max_attempts, timeout_ms, cancel_requested, work_dir, created_at, started_at, finished_at, updated_at)
+        values
+          (${jobId}, ${companyId}, null, null, null, null, ${"creative_production_run"}, ${"production.run"}, ${"queued"}, 0, ${"Criação com IA na fila"}, ${JSON.stringify(jobParams)}::jsonb,
+           null, null, null, 0, 1, ${jobTimeoutMs}, false, null, ${now}, null, null, ${now})
+      `);
+      await database.execute(sql`
+        insert into ${sql.raw(T.jobEvents)} (id, job_id, level, message, data, created_at)
+        values (${randomUUID()}, ${jobId}, ${"info"}, ${"Criação com IA solicitada pela UI (briefing em linguagem natural)"}, ${JSON.stringify({ runId, kind, quality })}::jsonb, ${now})
+      `);
+      res.status(202).json({ runId, jobId, name, kind, quality, brief: merged, spec });
+    }, res);
+  });
 
   // -------------------------------------------------------------------------
   // Projects
@@ -859,6 +991,23 @@ export function registerStudioRoutes(router: Router, db?: Db): void {
         select * from ${sql.raw(T.steps)} where run_id = ${runId} and company_id = ${companyId} order by started_at asc limit 300
       `);
       res.json({ run: mapRun(rows[0]), steps: steps.map(mapStep) });
+    }, res);
+  });
+
+  router.delete("/creative/runs/:id", async (req: Request, res: Response) => {
+    await withDb(async (database) => {
+      const companyId = requireCompany(req.query.companyId ?? asRecord(req.body).companyId);
+      const runId = requireUuid(req.params.id, "runId");
+      const rows = await rowsOf(database, sql`
+        delete from ${sql.raw(T.runs)} where id = ${runId} and company_id = ${companyId} returning id, project_id
+      `);
+      if (!rows[0]) throw new SquadiaError(404, "Criação não encontrada.");
+      const projectId = typeof rows[0].project_id === "string" ? rows[0].project_id : null;
+      if (projectId && UUID_RE.test(projectId)) {
+        await database.execute(sql`delete from ${sql.raw(T.projects)} where id = ${projectId} and company_id = ${companyId}`).catch(() => undefined);
+      }
+      await database.execute(sql`delete from ${sql.raw(T.jobs)} where company_id = ${companyId} and params->>'runId' = ${runId}`).catch(() => undefined);
+      res.json({ runId, deleted: true });
     }, res);
   });
 

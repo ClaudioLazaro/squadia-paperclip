@@ -14,9 +14,14 @@ import {
   Group as KonvaGroup,
 } from "react-konva";
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
+  Bot,
   Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clapperboard,
   Copy,
   Download,
@@ -38,6 +43,7 @@ import {
   Type,
   Upload,
   Video,
+  Wand2,
   X,
 } from "lucide-react";
 import {
@@ -57,7 +63,7 @@ import { useCompany } from "@/context/CompanyContext";
 import { useSquadiaText } from "@/i18n/squadia-text";
 import { cn } from "@/lib/utils";
 
-type StudioTab = "editor" | "library" | "pipeline";
+type StudioTab = "create" | "materials" | "library" | "advanced";
 
 const FONT_OPTIONS = ["Inter", "Poppins", "DM Serif Display", "Bebas Neue", "system-ui"];
 const KIND_OPTIONS = [
@@ -70,6 +76,42 @@ const KIND_OPTIONS = [
   { value: "thumbnail", label: "Thumbnail" },
 ];
 const KEYFRAME_PROPERTIES = ["x", "y", "opacity", "rotation", "width", "height", "fontSize"];
+
+const CREATE_FORMATS = [
+  { value: "auto", label: "IA escolhe (recomendado)" },
+  { value: "ad", label: "Post / anúncio quadrado (1:1)" },
+  { value: "story", label: "Story vertical (9:16)" },
+  { value: "banner", label: "Banner horizontal" },
+  { value: "video", label: "Vídeo curto (MP4)" },
+  { value: "thumbnail", label: "Thumbnail / capa" },
+];
+
+const CREATE_QUALITIES = [
+  { value: "draft", label: "Rascunho rápido" },
+  { value: "standard", label: "Equilibrado (recomendado)" },
+  { value: "premium", label: "Premium (mais tentativas de refinamento)" },
+];
+
+const AI_IDEAS = [
+  { label: "Post com oferta", prompt: "Crie um post para Instagram anunciando uma oferta especial da minha empresa, com título chamativo, benefício claro e chamada para ação.", kind: "ad" },
+  { label: "Story promocional", prompt: "Crie um story vertical de promoção com destaque para a oferta e uma chamada para comprar agora.", kind: "story" },
+  { label: "Banner para loja", prompt: "Crie um banner horizontal para divulgar meus produtos, com destaque para a oferta e chamada para ação.", kind: "banner" },
+  { label: "Anúncio com foto do produto", prompt: "Crie um anúncio usando a foto aprovada do meu produto na biblioteca, preservando a embalagem sem redesenhar, com título claro e chamada para comprar.", kind: "ad" },
+  { label: "Vídeo curto", prompt: "Crie um vídeo curto vertical de 5 segundos com uma mensagem promocional animada e chamada para ação.", kind: "video" },
+  { label: "Novo sabor / lançamento", prompt: "Crie uma peça para anunciar o lançamento de um novo produto, destacando o principal diferencial e chamando o cliente para conhecer.", kind: "ad" },
+];
+
+const STAGE_LABELS: Record<string, string> = {
+  briefing: "Entendendo seu pedido",
+  art_direction: "Definindo direção de arte",
+  reference_selection: "Selecionando sua marca e ativos aprovados",
+  asset_generation: "Criando imagens com IA (quando disponível)",
+  composition: "Montando a peça com texto, logo e produto fiéis",
+  rendering: "Renderizando em alta qualidade",
+  visual_review: "Revisando qualidade, contraste e textos",
+  refinement: "Refinando com base na revisão",
+  delivery: "Entregando o material final",
+};
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -290,7 +332,7 @@ export function CreativeStudio() {
   const tr = useSquadiaText();
   const { selectedCompanyId } = useCompany();
   const companyId = selectedCompanyId ?? null;
-  const [tab, setTab] = useState<StudioTab>("editor");
+  const [tab, setTab] = useState<StudioTab>("create");
   const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [projects, setProjects] = useState<CreativeStudioProject[]>([]);
   const [projectsLoading, setProjectsLoading] = useState(false);
@@ -318,6 +360,21 @@ export function CreativeStudio() {
   const [reviews, setReviews] = useState<CreativeVisualReview[]>([]);
   const [runPreview, setRunPreview] = useState<{ url: string; contentType: string; filename: string } | null>(null);
   const [projectSearch, setProjectSearch] = useState("");
+  // AI-first creation state (default experience for lay users)
+  const [prompt, setPrompt] = useState("");
+  const [createKind, setCreateKind] = useState("auto");
+  const [createQuality, setCreateQuality] = useState<"draft" | "standard" | "premium">("standard");
+  const [showCreateDetails, setShowCreateDetails] = useState(false);
+  const [detailProduct, setDetailProduct] = useState("");
+  const [detailOffer, setDetailOffer] = useState("");
+  const [detailAudience, setDetailAudience] = useState("");
+  const [detailCta, setDetailCta] = useState("");
+  const [detailMandatory, setDetailMandatory] = useState("");
+  const [detailPhotorealism, setDetailPhotorealism] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [creationJob, setCreationJob] = useState<CreativeRenderJob | null>(null);
+  const [creationRunId, setCreationRunId] = useState<string | null>(null);
+  const [adjustPrompt, setAdjustPrompt] = useState("");
   const stageRef = useRef<Konva.Stage | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const assetUrlsRef = useRef<Record<string, string>>({});
@@ -386,7 +443,7 @@ export function CreativeStudio() {
   }, [companyId, tab, loadAssets]);
 
   useEffect(() => {
-    if (!companyId || tab !== "pipeline") return;
+    if (!companyId || (tab !== "materials" && tab !== "create")) return;
     void loadRuns();
   }, [companyId, tab, loadRuns]);
 
@@ -407,7 +464,7 @@ export function CreativeStudio() {
       setDirty(false);
       setRenderJob(null);
       setRenderPreview(null);
-      setTab("editor");
+      setTab("advanced");
     } catch (err) {
       showNotice("err", errorMessage(err));
     }
@@ -429,7 +486,7 @@ export function CreativeStudio() {
         setDirty(false);
         setRenderJob(null);
         setRenderPreview(null);
-        setTab("editor");
+        setTab("advanced");
       } else {
         await openProject(created.id);
       }
@@ -690,7 +747,7 @@ export function CreativeStudio() {
       radius: 12,
       effects: { shadow: { color: "rgba(0,0,0,0.35)", blur: 24, offsetX: 0, offsetY: 10 } },
     });
-    setTab("editor");
+    setTab("advanced");
     showNotice("ok", tr("Ativo \"{name}\" inserido no projeto.", { name: asset.name }));
   }, [document, addLayer, showNotice, tr]);
 
@@ -747,6 +804,147 @@ export function CreativeStudio() {
     const family = layer.fontFamily || "Inter";
     return FONT_OPTIONS.includes(family) ? `"${family}", sans-serif` : family;
   }, []);
+
+  const openRun = useCallback(async (runId: string) => {
+    if (!companyId) return;
+    try {
+      const response = await creativeStudioApi.getRun(companyId, runId);
+      setSelectedRun(response);
+      setRunPreview((current) => {
+        if (current?.url) URL.revokeObjectURL(current.url);
+        return null;
+      });
+      const delivered = (response.run.result?.delivered ?? null) as Record<string, unknown> | null;
+      const artifactId = delivered && typeof delivered.artifactId === "string" ? delivered.artifactId : null;
+      if (artifactId) {
+        const blob = await creativeStudioApi.fetchArtifactBlob(companyId, artifactId);
+        const url = URL.createObjectURL(blob);
+        setRunPreview({ url, contentType: blob.type || "image/png", filename: String(delivered?.filename ?? "delivered") });
+      }
+    } catch (err) {
+      showNotice("err", errorMessage(err));
+    }
+  }, [companyId, showNotice]);
+
+  const qualityForRun = (run: CreativeProductionRun | null | undefined): "draft" | "standard" | "premium" => {
+    const threshold = Number((run?.spec as Record<string, unknown> | undefined)?.threshold ?? 88);
+    if (threshold <= 85) return "draft";
+    if (threshold >= 91) return "premium";
+    return "standard";
+  };
+
+  const startCreation = useCallback(async (adjustmentText?: string) => {
+    if (!companyId || creating) return;
+    const isAdjustment = typeof adjustmentText === "string" && adjustmentText.trim().length > 0;
+    const text = isAdjustment ? adjustmentText.trim() : prompt.trim();
+    if (text.length < 3) {
+      showNotice("err", tr("Descreva em poucas palavras o que você quer criar."));
+      return;
+    }
+    if (isAdjustment && !creationRunId) {
+      showNotice("err", tr("Crie uma peça primeiro para depois pedir um ajuste à IA."));
+      return;
+    }
+    setCreating(true);
+    setSelectedRun(null);
+    setRunPreview((current) => {
+      if (current?.url) URL.revokeObjectURL(current.url);
+      return null;
+    });
+    setCreationJob(null);
+    const mandatoryList = detailMandatory.trim()
+      ? detailMandatory.split(/[\n;,]+/).map((entry) => entry.trim()).filter(Boolean)
+      : undefined;
+    const payload = isAdjustment
+      ? {
+          prompt: text,
+          adjustmentOfRunId: creationRunId ?? undefined,
+          quality: qualityForRun(selectedRun?.run),
+          ...(detailProduct.trim() ? { product: detailProduct.trim() } : {}),
+          ...(detailOffer.trim() ? { offer: detailOffer.trim() } : {}),
+          ...(detailAudience.trim() ? { audience: detailAudience.trim() } : {}),
+          ...(detailCta.trim() ? { callToAction: detailCta.trim() } : {}),
+          ...(mandatoryList ? { mandatoryText: mandatoryList } : {}),
+        }
+      : {
+          prompt: text,
+          ...(createKind !== "auto" ? { kind: createKind } : {}),
+          quality: createQuality,
+          ...(detailProduct.trim() ? { product: detailProduct.trim() } : {}),
+          ...(detailOffer.trim() ? { offer: detailOffer.trim() } : {}),
+          ...(detailAudience.trim() ? { audience: detailAudience.trim() } : {}),
+          ...(detailCta.trim() ? { callToAction: detailCta.trim() } : {}),
+          ...(mandatoryList ? { mandatoryText: mandatoryList } : {}),
+          ...(detailPhotorealism ? { requiresPhotorealism: true } : {}),
+        };
+    try {
+      const response = await creativeStudioApi.produce(companyId, payload);
+      setCreationRunId(response.runId);
+      setCreationJob({
+        jobId: response.jobId,
+        companyId,
+        projectId: null,
+        toolName: "creative_production_run",
+        kind: "production.run",
+        status: "queued",
+        progress: 0,
+        progressLabel: "Na fila",
+        result: null,
+        error: null,
+        errorCode: null,
+        attempts: 0,
+        createdAt: new Date().toISOString(),
+        startedAt: null,
+        finishedAt: null,
+      });
+      if (isAdjustment) setAdjustPrompt("");
+      showNotice("ok", tr("A IA está criando sua peça. O progresso aparece aqui em tempo real."));
+    } catch (err) {
+      setCreating(false);
+      showNotice("err", errorMessage(err));
+    }
+  }, [companyId, creating, prompt, creationRunId, selectedRun, detailProduct, detailOffer, detailAudience, detailCta, detailMandatory, detailPhotorealism, createKind, createQuality, showNotice, tr]);
+
+  // Poll the autonomous production job and update live pipeline steps.
+  useEffect(() => {
+    if (!companyId || !creating || !creationJob || !creationRunId) return;
+    if (["succeeded", "failed", "canceled", "timed_out"].includes(creationJob.status)) return;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const [jobResponse, runResponse] = await Promise.all([
+            creativeStudioApi.getJob(companyId, creationJob.jobId),
+            creativeStudioApi.getRun(companyId, creationRunId).catch(() => null),
+          ]);
+          setCreationJob(jobResponse.job);
+          if (runResponse) setSelectedRun(runResponse);
+          const status = jobResponse.job.status;
+          if (["succeeded", "failed", "canceled", "timed_out"].includes(status)) {
+            setCreating(false);
+            const latest = status === "succeeded"
+              ? await creativeStudioApi.getRun(companyId, creationRunId).catch(() => null)
+              : null;
+            await openRun(creationRunId);
+            if (latest) setSelectedRun(latest);
+            void loadRuns();
+            if (status === "succeeded") {
+              if (latest?.run.status === "needs_revision" || latest?.run.status === "failed") {
+                showNotice("err", tr("A IA revisou a peça, mas ainda há pontos para ajustar. Veja as orientações abaixo e peça um ajuste."));
+              } else {
+                showNotice("ok", tr("Sua criação está pronta!"));
+              }
+            } else {
+              showNotice("err", jobResponse.job.error || tr("Não foi possível concluir a criação."));
+            }
+          }
+        } catch (err) {
+          setCreating(false);
+          showNotice("err", errorMessage(err));
+        }
+      })();
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [companyId, creating, creationJob, creationRunId, openRun, loadRuns, showNotice, tr]);
 
   if (!companyId) {
     return <div className="p-8 text-sm text-muted-foreground">{tr("Selecione uma empresa para abrir o Creative Studio.")}</div>;
@@ -996,49 +1194,77 @@ export function CreativeStudio() {
     );
   };
 
-  const openRun = async (runId: string) => {
+  const deleteRun = async (runId: string) => {
     if (!companyId) return;
+    if (!window.confirm(tr("Excluir esta criação? Esta ação não pode ser desfeita."))) return;
     try {
-      const response = await creativeStudioApi.getRun(companyId, runId);
-      setSelectedRun(response);
-      setRunPreview((current) => {
-        if (current?.url) URL.revokeObjectURL(current.url);
-        return null;
-      });
-      const delivered = (response.run.result?.delivered ?? null) as Record<string, unknown> | null;
-      const artifactId = delivered && typeof delivered.artifactId === "string" ? delivered.artifactId : null;
-      if (artifactId) {
-        const blob = await creativeStudioApi.fetchArtifactBlob(companyId, artifactId);
-        const url = URL.createObjectURL(blob);
-        setRunPreview({ url, contentType: blob.type || "image/png", filename: String(delivered?.filename ?? "delivered") });
-      }
+      await creativeStudioApi.deleteRun(companyId, runId);
+      setRunPreview((current) => { if (current?.url) URL.revokeObjectURL(current.url); return null; });
+      setSelectedRun((current) => (current?.run.id === runId ? null : current));
+      setCreationRunId((current) => (current === runId ? null : current));
+      setCreationJob(null);
+      setCreating(false);
+      await loadRuns();
+      showNotice("ok", tr("Criação excluída."));
     } catch (err) {
       showNotice("err", errorMessage(err));
     }
   };
+
+  const currentCreation = creationRunId && selectedRun?.run.id === creationRunId ? selectedRun : null;
+  const creationResult = (currentCreation?.run.result ?? {}) as Record<string, unknown>;
+  const creationOutcome = typeof creationResult.outcome === "string" ? creationResult.outcome : "";
+  const creationDelivered = (creationResult.delivered ?? null) as Record<string, unknown> | null;
+  const creationSteps = currentCreation?.steps ?? [];
+  const lastAssetStep = [...creationSteps].reverse().find((step) => step.stage === "asset_generation");
+  const assetStepDetails = (lastAssetStep?.details ?? {}) as Record<string, unknown>;
+  const assetStepInfo = (assetStepDetails.asset ?? {}) as Record<string, unknown>;
+  const providerUsed = typeof assetStepInfo.providerId === "string" ? assetStepInfo.providerId : null;
+  const assetMode = typeof assetStepDetails.mode === "string" ? assetStepDetails.mode : "";
+  const reviewMethods = (creationResult.methods ?? {}) as Record<string, unknown>;
+  const multimodalReview = reviewMethods.multimodal === "vision";
+  const unresolvedIssues = Array.isArray(creationResult.unresolvedIssues)
+    ? (creationResult.unresolvedIssues as Array<Record<string, unknown>>)
+    : [];
+  const creationSuggestions = Array.isArray(creationResult.suggestions)
+    ? (creationResult.suggestions as unknown[]).map(String)
+    : [];
+  const creationScore = Number(creationResult.score ?? creationResult.lastScore ?? 0);
+  const creationThreshold = Number(creationResult.threshold ?? 88);
+  const engineLabel = providerUsed
+    ? tr("IA generativa ({provider})", { provider: providerUsed })
+    : assetMode === "local_deterministic"
+      ? tr("Design inteligente local (nenhum provedor de imagem conectado)")
+      : tr("Composição com IA");
+  const activeStage = currentCreation?.run.currentStage ?? "briefing";
+  const stageOrder = Object.keys(STAGE_LABELS);
+  const activeStageIndex = stageOrder.indexOf(activeStage);
 
   return (
     <div className="mx-auto max-w-[1500px] space-y-4 p-4 md:p-6">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <div className="squadia-brand-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-semibold tracking-[0.12em]">
-            <Clapperboard className="size-3.5" />
-            {tr("ESTÚDIO CRIATIVO E MÍDIA AVANÇADA")}
+            <Bot className="size-3.5" />
+            {tr("CRIE DESCREVENDO O QUE PRECISA")}
           </div>
-          <h1 className="mt-2 text-2xl font-bold tracking-tight text-foreground">{tr("Creative Studio")}</h1>
+          <h1 className="mt-2 text-2xl font-bold tracking-tight text-foreground">{tr("Estúdio Criativo com IA")}</h1>
           <p className="mt-1 max-w-3xl text-sm text-muted-foreground">
-            {tr("Edite projetos em camadas com preview em tempo real (Konva), renderize com Skia/FFmpeg no servidor local, gerencie ativos aprovados com proveniência e acompanhe o pipeline de qualidade com revisão visual.")}
+            {tr("Você descreve o que precisa em linguagem natural. A IA entende o pedido, define a direção de arte, usa sua marca e ativos aprovados, cria a peça, revisa a qualidade e entrega o arquivo pronto — você não precisa saber editar nem configurar nada.")}
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <Button variant={tab === "editor" ? "default" : "outline"} size="sm" onClick={() => setTab("editor")}>
-            <Palette className="mr-1.5 size-4" /> {tr("Editor")}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant={tab === "create" ? "default" : "outline"} size="sm" onClick={() => setTab("create")}>
+            <Wand2 className="mr-1.5 size-4" /> {tr("Criar com IA")}
+          </Button>
+          <Button variant={tab === "materials" ? "default" : "outline"} size="sm" onClick={() => setTab("materials")}>
+            <ShieldCheck className="mr-1.5 size-4" /> {tr("Minhas criações")}
           </Button>
           <Button variant={tab === "library" ? "default" : "outline"} size="sm" onClick={() => setTab("library")}>
             <ImageIcon className="mr-1.5 size-4" /> {tr("Biblioteca")}
           </Button>
-          <Button variant={tab === "pipeline" ? "default" : "outline"} size="sm" onClick={() => setTab("pipeline")}>
-            <ShieldCheck className="mr-1.5 size-4" /> {tr("Pipeline de qualidade")}
+          <Button variant={tab === "advanced" ? "default" : "ghost"} size="sm" onClick={() => setTab("advanced")} title={tr("Editor manual opcional para designers e casos avançados")}>
+            <Palette className="mr-1.5 size-4" /> {tr("Avançado")}
           </Button>
         </div>
       </header>
@@ -1058,8 +1284,300 @@ export function CreativeStudio() {
         </div>
       )}
 
-      {tab === "editor" && (
+      {tab === "create" && (
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
+          <div className="space-y-4">
+            <section className="rounded-2xl border border-border bg-card p-5 shadow-sm">
+              <div className="flex items-start gap-3">
+                <div className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-[color:var(--squadia-blue)]/15 text-[color:var(--squadia-blue)]">
+                  <Wand2 className="size-5" />
+                </div>
+                <div>
+                  <h2 className="text-lg font-semibold">{tr("O que você quer criar?")}</h2>
+                  <p className="text-sm text-muted-foreground">
+                    {tr("Escreva como falaria com um designer. A IA cuida do formato, das cores, do texto, da imagem e da revisão para você.")}
+                  </p>
+                </div>
+              </div>
+              <textarea
+                value={prompt}
+                onChange={(event) => setPrompt(event.target.value)}
+                rows={4}
+                placeholder={tr("Ex.: Quero um post para Instagram anunciando 20% de desconto em bolsas femininas até domingo, com chamada para comprar agora.")}
+                className="mt-4 w-full resize-y rounded-xl border border-border bg-background px-3.5 py-3 text-sm leading-relaxed outline-none focus:border-[color:var(--squadia-blue)]"
+                aria-label={tr("Descreva o que você quer criar")}
+              />
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-medium text-muted-foreground">{tr("Ideias rápidas:")}</span>
+                {AI_IDEAS.map((idea) => (
+                  <button
+                    key={idea.label}
+                    type="button"
+                    onClick={() => { setPrompt(idea.prompt); setCreateKind(idea.kind); }}
+                    className="rounded-full border border-border bg-background px-2.5 py-1 text-[11px] text-muted-foreground transition hover:border-[color:var(--squadia-blue)] hover:text-foreground"
+                  >
+                    {tr(idea.label)}
+                  </button>
+                ))}
+              </div>
+              <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                <label className="block text-xs">
+                  <span className="font-medium text-muted-foreground">{tr("Formato")}</span>
+                  <select value={createKind} onChange={(event) => setCreateKind(event.target.value)} className="mt-1 w-full rounded-lg border border-border bg-background px-2.5 py-2 text-sm">
+                    {CREATE_FORMATS.map((format) => <option key={format.value} value={format.value}>{tr(format.label)}</option>)}
+                  </select>
+                </label>
+                <label className="block text-xs">
+                  <span className="font-medium text-muted-foreground">{tr("Qualidade")}</span>
+                  <select value={createQuality} onChange={(event) => setCreateQuality(event.target.value as "draft" | "standard" | "premium")} className="mt-1 w-full rounded-lg border border-border bg-background px-2.5 py-2 text-sm">
+                    {CREATE_QUALITIES.map((quality) => <option key={quality.value} value={quality.value}>{tr(quality.label)}</option>)}
+                  </select>
+                </label>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCreateDetails((current) => !current)}
+                className="mt-3 inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground"
+              >
+                {showCreateDetails ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
+                {tr("Mais detalhes (opcional) — a IA já decide o resto sozinha")}
+              </button>
+              {showCreateDetails && (
+                <div className="mt-3 space-y-3 rounded-xl border border-border bg-background/60 p-3.5">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className="block text-xs">
+                      <span className="text-muted-foreground">{tr("Produto ou serviço")}</span>
+                      <input value={detailProduct} onChange={(event) => setDetailProduct(event.target.value)} placeholder={tr("Ex.: Clínica Vida")} className="mt-1 w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-sm" />
+                    </label>
+                    <label className="block text-xs">
+                      <span className="text-muted-foreground">{tr("Oferta (opcional)")}</span>
+                      <input value={detailOffer} onChange={(event) => setDetailOffer(event.target.value)} placeholder={tr("Ex.: Avaliação gratuita")} className="mt-1 w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-sm" />
+                    </label>
+                    <label className="block text-xs">
+                      <span className="text-muted-foreground">{tr("Público (opcional)")}</span>
+                      <input value={detailAudience} onChange={(event) => setDetailAudience(event.target.value)} placeholder={tr("Ex.: Adultos 30–55 anos")} className="mt-1 w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-sm" />
+                    </label>
+                    <label className="block text-xs">
+                      <span className="text-muted-foreground">{tr("Chamada para ação (opcional)")}</span>
+                      <input value={detailCta} onChange={(event) => setDetailCta(event.target.value)} placeholder={tr("Ex.: Agende agora")} className="mt-1 w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-sm" />
+                    </label>
+                  </div>
+                  <label className="block text-xs">
+                    <span className="text-muted-foreground">{tr("Textos obrigatórios (opcional, separe por vírgula ou linha)")}</span>
+                    <input value={detailMandatory} onChange={(event) => setDetailMandatory(event.target.value)} placeholder={tr("Ex.: CRO 12345, Agende agora")} className="mt-1 w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-sm" />
+                  </label>
+                  <label className="flex items-start gap-2 text-xs text-muted-foreground">
+                    <input type="checkbox" checked={detailPhotorealism} onChange={(event) => setDetailPhotorealism(event.target.checked)} className="mt-0.5" />
+                    <span>{tr("Preciso de aparência fotorrealista (exige provedor de imagem com IA conectado e revisão multimodal; sem isso a IA avisa em vez de entregar algo abaixo do padrão).")}</span>
+                  </label>
+                  <p className="text-[11px] text-muted-foreground">
+                    {tr("A IA usa automaticamente sua marca e os ativos aprovados da biblioteca (fotos de produto, logos, estilos). Para uma foto específica, peça ao Diretor Criativo para salvá-la e aprová-la na Biblioteca.")}
+                  </p>
+                </div>
+              )}
+              <div className="mt-4 flex flex-wrap items-center gap-3">
+                <Button size="lg" onClick={() => void startCreation()} disabled={creating || prompt.trim().length < 3} className="min-w-[190px]">
+                  {creating ? <Loader2 className="mr-2 size-4 animate-spin" /> : <Sparkles className="mr-2 size-4" />}
+                  {creating ? tr("Criando com IA...") : tr("Criar com IA")}
+                </Button>
+                <span className="text-xs text-muted-foreground">
+                  {tr("Nada é publicado sem sua aprovação. Você recebe o arquivo pronto para baixar.")}
+                </span>
+              </div>
+              <div className="mt-4 grid gap-2 text-[11px] text-muted-foreground sm:grid-cols-4">
+                {[tr("1. Entende o pedido"), tr("2. Cria e compõe"), tr("3. Revisa a qualidade"), tr("4. Entrega pronto")].map((step) => (
+                  <div key={step} className="rounded-lg border border-border bg-background/60 px-2.5 py-1.5 text-center">{step}</div>
+                ))}
+              </div>
+            </section>
+
+            {(creating || currentCreation) && (
+              <section className="space-y-4 rounded-2xl border border-border bg-card p-5">
+                {creating ? (
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-2">
+                      <Loader2 className="size-4 animate-spin text-[color:var(--squadia-blue)]" />
+                      <h3 className="text-sm font-semibold">{tr("A IA está criando sua peça...")}</h3>
+                      <span className="ml-auto font-mono text-xs text-muted-foreground">{creationJob?.progress ?? 0}%</span>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      {creationJob?.progressLabel || tr(STAGE_LABELS[activeStage] ?? "Preparando a criação")}
+                    </p>
+                    <div className="h-2 overflow-hidden rounded-full bg-muted">
+                      <div className="h-full bg-[color:var(--squadia-blue)] transition-all duration-700" style={{ width: `${Math.max(4, creationJob?.progress ?? 3)}%` }} />
+                    </div>
+                  </div>
+                ) : creationOutcome === "delivered" ? (
+                  <div className="flex items-start gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5">
+                    <CheckCircle2 className="mt-0.5 size-5 shrink-0 text-emerald-400" />
+                    <div>
+                      <h3 className="text-sm font-semibold text-emerald-300">{tr("Pronto! Sua criação foi aprovada e entregue.")}</h3>
+                      <p className="text-xs text-muted-foreground">
+                        {tr("Revisão visual: {score}/100 (mínimo {threshold}) · tentativa(s): {attempts} · {engine}", { score: creationScore, threshold: creationThreshold, attempts: currentCreation?.run.attempts ?? 1, engine: engineLabel })}
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5">
+                    <AlertTriangle className="mt-0.5 size-5 shrink-0 text-amber-400" />
+                    <div>
+                      <h3 className="text-sm font-semibold text-amber-300">{tr("A IA revisou e ainda não aprovou esta versão.")}</h3>
+                      <p className="text-xs text-muted-foreground">
+                        {tr("Motivo: {reason} · revisão {score}/100 (mínimo {threshold})", { reason: String(creationResult.reason ?? "qualidade abaixo do padrão"), score: creationScore, threshold: creationThreshold })}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {!creating && creationOutcome === "needs_revision" && unresolvedIssues.length > 0 && (
+                  <div className="rounded-lg border border-border bg-background p-3">
+                    <div className="text-xs font-medium">{tr("O que precisa melhorar")}</div>
+                    <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-amber-500">
+                      {unresolvedIssues.slice(0, 6).map((issue, index) => <li key={index}>{String(issue.message ?? JSON.stringify(issue))}</li>)}
+                    </ul>
+                    {creationSuggestions.length > 0 && (
+                      <p className="mt-2 text-[11px] text-muted-foreground">{tr("Sugestões da IA")}: {creationSuggestions.slice(0, 3).join(" · ")}</p>
+                    )}
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  {(creating ? stageOrder : Array.from(new Set(creationSteps.map((step) => step.stage)))).map((stage) => {
+                    const stageSteps = creationSteps.filter((step) => step.stage === stage);
+                    const step = stageSteps[stageSteps.length - 1];
+                    const stageIdx = stageOrder.indexOf(stage);
+                    const isActive = creating && stage === activeStage;
+                    const pending = creating && !step && !isActive && stageIdx > activeStageIndex;
+                    const skipped = creating && !step && !isActive && stageIdx < activeStageIndex;
+                    if (!creating && !step) return null;
+                    return (
+                      <div key={stage} className={cn("flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs", isActive ? "border-[color:var(--squadia-blue)]/60 bg-[color:var(--squadia-blue)]/10" : "border-border bg-background/50", pending && "opacity-50")}>
+                        {step?.status === "succeeded" ? <CheckCircle2 className="size-3.5 shrink-0 text-emerald-400" />
+                          : step?.status === "failed" || step?.status === "needs_revision" ? <AlertTriangle className="size-3.5 shrink-0 text-amber-400" />
+                            : isActive ? <Loader2 className="size-3.5 shrink-0 animate-spin text-[color:var(--squadia-blue)]" />
+                              : <span className={cn("size-2 shrink-0 rounded-full", skipped ? "bg-muted-foreground/40" : "bg-muted-foreground/25")} />}
+                        <span className="min-w-0 flex-1 truncate">{tr(STAGE_LABELS[stage] ?? stage)}</span>
+                        {step?.score !== null && step?.score !== undefined && <span className="font-mono text-[10px] text-muted-foreground">{step.score}/100</span>}
+                        {step?.status && !isActive && <span className="text-[10px] uppercase text-muted-foreground">{step.status === "succeeded" ? tr("ok") : step.status}</span>}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {!creating && currentCreation && creationOutcome === "delivered" && runPreview && (
+                  <div className="space-y-3 rounded-xl border border-border bg-background p-3">
+                    {runPreview.contentType.startsWith("video/") ? (
+                      <video controls src={runPreview.url} className="max-h-[460px] w-full rounded-lg bg-black" />
+                    ) : (
+                      <img src={runPreview.url} alt={runPreview.filename} className="mx-auto max-h-[460px] rounded-lg object-contain" />
+                    )}
+                    <div className="flex flex-wrap items-center gap-3">
+                      <a href={runPreview.url} download={runPreview.filename} className="inline-flex items-center gap-1.5 rounded-md bg-[color:var(--squadia-blue)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90">
+                        <Download className="size-3.5" /> {tr("Baixar arquivo final")}
+                      </a>
+                      <span className="text-[11px] text-muted-foreground">{runPreview.filename}</span>
+                      <span className="text-[11px] text-muted-foreground">·</span>
+                      <span className="text-[11px] text-muted-foreground">
+                        {multimodalReview ? tr("Revisão multimodal ativa") : tr("Revisão automática determinística + direção de arte")}
+                      </span>
+                    </div>
+                    {assetMode === "local_deterministic" && (
+                      <p className="text-[11px] text-muted-foreground">
+                        {tr("Dica: para fotos fotorrealistas geradas por IA, conecte um provedor de imagem em Conexões. Sem ele, a IA cria a peça com design inteligente local e seus ativos aprovados.")}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {creationRunId && !creating && (
+                  <div className="space-y-2 rounded-xl border border-border bg-background p-3">
+                    <div className="text-xs font-medium">{tr("Quer mudar algo? Peça à IA em linguagem natural")}</div>
+                    <div className="flex flex-wrap gap-2">
+                      <input
+                        value={adjustPrompt}
+                        onChange={(event) => setAdjustPrompt(event.target.value)}
+                        onKeyDown={(event) => { if (event.key === "Enter" && adjustPrompt.trim().length >= 3) void startCreation(adjustPrompt); }}
+                        placeholder={tr("Ex.: deixe o título maior, destaque o desconto e use um tom mais alegre")}
+                        className="min-w-[200px] flex-1 rounded-md border border-border bg-background px-2.5 py-1.5 text-sm"
+                      />
+                      <Button size="sm" onClick={() => void startCreation(adjustPrompt)} disabled={adjustPrompt.trim().length < 3}>
+                        <Wand2 className="mr-1.5 size-3.5" /> {tr("Pedir ajuste à IA")}
+                      </Button>
+                    </div>
+                    <button type="button" onClick={() => void deleteRun(creationRunId)} className="text-[11px] text-muted-foreground hover:text-red-400">
+                      {tr("Excluir esta criação")}
+                    </button>
+                    {creationOutcome !== "delivered" && (
+                      <button
+                        type="button"
+                        onClick={() => setAdjustPrompt(creationSuggestions.length > 0 ? `Incorpore as correções sugeridas pela revisão: ${creationSuggestions.slice(0, 3).join("; ")}` : "Aumente o contraste e a legibilidade e deixe o texto principal mais claro.")}
+                        className="text-[11px] text-[color:var(--squadia-blue)] hover:underline"
+                      >
+                        {tr("Usar sugestões da revisão automática")}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </section>
+            )}
+          </div>
+
+          <aside className="space-y-4">
+            <section className="rounded-2xl border border-border bg-card p-4">
+              <div className="flex items-center justify-between">
+                <h3 className="flex items-center gap-1.5 text-sm font-semibold"><Bot className="size-4" /> {tr("Como a IA trabalha")}</h3>
+              </div>
+              <ul className="mt-2 space-y-2 text-xs text-muted-foreground">
+                <li>{tr("Entende seu pedido e define direção de arte, tipografia, cores e formato.")}</li>
+                <li>{tr("Usa sua marca e os ativos aprovados da biblioteca para manter a identidade.")}</li>
+                <li>{tr("Escreve e posiciona textos/CTA, preservando produto e logo sem redesenhar.")}</li>
+                <li>{tr("Renderiza o arquivo real, revisa qualidade/contraste/textos e só entrega se passar.")}</li>
+                <li>{tr("Você pode pedir ajustes conversando, sem editar camadas manualmente.")}</li>
+              </ul>
+            </section>
+            <section className="rounded-2xl border border-border bg-card p-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold">{tr("Últimas criações")}</h3>
+                <button type="button" onClick={() => void loadRuns()} className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground">
+                  <RefreshCw className={cn("size-3.5", runsLoading && "animate-spin")} /> {tr("Atualizar")}
+                </button>
+              </div>
+              <div className="mt-2 space-y-1.5">
+                {runs.slice(0, 5).map((run) => (
+                  <button
+                    key={run.id}
+                    type="button"
+                    onClick={() => { setCreationRunId(run.id); void openRun(run.id); }}
+                    className={cn("w-full rounded-lg border px-2.5 py-2 text-left text-xs transition", selectedRun?.run.id === run.id ? "border-[color:var(--squadia-blue)] bg-[color:var(--squadia-blue)]/10" : "border-border bg-background hover:border-[color:var(--squadia-blue)]/60")}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate font-medium">{run.name}</span>
+                      <span className={cn("shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-semibold uppercase", run.status === "succeeded" ? "bg-emerald-500/15 text-emerald-400" : run.status === "needs_revision" ? "bg-amber-500/15 text-amber-500" : run.status === "failed" ? "bg-red-500/15 text-red-400" : "bg-muted text-muted-foreground")}>
+                        {run.status === "succeeded" ? tr("pronto") : run.status === "needs_revision" ? tr("ajustar") : run.status}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-muted-foreground">{new Date(run.createdAt).toLocaleString()}</div>
+                  </button>
+                ))}
+                {runs.length === 0 && !runsLoading && (
+                  <p className="text-xs text-muted-foreground">{tr("Nenhuma criação ainda. Descreva acima o que precisa e clique em Criar com IA.")}</p>
+                )}
+              </div>
+              {runs.length > 0 && (
+                <button type="button" onClick={() => setTab("materials")} className="mt-2 text-[11px] text-[color:var(--squadia-blue)] hover:underline">
+                  {tr("Ver todas as criações")}
+                </button>
+              )}
+            </section>
+          </aside>
+        </div>
+      )}
+
+      {tab === "advanced" && (
         <div className="grid gap-4 lg:grid-cols-[270px_minmax(0,1fr)_300px]">
+          <div className="rounded-lg border border-border bg-muted/40 px-4 py-2.5 text-xs text-muted-foreground lg:col-span-3">
+            {tr("Editor avançado (opcional): use para ajustes finos de designers ou casos muito específicos. Para o dia a dia, descreva o que precisa na aba Criar com IA — a produção é autônoma.")}
+          </div>
           {/* Projects column */}
           <aside className="space-y-3 rounded-xl border border-border bg-card p-3">
             <div className="space-y-2">
@@ -1571,11 +2089,11 @@ export function CreativeStudio() {
         </div>
       )}
 
-      {tab === "pipeline" && (
+      {tab === "materials" && (
         <div className="grid gap-4 lg:grid-cols-[360px_minmax(0,1fr)]">
           <div className="space-y-3 rounded-xl border border-border bg-card p-4">
             <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold">{tr("Execuções de produção")}</h2>
+              <h2 className="text-sm font-semibold">{tr("Minhas criações")}</h2>
               <Button size="sm" variant="outline" onClick={() => void loadRuns()} disabled={runsLoading}>
                 <RefreshCw className={cn("mr-1 size-3.5", runsLoading && "animate-spin")} /> {tr("Atualizar")}
               </Button>
@@ -1609,7 +2127,7 @@ export function CreativeStudio() {
               ))}
               {runs.length === 0 && !runsLoading && (
                 <p className="rounded-lg border border-dashed border-border p-4 text-xs text-muted-foreground">
-                  {tr("Nenhuma execução ainda. O pipeline é acionado por agentes com a ferramenta creative_production_run (ex.: peça ao Diretor Criativo).")}
+                  {tr("Nenhuma criação ainda. Vá em Criar com IA, descreva o que precisa e a produção acontece automaticamente.")}
                 </p>
               )}
             </div>
@@ -1635,7 +2153,12 @@ export function CreativeStudio() {
                     <h2 className="text-lg font-semibold">{selectedRun.run.name}</h2>
                     <p className="text-xs text-muted-foreground">{tr("Execução {id}", { id: selectedRun.run.id.slice(0, 8) })} · {tr("status")}: {selectedRun.run.status} · {tr("tentativas")}: {selectedRun.run.attempts}/{selectedRun.run.maxAttempts} · {tr("custo")}: {selectedRun.run.costCents}c</p>
                   </div>
-                  <span className="rounded-full bg-muted px-2.5 py-1 text-xs">{selectedRun.run.currentStage ?? "—"}</span>
+                  <div className="flex items-center gap-2">
+                    <span className="rounded-full bg-muted px-2.5 py-1 text-xs">{selectedRun.run.currentStage ?? "—"}</span>
+                    <Button size="sm" variant="ghost" onClick={() => void deleteRun(selectedRun.run.id)} title={tr("Excluir criação")}>
+                      <Trash2 className="size-3.5" />
+                    </Button>
+                  </div>
                 </div>
                 {runPreview && (
                   <div className="space-y-2 rounded-lg border border-border bg-background p-3">

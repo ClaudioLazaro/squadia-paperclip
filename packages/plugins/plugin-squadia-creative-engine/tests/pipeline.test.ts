@@ -166,6 +166,36 @@ describe("production quality pipeline", () => {
     }
   }, 90_000);
 
+  it("creates a real AI-directed video (MP4) when kind=video and FFmpeg is available", async () => {
+    const { findOnPath } = await import("../src/components.js");
+    if (!(await findOnPath(["ffmpeg"]))) return;
+    const { engine, db, cleanup } = await createTestEngine();
+    try {
+      const result = await engine.productionRun(
+        {
+          name: "Vídeo criado pela IA",
+          brief: { objective: "Crie um vídeo curto promocional para a clínica com oferta de avaliação gratuita", product: "Clínica Vida" },
+          spec: { kind: "video", width: 320, height: 240, fps: 8, durationMs: 1000, threshold: 85, maxAttempts: 2, timeoutMs: 60_000 },
+        },
+        runCtx(),
+      );
+      const run = result.run as Record<string, unknown>;
+      expect(run.status).toBe("succeeded");
+      const delivered = (run.result as Record<string, unknown>).delivered as Record<string, unknown>;
+      const artifact = await db.getArtifact(String(delivered.artifactId));
+      expect(artifact).toBeTruthy();
+      expect(artifact!.contentType).toBe("video/mp4");
+      expect(artifact!.filename.endsWith(".mp4")).toBe(true);
+      const renderingStep = (result.steps as Array<{ stage: string; details?: Record<string, unknown> }>).find((step) => step.stage === "rendering");
+      expect(renderingStep?.details).toMatchObject({ contentType: "video/mp4", fps: 8, frames: 8 });
+      const bytes = await readFile(artifact!.filePath);
+      expect(bytes.length).toBeGreaterThan(500);
+      expect(bytes.subarray(4, 8).toString("ascii")).toBe("ftyp");
+    } finally {
+      await cleanup();
+    }
+  }, 120_000);
+
   it("refuses to approve material requiring photorealism without OCR/multimodal review", async () => {
     const { engine, db, cleanup } = await createTestEngine();
     try {
@@ -317,6 +347,19 @@ describe("production pipeline orchestrator with injected runtime", () => {
     expect((result.run.result as Record<string, unknown>).reason).toBe("budget_exhausted");
     expect(result.run.costCents).toBe(10);
     expect(result.steps.find((step) => step.stage === "delivery")!.status).toBe("failed");
+  });
+
+  it("derives lay-friendly headline/body/CTA from a natural-language objective", () => {
+    const brief = normalizeProductionBrief({
+      objective: "Quero um post para Instagram anunciando promoção de 30% em bolsas femininas até domingo",
+    });
+    expect(brief.headline).toBeTruthy();
+    expect(brief.headline!.toLowerCase()).toContain("promoção de 30%");
+    expect(brief.callToAction).toBe("Comprar agora");
+    expect(brief.headline).not.toContain("Crie");
+    const clinic = normalizeProductionBrief({ objective: "Crie um anúncio para agendar avaliação odontológica" });
+    expect(clinic.callToAction).toBe("Agende agora");
+    expect(clinic.headline!.toLowerCase()).toContain("avaliação");
   });
 
   it("refinement adds missing mandatory texts and decorative accents deterministically", () => {

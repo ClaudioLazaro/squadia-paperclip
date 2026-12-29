@@ -3623,6 +3623,7 @@ export class CreativeEngine {
     const runId = asString(params.runId) ?? job.id;
     const projectId = asString(params.projectId) ?? null;
     const name = asString(params.name) ?? brief.product ?? brief.headline ?? "Produção criativa";
+    const studioResolver = this.studioSourceResolverFor(companyId, workDir, ctx.signal);
 
     const runtime: ProductionPipelineRuntime = {
       companyId,
@@ -3913,7 +3914,35 @@ export class CreativeEngine {
           workProductId: artifact.workProductId,
         };
       },
-      resolveStudioSource: this.studioSourceResolverFor(companyId, workDir, ctx.signal),
+      resolveStudioSource: studioResolver,
+      renderVideo: async (input) => {
+        const slug = input.document.name.toLowerCase().replace(/[^a-z0-9]+/gi, "-").slice(0, 40) || "creative";
+        const filename = `pipeline-${slug}-v${input.attempt}.mp4`;
+        const outputPath = path.join(input.workDir, filename);
+        await ctx.report(55, "Renderizando vídeo com Skia + FFmpeg");
+        const rendered = await renderStudioVideo(input.document, {
+          resolver: studioResolver,
+          components: this.components,
+          workDir: input.workDir,
+          outputPath,
+          format: "mp4",
+          fps: input.document.fps,
+          durationMs: input.document.durationMs,
+          signal: ctx.signal,
+          onProgress: (progress, label) => ctx.report(Math.max(55, Math.min(84, progress)), label),
+        });
+        return {
+          outputPath,
+          filename,
+          contentType: rendered.contentType,
+          width: rendered.width,
+          height: rendered.height,
+          fps: rendered.fps,
+          durationMs: rendered.durationMs,
+          frames: rendered.frames,
+          missingAssets: rendered.missingAssets,
+        };
+      },
       remainingCostCents: async (run) => {
         const maxCost = run.maxCostCents > 0 ? run.maxCostCents : (config.maxCostCentsPerJob ?? 0);
         const used = job.id ? (await this.db.listProviderUsage(job.id)).filter((row) => row.status === "succeeded").reduce((sum, row) => sum + (row.costCents ?? 0), 0) : 0;
