@@ -1,0 +1,298 @@
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { CreativeEngine } from "../src/engine.js";
+import type {
+  ArtifactRow,
+  BrandKit,
+  ComponentStateRow,
+  CreativeDb,
+  HostBridge,
+  JobEventRow,
+  JobPatch,
+  JobRow,
+  JsonObject,
+  ProviderUsageRow,
+  TemplateRow,
+  UploadedAttachment,
+} from "../src/types.js";
+import type { ComponentCatalogEntry, PlatformKey } from "../src/components.js";
+
+export class MemoryCreativeDb implements CreativeDb {
+  brands = new Map<string, BrandKit>();
+  templates = new Map<string, TemplateRow>();
+  jobs = new Map<string, JobRow>();
+  events: JobEventRow[] = [];
+  artifacts = new Map<string, ArtifactRow>();
+  components = new Map<string, ComponentStateRow>();
+  usage: ProviderUsageRow[] = [];
+
+  async getBrandKit(companyId: string): Promise<BrandKit | null> {
+    return this.brands.get(companyId) ?? null;
+  }
+  async upsertBrandKit(brand: BrandKit): Promise<void> {
+    this.brands.set(brand.companyId, { ...brand });
+  }
+  async listTemplates(companyId: string): Promise<TemplateRow[]> {
+    return [...this.templates.values()].filter((t) => t.companyId === companyId);
+  }
+  async upsertTemplate(template: TemplateRow): Promise<void> {
+    this.templates.set(`${template.companyId}:${template.slug}`, { ...template });
+  }
+  async insertJob(job: JobRow): Promise<void> {
+    this.jobs.set(job.id, { ...job });
+  }
+  async getJob(id: string): Promise<JobRow | null> {
+    const job = this.jobs.get(id);
+    return job ? { ...job } : null;
+  }
+  async listJobs(filter: {
+    companyId?: string;
+    issueId?: string;
+    statuses?: JobRow["status"][];
+    limit?: number;
+  }): Promise<JobRow[]> {
+    let rows = [...this.jobs.values()];
+    if (filter.companyId) rows = rows.filter((j) => j.companyId === filter.companyId);
+    if (filter.issueId) rows = rows.filter((j) => j.issueId === filter.issueId);
+    if (filter.statuses && filter.statuses.length > 0) rows = rows.filter((j) => filter.statuses!.includes(j.status));
+    rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return rows.slice(0, filter.limit ?? 50).map((j) => ({ ...j }));
+  }
+  async updateJob(id: string, patch: JobPatch): Promise<boolean> {
+    const job = this.jobs.get(id);
+    if (!job) return false;
+    Object.assign(job, patch);
+    return true;
+  }
+  async claimJob(id: string, startedAt: string, workDir: string | null): Promise<JobRow | null> {
+    const job = this.jobs.get(id);
+    if (!job || job.status !== "queued" || job.cancelRequested) return null;
+    job.status = "running";
+    job.attempts += 1;
+    job.startedAt = startedAt;
+    job.workDir = workDir;
+    job.updatedAt = startedAt;
+    job.progress = 0;
+    job.error = null;
+    job.errorCode = null;
+    return { ...job };
+  }
+  async listRunningJobs(): Promise<JobRow[]> {
+    return [...this.jobs.values()].filter((j) => j.status === "running").map((j) => ({ ...j }));
+  }
+  async addJobEvent(event: JobEventRow): Promise<void> {
+    this.events.push({ ...event });
+  }
+  async listJobEvents(jobId: string, limit = 100): Promise<JobEventRow[]> {
+    return this.events.filter((e) => e.jobId === jobId).slice(0, limit);
+  }
+  async insertArtifact(artifact: ArtifactRow): Promise<void> {
+    this.artifacts.set(artifact.id, { ...artifact });
+  }
+  async nextArtifactVersion(companyId: string, issueId: string | null, slug: string): Promise<number> {
+    const versions = [...this.artifacts.values()]
+      .filter((a) => a.companyId === companyId && a.issueId === issueId && a.slug === slug)
+      .map((a) => a.version);
+    return (versions.length ? Math.max(...versions) : 0) + 1;
+  }
+  async getArtifact(id: string): Promise<ArtifactRow | null> {
+    const artifact = this.artifacts.get(id);
+    return artifact ? { ...artifact } : null;
+  }
+  async listArtifacts(filter: { companyId: string; issueId?: string | null; ids?: string[]; limit?: number }): Promise<ArtifactRow[]> {
+    let rows = [...this.artifacts.values()].filter((a) => a.companyId === filter.companyId);
+    if (filter.issueId) rows = rows.filter((a) => a.issueId === filter.issueId);
+    if (filter.ids && filter.ids.length > 0) rows = rows.filter((a) => filter.ids!.includes(a.id));
+    return rows.slice(0, filter.limit ?? 50).map((a) => ({ ...a }));
+  }
+  async updateArtifact(id: string, patch: Partial<ArtifactRow>): Promise<void> {
+    const artifact = this.artifacts.get(id);
+    if (!artifact) return;
+    Object.assign(artifact, patch);
+  }
+  async getComponent(componentId: string): Promise<ComponentStateRow | null> {
+    const row = this.components.get(componentId);
+    return row ? { ...row } : null;
+  }
+  async listComponents(): Promise<ComponentStateRow[]> {
+    return [...this.components.values()];
+  }
+  async upsertComponent(row: ComponentStateRow): Promise<void> {
+    this.components.set(row.componentId, { ...row });
+  }
+  async recordProviderUsage(row: ProviderUsageRow): Promise<void> {
+    this.usage.push({ ...row });
+  }
+  async listProviderUsage(jobId: string): Promise<ProviderUsageRow[]> {
+    return this.usage.filter((u) => u.jobId === jobId);
+  }
+}
+
+export interface FakeHostOptions {
+  configs?: Record<string, Record<string, unknown>>;
+  secrets?: Record<string, string>;
+  runIssues?: Record<string, string>;
+}
+
+export class FakeHost implements HostBridge {
+  configs: Record<string, Record<string, unknown>>;
+  secrets: Record<string, string>;
+  runIssues: Record<string, string>;
+  uploads = new Map<string, { input: Parameters<HostBridge["uploadAttachment"]>[0]; bytes: Buffer }>();
+  confirmations: Array<{ issueId: string; interaction: unknown; companyId: string; options: unknown }> = [];
+  activities: Array<Record<string, unknown>> = [];
+  logs: Array<{ level: string; message: string; meta?: Record<string, unknown> }> = [];
+  fetchImpl: typeof fetch;
+
+  constructor(options: FakeHostOptions = {}) {
+    this.configs = options.configs ?? {};
+    this.secrets = options.secrets ?? {};
+    this.runIssues = options.runIssues ?? {};
+    this.fetchImpl = fetch;
+  }
+
+  async companyConfig(companyId: string): Promise<Record<string, unknown>> {
+    return this.configs[companyId] ?? {};
+  }
+  async resolveSecret(ref: unknown, options: { companyId: string; configPath: string }): Promise<string> {
+    const secretId = typeof ref === "string" ? ref : (ref as { secretId?: string })?.secretId;
+    if (!secretId || !(secretId in this.secrets)) {
+      throw new Error(`Secret not found at ${options.configPath}`);
+    }
+    return this.secrets[secretId]!;
+  }
+  async query<T = Record<string, unknown>>(_sql: string, _params?: unknown[]): Promise<T[]> {
+    return [] as T[];
+  }
+  async execute(_sql: string, _params?: unknown[]): Promise<{ rowCount: number }> {
+    return { rowCount: 0 };
+  }
+  async uploadAttachment(input: Parameters<HostBridge["uploadAttachment"]>[0]): Promise<UploadedAttachment> {
+    const bytes = input.filePath ? await readFile(input.filePath) : Buffer.from(input.contentBase64 ?? "", "base64");
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const attachmentId = randomUUID();
+    this.uploads.set(attachmentId, { input, bytes });
+    return {
+      attachmentId,
+      artifactWorkProductId: input.createdByRunId ? randomUUID() : null,
+      contentType: input.contentType,
+      byteSize: bytes.length,
+      sha256,
+      originalFilename: input.originalFilename,
+    };
+  }
+  async getAttachmentContent(attachmentId: string, companyId: string, _options?: { maxBytes?: number | null }) {
+    const upload = this.uploads.get(attachmentId);
+    if (!upload) return null;
+    if (upload.input.companyId !== companyId) return null;
+    return {
+      attachmentId,
+      contentType: upload.input.contentType,
+      byteSize: upload.bytes.length,
+      sha256: createHash("sha256").update(upload.bytes).digest("hex"),
+      originalFilename: upload.input.originalFilename,
+      contentBase64: upload.bytes.toString("base64"),
+    };
+  }
+  async requestConfirmation(
+    issueId: string,
+    interaction: Parameters<NonNullable<HostBridge["requestConfirmation"]>>[1],
+    companyId: string,
+    options?: { authorAgentId?: string },
+  ): Promise<{ id: string }> {
+    this.confirmations.push({ issueId, interaction, companyId, options });
+    return { id: randomUUID() };
+  }
+  async logActivity(entry: Record<string, unknown>): Promise<void> {
+    this.activities.push(entry);
+  }
+  async fetch(url: string, init?: RequestInit): Promise<Response> {
+    return this.fetchImpl(url, init);
+  }
+  async resolveIssueForRun(runId: string, _companyId: string): Promise<string | null> {
+    return this.runIssues[runId] ?? null;
+  }
+  logger = {
+    info: (message: string, meta?: Record<string, unknown>) => {
+      this.logs.push({ level: "info", message, meta });
+    },
+    warn: (message: string, meta?: Record<string, unknown>) => {
+      this.logs.push({ level: "warn", message, meta });
+    },
+    error: (message: string, meta?: Record<string, unknown>) => {
+      this.logs.push({ level: "error", message, meta });
+    },
+    debug: (message: string, meta?: Record<string, unknown>) => {
+      this.logs.push({ level: "debug", message, meta });
+    },
+  };
+}
+
+export const COMPANY_ID = "11111111-1111-4111-8111-111111111111";
+export const ISSUE_ID = "22222222-2222-4222-8222-222222222222";
+export const RUN_ID = "33333333-3333-4333-8333-333333333333";
+export const AGENT_ID = "44444444-4444-4444-8444-444444444444";
+
+export function runCtx(overrides: Partial<{ companyId: string; agentId: string; runId: string; projectId: string }> = {}) {
+  return {
+    companyId: COMPANY_ID,
+    agentId: AGENT_ID,
+    runId: RUN_ID,
+    projectId: undefined,
+    ...overrides,
+  };
+}
+
+export async function createTestEngine(options: {
+  host?: FakeHost;
+  db?: MemoryCreativeDb;
+  configs?: Record<string, Record<string, unknown>>;
+  catalog?: readonly ComponentCatalogEntry[];
+  platform?: PlatformKey | null;
+  autoInstallEssential?: boolean;
+  dataDir?: string;
+  env?: Record<string, string | undefined>;
+} = {}): Promise<{
+  engine: CreativeEngine;
+  host: FakeHost;
+  db: MemoryCreativeDb;
+  dataDir: string;
+  cleanup: () => Promise<void>;
+}> {
+  const tmp = options.dataDir ? null : await mkdtemp(path.join(os.tmpdir(), "creative-engine-test-"));
+  const dataDir = options.dataDir ?? tmp!;
+  const db = options.db ?? new MemoryCreativeDb();
+  const host = options.host ?? new FakeHost({
+    configs: options.configs,
+    runIssues: { [RUN_ID]: ISSUE_ID },
+  });
+  if (!host.runIssues[RUN_ID] && !options.host) host.runIssues[RUN_ID] = ISSUE_ID;
+  const engine = await CreativeEngine.create({
+    host,
+    db,
+    dataDir,
+    concurrency: 2,
+    autoInstallEssential: options.autoInstallEssential ?? false,
+    allowLoopbackHttp: true,
+    pollIntervalMs: 20,
+    catalog: options.catalog,
+    platform: options.platform,
+    env: { ...process.env, ...(options.env ?? {}) },
+  });
+  return {
+    engine,
+    host,
+    db,
+    dataDir,
+    cleanup: async () => {
+      engine.dispose();
+      if (tmp) await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
+    },
+  };
+}
+
+export function makeRunResultData(result: JsonObject): JsonObject {
+  return result;
+}

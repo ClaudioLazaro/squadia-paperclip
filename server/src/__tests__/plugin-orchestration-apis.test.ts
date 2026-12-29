@@ -1300,6 +1300,93 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
     expect(content).toBeNull();
   });
 
+  it("creates an issue attachment from plugin bytes and attributes an artifact work product to a run", async () => {
+    const { companyId, agentId } = await seedCompanyAndAgent();
+    const issueId = randomUUID();
+    await db.insert(issues).values({
+      id: issueId, companyId, title: "Deliverable", status: "in_progress", priority: "medium",
+    });
+    const runId = randomUUID();
+    await db.insert(heartbeatRuns).values({
+      id: runId,
+      companyId,
+      agentId,
+      scopeKind: "issue",
+      issueId,
+      status: "running",
+      invocationSource: "assignment",
+      runtimeMode: "legacy",
+    });
+    const services = buildHostServices(db, "plugin-record-id", "squadia.creative-engine", createEventBusStub());
+    const created = await services.issues.createAttachment({
+      companyId,
+      issueId,
+      originalFilename: "creative.png",
+      contentType: "image/png",
+      contentBase64: Buffer.from("fake-png-bytes").toString("base64"),
+      createdByAgentId: agentId,
+      createdByRunId: runId,
+    });
+    expect(created.attachmentId).toBeTruthy();
+    expect(created.contentType).toBe("image/png");
+    expect(created.byteSize).toBe(14);
+    expect(created.originalFilename).toBe("creative.png");
+    expect(created.artifactWorkProductId).toBeTruthy();
+
+    const rows = await db.select().from(issueAttachments).where(eq(issueAttachments.issueId, issueId));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.originatingRunId).toBe(runId);
+
+    const roundtrip = await services.issues.getAttachmentContent({
+      attachmentId: created.attachmentId,
+      companyId,
+      maxBytes: 1024,
+    });
+    expect(roundtrip?.contentBase64).toBe(Buffer.from("fake-png-bytes").toString("base64"));
+    const listed = await services.issues.listAttachments({ issueId, companyId });
+    expect(listed).toHaveLength(1);
+  });
+
+  it("rejects unsupported types, empty payloads and cross-company issues for plugin attachments", async () => {
+    const { companyId } = await seedCompanyAndAgent();
+    const otherCompany = randomUUID();
+    await db.insert(companies).values({
+      id: otherCompany, name: "Other", issuePrefix: issuePrefix(otherCompany), requireBoardApprovalForNewAgents: false,
+    });
+    const issueId = randomUUID();
+    await db.insert(issues).values({
+      id: issueId, companyId, title: "Deliverable", status: "in_progress", priority: "medium",
+    });
+    const services = buildHostServices(db, "plugin-record-id", "squadia.creative-engine", createEventBusStub());
+    await expect(
+      services.issues.createAttachment({
+        companyId,
+        issueId,
+        originalFilename: "evil.exe",
+        contentType: "application/x-msdownload",
+        contentBase64: Buffer.from("MZ").toString("base64"),
+      }),
+    ).rejects.toThrow(/Unsupported attachment type/);
+    await expect(
+      services.issues.createAttachment({
+        companyId,
+        issueId,
+        originalFilename: "empty.png",
+        contentType: "image/png",
+        contentBase64: "",
+      }),
+    ).rejects.toThrow(/requires filePath or contentBase64/);
+    await expect(
+      services.issues.createAttachment({
+        companyId: otherCompany,
+        issueId,
+        originalFilename: "cross.png",
+        contentType: "image/png",
+        contentBase64: Buffer.from("x").toString("base64"),
+      }),
+    ).rejects.toThrow(/Issue not found/);
+  });
+
   it("getAttachmentContent refuses an over-cap attachment", async () => {
     const { companyId } = await seedCompanyAndAgent();
     const issueId = randomUUID();

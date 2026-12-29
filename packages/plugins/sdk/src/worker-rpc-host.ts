@@ -1222,6 +1222,21 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
           });
         },
 
+        async createAttachment(input) {
+          return callHost("issues.createAttachment", {
+            companyId: input.companyId,
+            issueId: input.issueId,
+            originalFilename: input.originalFilename,
+            contentType: input.contentType,
+            ...(input.filePath !== undefined ? { filePath: input.filePath } : {}),
+            ...(input.contentBase64 !== undefined ? { contentBase64: input.contentBase64 } : {}),
+            ...(input.issueCommentId !== undefined ? { issueCommentId: input.issueCommentId } : {}),
+            ...(input.issueLevel !== undefined ? { issueLevel: input.issueLevel } : {}),
+            ...(input.createdByAgentId !== undefined ? { createdByAgentId: input.createdByAgentId } : {}),
+            ...(input.createdByRunId !== undefined ? { createdByRunId: input.createdByRunId } : {}),
+          });
+        },
+
         documents: {
           async list(issueId: string, companyId: string) {
             return callHost("issues.documents.list", { issueId, companyId });

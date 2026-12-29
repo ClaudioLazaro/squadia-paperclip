@@ -11,6 +11,15 @@ import type { IntegrationsConfig } from "./types.js";
  * and WhatsApp connectors served by a plugin worker).
  */
 export const STACK_PLUGIN_KEY = "squadia.meta-stack";
+export const CREATIVE_PLUGIN_KEY = "squadia.creative-engine";
+
+export interface CreativeSyncResult {
+  status: "synced" | "unchanged" | "plugin-not-ready" | "disabled" | "error";
+  connectionId?: string;
+  configCreated?: boolean;
+  toolCount?: number;
+  error?: string;
+}
 
 export interface StackSyncEntry {
   connectionId: string;
@@ -24,6 +33,7 @@ export interface StackSyncResult {
   skipped?: string;
   synced: StackSyncEntry[];
   errors: string[];
+  creative?: CreativeSyncResult;
 }
 
 interface ConnectionSpec {
@@ -35,11 +45,15 @@ interface ConnectionSpec {
 }
 
 /** Paperclip namespaces plugin connector app slugs as `plugin-<hex(pluginKey)>-<appSlug>`. */
-export function pluginAppGalleryKey(appSlug: string): string {
-  const hex = Array.from(STACK_PLUGIN_KEY, (character) =>
+export function pluginGalleryKey(pluginKey: string, appSlug: string): string {
+  const hex = Array.from(pluginKey, (character) =>
     character.charCodeAt(0).toString(16).padStart(2, "0"),
   ).join("");
   return `plugin-${hex}-${appSlug}`;
+}
+
+export function pluginAppGalleryKey(appSlug: string): string {
+  return pluginGalleryKey(STACK_PLUGIN_KEY, appSlug);
 }
 
 function localBaseUrl(): string | null {
@@ -245,6 +259,117 @@ async function ensureConnection(
 }
 
 /**
+ * Gives every agent access to the Creative Engine tools and makes sure the
+ * plugin has a company config row. Paperclip scopes proactive (background)
+ * worker→host calls to configured companies, and a plugin's top-level tools
+ * are exposed to agents through a company-wide connection of its implicit
+ * connector. Both are created here idempotently.
+ */
+async function syncCreativeEngineAccess(
+  base: string,
+  companyId: string,
+  plugins: Array<Record<string, unknown>>,
+): Promise<CreativeSyncResult> {
+  const plugin = plugins.find((entry) => entry.pluginKey === CREATIVE_PLUGIN_KEY);
+  if (!plugin || plugin.status !== "ready") {
+    return { status: "plugin-not-ready" };
+  }
+  const pluginRef =
+    (typeof plugin.id === "string" && plugin.id) ||
+    (typeof plugin.pluginKey === "string" && plugin.pluginKey) ||
+    CREATIVE_PLUGIN_KEY;
+
+  let configCreated = false;
+  const existingConfig = await fetchJson<Record<string, unknown> | null>(
+    `${base}/api/plugins/${pluginRef}/config?companyId=${encodeURIComponent(companyId)}`,
+    {},
+    { label: "Paperclip" },
+  ).catch(() => null);
+  if (!existingConfig || typeof existingConfig !== "object" || Array.isArray(existingConfig)) {
+    await fetchJson(
+      `${base}/api/plugins/${pluginRef}/config`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ companyId, configJson: {} }),
+      },
+      { label: "Paperclip" },
+    );
+    configCreated = true;
+  }
+
+  const galleryKey = pluginGalleryKey(CREATIVE_PLUGIN_KEY, "default");
+  const connectionsResponse = await fetchJson<Record<string, unknown>>(
+    `${base}/api/companies/${companyId}/tools/connections`,
+    {},
+    { label: "Paperclip" },
+  );
+  const connections = extractList(connectionsResponse);
+  const existing = connections.find((connection) => {
+    const config = (connection.config ?? {}) as Record<string, unknown>;
+    return config.sourceTemplateKey === galleryKey && config.connectionMethodKey === "default";
+  });
+  if (existing && existing.status === "active" && existing.enabled !== false && !configCreated) {
+    return { status: "unchanged", connectionId: String(existing.id ?? "") };
+  }
+
+  let connectionId = typeof existing?.id === "string" ? existing.id : "";
+  if (!connectionId) {
+    const connectBody: Record<string, unknown> = {
+      galleryKey,
+      connectionMethodKey: "default",
+      name: "SquadIA Creative Engine (agentes)",
+    };
+    const connected = await fetchJson<Record<string, unknown>>(
+      `${base}/api/companies/${companyId}/tools/apps/connect`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(connectBody),
+      },
+      { label: "Paperclip" },
+    );
+    connectionId =
+      (typeof connected.connectionId === "string" && connected.connectionId) ||
+      (typeof (connected.connection as Record<string, unknown> | undefined)?.id === "string"
+        ? String((connected.connection as Record<string, unknown>).id)
+        : "");
+    if (!connectionId) throw new Error("Paperclip não retornou o id da conexão do Creative Engine.");
+  }
+
+  const catalogResponse = await fetchJson<Record<string, unknown>>(
+    `${base}/api/tool-connections/${connectionId}/catalog`,
+    {},
+    { label: "Paperclip" },
+  );
+  const catalog = extractList(catalogResponse.catalog ?? catalogResponse);
+  const enabledIds: string[] = [];
+  for (const entry of catalog) {
+    const id = typeof entry.id === "string" ? entry.id : "";
+    if (id) enabledIds.push(id);
+  }
+  await fetchJson(
+    `${base}/api/companies/${companyId}/tools/apps/${connectionId}/finish`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        enabledCatalogEntryIds: enabledIds,
+        askFirstCatalogEntryIds: [],
+        access: "all_agents",
+      }),
+    },
+    { label: "Paperclip" },
+  );
+  return {
+    status: existing ? "unchanged" : "synced",
+    connectionId,
+    configCreated,
+    toolCount: enabledIds.length,
+  };
+}
+
+/**
  * Syncs the persisted Wizard/Connections configuration into Paperclip tool
  * connections. Safe to call on boot (`force: false` skips unchanged active
  * connections) and after a Wizard save (`force: true` rotates credentials and
@@ -264,6 +389,17 @@ export async function syncStackPluginConnections(
     const plugins = extractList(
       await fetchJson(`${base}/api/plugins`, {}, { label: "Paperclip" }),
     );
+    const companyId = await resolveCompanyId(base);
+    if (companyId) {
+      try {
+        result.creative = await syncCreativeEngineAccess(base, companyId, plugins);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        result.creative = { status: "error", error: message };
+        result.errors.push(`creative-engine: ${message}`);
+        recordError("plugin-sync", err);
+      }
+    }
     const plugin = plugins.find((entry) => entry.pluginKey === STACK_PLUGIN_KEY);
     if (!plugin || plugin.status !== "ready") {
       result.ok = false;
@@ -271,8 +407,6 @@ export async function syncStackPluginConnections(
       result.errors.push("Plugin de conectores SquadIA ainda não está pronto.");
       return result;
     }
-
-    const companyId = await resolveCompanyId(base);
     if (!companyId) {
       result.ok = false;
       result.skipped = "company-not-found";
@@ -284,6 +418,7 @@ export async function syncStackPluginConnections(
     const specs = buildConnectionSpecs(cfg);
     if (specs.length === 0) {
       result.skipped = "no-integrations";
+      result.ok = result.errors.length === 0;
       return result;
     }
 

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { squadiaRoutes } from "../routes/squadia.js";
 import { loadBusinessContext, loadIntegrations } from "../routes/squadia/storage.js";
 import { resetOAuthStates } from "../routes/squadia/oauth.js";
-import { pluginAppGalleryKey } from "../routes/squadia/plugin-sync.js";
+import { pluginAppGalleryKey, pluginGalleryKey } from "../routes/squadia/plugin-sync.js";
 
 function makeApp() {
   const app = express();
@@ -84,6 +84,9 @@ describe("SquadIA API", () => {
       );
       expect(pluginAppGalleryKey("whatsapp")).toBe(
         "plugin-737175616469612e6d6574612d737461636b-whatsapp",
+      );
+      expect(pluginGalleryKey("squadia.creative-engine", "default")).toBe(
+        "plugin-737175616469612e63726561746976652d656e67696e65-default",
       );
     });
   });

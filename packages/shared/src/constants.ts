@@ -1598,6 +1598,10 @@ export const PLUGIN_CAPABILITIES = [
   // Read issue attachment metadata and, via the capability-scoped host
   // bridge, attachment content bytes (bytes-only, company-scoped, audit-logged).
   "issue.attachments.read",
+  // Register a produced file as an issue attachment (bytes or local file path)
+  // through the same validation, storage and artifact work-product pipeline
+  // used by HTTP uploads. Company-scoped, audit-logged, type/size validated.
+  "issue.attachments.write",
   // Read company approvals (list + get). The host redacts approval payloads to
   // match the web app's own approval read surface.
   "approvals.read",

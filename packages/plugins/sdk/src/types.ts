@@ -1581,6 +1581,43 @@ export interface PluginIssueAttachmentContent {
 }
 
 /**
+ * Input for registering a plugin-produced artifact as an issue attachment.
+ * Requires `issue.attachments.write`.
+ *
+ * Provide exactly one of `filePath` (absolute local path, preferred for large
+ * artifacts such as videos) or `contentBase64` (small inline payloads). The
+ * host applies the same content-type allowlist, size ceilings, SVG sanitization
+ * and storage pipeline as HTTP uploads, and when `createdByRunId` names a
+ * registered run in the company the attachment also becomes an `artifact`
+ * work product (Artifact Manager) through the core attachment service.
+ */
+export interface PluginCreateIssueAttachmentInput {
+  companyId: string;
+  issueId: string;
+  originalFilename: string;
+  contentType: string;
+  /** Absolute local path to the produced file. */
+  filePath?: string;
+  /** Base64-encoded file bytes. */
+  contentBase64?: string;
+  issueCommentId?: string | null;
+  issueLevel?: boolean;
+  createdByAgentId?: string | null;
+  createdByRunId?: string | null;
+}
+
+/** Result of `ctx.issues.createAttachment`. */
+export interface PluginIssueAttachmentCreated {
+  attachmentId: string;
+  /** Present when the upload was attributed to a registered run (Artifact Manager work product). */
+  artifactWorkProductId: string | null;
+  contentType: string;
+  byteSize: number;
+  sha256: string;
+  originalFilename: string | null;
+}
+
+/**
  * `ctx.issues` — read and mutate issues plus comments.
  *
  * Requires:
@@ -1597,6 +1634,7 @@ export interface PluginIssueAttachmentContent {
  * - `issue.interactions.read` for `listInteractions`
  * - `issue.interactions.respond` for `respondInteraction`
  * - `issue.attachments.read` for `listAttachments` and `getAttachmentContent`
+ * - `issue.attachments.write` for `createAttachment`
  * - `issue.documents.read` for `documents.list` and `documents.get`
  * - `issue.documents.write` for `documents.upsert` and `documents.delete`
  */
@@ -1803,6 +1841,16 @@ export interface PluginIssuesClient {
     companyId: string,
     options?: { maxBytes?: number | null },
   ): Promise<PluginIssueAttachmentContent | null>;
+  /**
+   * Register a produced artifact as an issue attachment. Requires
+   * `issue.attachments.write`. The host validates company/issue access,
+   * allowed content type, size ceilings and SVG sanitization before writing to
+   * durable storage; when attributed to a registered run (`createdByRunId`),
+   * the core attachment service also creates the Artifact Manager work product.
+   */
+  createAttachment(
+    input: PluginCreateIssueAttachmentInput,
+  ): Promise<PluginIssueAttachmentCreated>;
   /** Read and write issue documents. Requires `issue.documents.read` / `issue.documents.write`. */
   documents: PluginIssueDocumentsClient;
   /** Read and write blocker relationships. */

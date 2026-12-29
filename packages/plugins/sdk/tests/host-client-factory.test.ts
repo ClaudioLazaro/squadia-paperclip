@@ -391,6 +391,61 @@ describe("createHostClientHandlers capability gating for LOOA-641 methods", () =
     expect(decide).not.toHaveBeenCalled();
   });
 
+  it("gates issues.createAttachment behind issue.attachments.write", async () => {
+    const createAttachment = vi.fn(async () => ({
+      attachmentId: "at-1",
+      artifactWorkProductId: "wp-1",
+      contentType: "image/png",
+      byteSize: 2,
+      sha256: "abc",
+      originalFilename: "a.png",
+    }));
+    const services = { issues: { createAttachment } } as unknown as HostServices;
+    const denied = createHostClientHandlers({
+      pluginId: "paperclip.test",
+      // Read-only attachment access must never allow writes.
+      capabilities: ["issue.attachments.read"],
+      services,
+    });
+    await expect(
+      denied["issues.createAttachment"]({
+        companyId: "company-a",
+        issueId: "issue-a",
+        originalFilename: "a.png",
+        contentType: "image/png",
+        contentBase64: "aGk=",
+      }, context),
+    ).rejects.toBeInstanceOf(CapabilityDeniedError);
+    expect(createAttachment).not.toHaveBeenCalled();
+
+    const allowed = createHostClientHandlers({
+      pluginId: "paperclip.test",
+      capabilities: ["issue.attachments.write"],
+      services,
+    });
+    const created = await allowed["issues.createAttachment"]({
+      companyId: "company-a",
+      issueId: "issue-a",
+      originalFilename: "a.png",
+      contentType: "image/png",
+      contentBase64: "aGk=",
+    }, context);
+    expect(created).toEqual({
+      attachmentId: "at-1",
+      artifactWorkProductId: "wp-1",
+      contentType: "image/png",
+      byteSize: 2,
+      sha256: "abc",
+      originalFilename: "a.png",
+    });
+    expect(createAttachment).toHaveBeenCalledWith(expect.objectContaining({
+      companyId: "company-a",
+      issueId: "issue-a",
+      originalFilename: "a.png",
+      contentType: "image/png",
+    }));
+  });
+
   it("allows approvals.decide with approvals.respond", async () => {
     const decide = vi.fn(async () => ({ approval: { id: "a" }, applied: true }));
     const services = { approvals: { decide } } as unknown as HostServices;

@@ -1,0 +1,1053 @@
+import { createHash } from "node:crypto";
+import { createWriteStream } from "node:fs";
+import { chmod, mkdir, open, readdir, rename, rm, stat } from "node:fs/promises";
+import path from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { extractArchiveBuffer } from "./archive.js";
+import { CreativeError } from "./errors.js";
+import { nowIso, type DataLayout } from "./paths.js";
+import { runProcess } from "./process-runner.js";
+import type { ComponentStateRow, CreativeDb } from "./types.js";
+
+export type PlatformKey =
+  | "linux-x64"
+  | "linux-arm64"
+  | "darwin-x64"
+  | "darwin-arm64"
+  | "win32-x64"
+  | "win32-arm64";
+
+export type BinaryName = "ffmpeg" | "ffprobe" | "piper" | "whisper-cli" | "chromium";
+
+export interface ComponentFileAsset {
+  name: string;
+  url: string;
+  sha256: string | null;
+  size?: number;
+}
+
+export interface ComponentPlatformDownload {
+  url: string;
+  sha256: string | null;
+  size?: number;
+  archive: "zip" | "tar.gz" | "tar.xz" | "gz" | "files";
+  /** Executables expected in the extracted archive (without platform extension). */
+  binaries?: string[];
+  /** Multi-file components (e.g. voice model + config). */
+  files?: ComponentFileAsset[];
+}
+
+export interface ComponentCatalogEntry {
+  id: string;
+  title: string;
+  description: string;
+  kind: "tool" | "model" | "voice";
+  license: string;
+  licenseUrl?: string;
+  homepage?: string;
+  /** Essential tools auto-install transparently when needed. */
+  autoInstall: boolean;
+  /** Models/tools that need explicit user authorization before download. */
+  requiresAuthorization: boolean;
+  heavy: boolean;
+  approxBytes: number;
+  provides: string[];
+  platforms: Partial<Record<PlatformKey, ComponentPlatformDownload>>;
+}
+
+const BTBN_TAG = "autobuild-2026-12-28-13-27";
+const btbn = (asset: string) =>
+  `https://github.com/BtbN/FFmpeg-Builds/releases/download/${BTBN_TAG}/${asset}`;
+const MGRAPH = "https://github.com/mt-mograph/ffmpeg-lgpl/releases/download/8.1.2";
+const PIPER = "https://github.com/rhasspy/piper/releases/download/2023.11.14-2";
+const WHISPER = "https://github.com/ggml-org/whisper.cpp/releases/download/b5907";
+const HF_WHISPER = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
+const HF_VOICES = "https://huggingface.co/rhasspy/piper-voices/resolve/main";
+
+export const COMPONENT_CATALOG: readonly ComponentCatalogEntry[] = [
+  {
+    id: "ffmpeg",
+    title: "FFmpeg + FFprobe (LGPL)",
+    description:
+      "Kit essencial de vídeo/áudio: composição, corte, conversão, legendas, mixagem e análise técnica. Builds LGPL estáticos (sem codecs GPL).",
+    kind: "tool",
+    license: "LGPL-2.1-or-later (FFmpeg; build LGPL sem componentes GPL)",
+    licenseUrl: "https://ffmpeg.org/legal.html",
+    homepage: "https://ffmpeg.org/",
+    autoInstall: true,
+    requiresAuthorization: false,
+    heavy: true,
+    approxBytes: 60_000_000,
+    provides: ["ffmpeg", "ffprobe"],
+    platforms: {
+      "linux-x64": {
+        url: btbn("ffmpeg-n9.1-68-g08fe207199-linux64-lgpl-9.1.tar.xz"),
+        sha256: "fd617ee60a54e88b8d235fb1dc7413a951c345ba9fee60e70ca47630f82c2149",
+        size: 58944136,
+        archive: "tar.xz",
+        binaries: ["ffmpeg", "ffprobe"],
+      },
+      "linux-arm64": {
+        url: btbn("ffmpeg-n9.1-68-g08fe207199-linuxarm64-lgpl-9.1.tar.xz"),
+        sha256: "41e054b4f86830613ec92522bc4ab908e1fb29ba2e93b814179dfd18d76ec64c",
+        size: 50782064,
+        archive: "tar.xz",
+        binaries: ["ffmpeg", "ffprobe"],
+      },
+      "win32-x64": {
+        url: btbn("ffmpeg-n9.1-68-g08fe207199-win64-lgpl-9.1.zip"),
+        sha256: "c766841f00e529090d7df16136edc762b4a641d43724598f132679facb36d435",
+        size: 178870369,
+        archive: "zip",
+        binaries: ["ffmpeg", "ffprobe"],
+      },
+      "win32-arm64": {
+        url: btbn("ffmpeg-n9.1-68-g08fe207199-winarm64-lgpl-9.1.zip"),
+        sha256: "4c3df5a896e4790e171079b1c8d19239bb449509038c41d1cc3661130dbc4633",
+        size: 125584203,
+        archive: "zip",
+        binaries: ["ffmpeg", "ffprobe"],
+      },
+      "darwin-arm64": {
+        url: `${MGRAPH}/ffmpeg-darwin-arm64.gz`,
+        sha256: "0c6dd6d1d0197048be12263ad34afc7f99464ea18679abca7aa111a94107b3c4",
+        size: 10388158,
+        archive: "gz",
+        binaries: ["ffmpeg"],
+      },
+      "darwin-x64": {
+        url: `${MGRAPH}/ffmpeg-darwin-x64.gz`,
+        sha256: "6e03487ac953e64a39d9372fbfa883cbdf756be14dd88aeb85a37b6562e25196",
+        size: 11212881,
+        archive: "gz",
+        binaries: ["ffmpeg"],
+      },
+    },
+  },
+  {
+    id: "piper",
+    title: "Piper TTS (local)",
+    description:
+      "Síntese de voz offline (rhasspy/piper). Requer um modelo de voz Piper instalado (ex.: pt-BR Faber medium).",
+    kind: "tool",
+    license: "MIT",
+    licenseUrl: "https://github.com/rhasspy/piper/blob/master/LICENSE.md",
+    homepage: "https://github.com/rhasspy/piper",
+    autoInstall: false,
+    requiresAuthorization: true,
+    heavy: true,
+    approxBytes: 26_000_000,
+    provides: ["piper"],
+    platforms: {
+      "linux-x64": {
+        url: `${PIPER}/piper_linux_x86_64.tar.gz`,
+        sha256: "a50cb45f355b7af1f6d758c1b360717877ba0a398cc8cbe6d2a7a3a26e225992",
+        size: 26460462,
+        archive: "tar.gz",
+        binaries: ["piper"],
+      },
+      "linux-arm64": {
+        url: `${PIPER}/piper_linux_aarch64.tar.gz`,
+        sha256: "fea0fd2d87c54dbc7078d0f878289f404bd4d6eea6e7444a77835d1537ab88eb",
+        size: 26004717,
+        archive: "tar.gz",
+        binaries: ["piper"],
+      },
+      "darwin-arm64": {
+        url: `${PIPER}/piper_macos_aarch64.tar.gz`,
+        sha256: "6b1eb03b3735946cb35216e063e7eebcc33a6bbf5dd96ec0217959bf1cdcb0cc",
+        size: 19146957,
+        archive: "tar.gz",
+        binaries: ["piper"],
+      },
+      "darwin-x64": {
+        url: `${PIPER}/piper_macos_x64.tar.gz`,
+        sha256: "ced85c0a3df13945b1e623b878a48fdc2854d5c485b4b67f62857cf551deaf8b",
+        size: 19146927,
+        archive: "tar.gz",
+        binaries: ["piper"],
+      },
+      "win32-x64": {
+        url: `${PIPER}/piper_windows_amd64.zip`,
+        sha256: "f3c58906402b24f3a96d92145f58acba6d86c9b5db896d207f78dc80811efcea",
+        size: 22477236,
+        archive: "zip",
+        binaries: ["piper"],
+      },
+    },
+  },
+  {
+    id: "whisper",
+    title: "whisper.cpp (local)",
+    description:
+      "Transcrição local de áudio com whisper.cpp. Requer um modelo ggml (tiny/base) instalado.",
+    kind: "tool",
+    license: "MIT",
+    licenseUrl: "https://github.com/ggml-org/whisper.cpp/blob/master/LICENSE",
+    homepage: "https://github.com/ggml-org/whisper.cpp",
+    autoInstall: false,
+    requiresAuthorization: true,
+    heavy: true,
+    approxBytes: 10_000_000,
+    provides: ["whisper-cli"],
+    platforms: {
+      "linux-x64": {
+        url: `${WHISPER}/whisper-bin-ubuntu-x64.tar.gz`,
+        sha256: "a6199027fe5b4239c84171d2bca4c0ff44ec86a515494d5a39b237b212d429bd",
+        size: 10413708,
+        archive: "tar.gz",
+        binaries: ["whisper-cli"],
+      },
+      "linux-arm64": {
+        url: `${WHISPER}/whisper-bin-ubuntu-arm64.tar.gz`,
+        sha256: "da2e86ac058e1db0281167355428665b82c0d92e4506d186a3894bec55ceefef",
+        size: 4623550,
+        archive: "tar.gz",
+        binaries: ["whisper-cli"],
+      },
+      "win32-x64": {
+        url: `${WHISPER}/whisper-bin-x64.zip`,
+        sha256: "ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b",
+        size: 9168428,
+        archive: "zip",
+        binaries: ["whisper-cli"],
+      },
+      "win32-arm64": {
+        url: `${WHISPER}/whisper-bin-win-cpu-arm64.zip`,
+        sha256: "4e522946827dcbc517d3cd7ee8d6cfe760e8143076924ac8513622694aa3ccfd",
+        size: 4379517,
+        archive: "zip",
+        binaries: ["whisper-cli"],
+      },
+    },
+  },
+  {
+    id: "whisper-model-tiny",
+    title: "Whisper ggml tiny (modelo)",
+    description: "Modelo multilíngue leve (~74 MB) para transcrição local whisper.cpp.",
+    kind: "model",
+    license: "MIT (OpenAI Whisper / ggml-org)",
+    homepage: "https://huggingface.co/ggerganov/whisper.cpp",
+    autoInstall: false,
+    requiresAuthorization: true,
+    heavy: true,
+    approxBytes: 77_691_713,
+    provides: ["whisper-model"],
+    platforms: {
+      "linux-x64": { url: `${HF_WHISPER}/ggml-tiny.bin`, sha256: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21", size: 77691713, archive: "files", files: [{ name: "ggml-tiny.bin", url: `${HF_WHISPER}/ggml-tiny.bin`, sha256: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21", size: 77691713 }] },
+      "linux-arm64": { url: `${HF_WHISPER}/ggml-tiny.bin`, sha256: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21", size: 77691713, archive: "files", files: [{ name: "ggml-tiny.bin", url: `${HF_WHISPER}/ggml-tiny.bin`, sha256: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21", size: 77691713 }] },
+      "darwin-x64": { url: `${HF_WHISPER}/ggml-tiny.bin`, sha256: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21", size: 77691713, archive: "files", files: [{ name: "ggml-tiny.bin", url: `${HF_WHISPER}/ggml-tiny.bin`, sha256: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21", size: 77691713 }] },
+      "darwin-arm64": { url: `${HF_WHISPER}/ggml-tiny.bin`, sha256: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21", size: 77691713, archive: "files", files: [{ name: "ggml-tiny.bin", url: `${HF_WHISPER}/ggml-tiny.bin`, sha256: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21", size: 77691713 }] },
+      "win32-x64": { url: `${HF_WHISPER}/ggml-tiny.bin`, sha256: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21", size: 77691713, archive: "files", files: [{ name: "ggml-tiny.bin", url: `${HF_WHISPER}/ggml-tiny.bin`, sha256: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21", size: 77691713 }] },
+      "win32-arm64": { url: `${HF_WHISPER}/ggml-tiny.bin`, sha256: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21", size: 77691713, archive: "files", files: [{ name: "ggml-tiny.bin", url: `${HF_WHISPER}/ggml-tiny.bin`, sha256: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21", size: 77691713 }] },
+    },
+  },
+  {
+    id: "whisper-model-base",
+    title: "Whisper ggml base (modelo)",
+    description: "Modelo multilíngue base (~141 MB), mais preciso que o tiny.",
+    kind: "model",
+    license: "MIT (OpenAI Whisper / ggml-org)",
+    homepage: "https://huggingface.co/ggerganov/whisper.cpp",
+    autoInstall: false,
+    requiresAuthorization: true,
+    heavy: true,
+    approxBytes: 147_951_465,
+    provides: ["whisper-model"],
+    platforms: Object.fromEntries(
+      (["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64", "win32-x64", "win32-arm64"] as PlatformKey[]).map(
+        (platform) => [
+          platform,
+          {
+            url: `${HF_WHISPER}/ggml-base.bin`,
+            sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+            size: 147951465,
+            archive: "files" as const,
+            files: [
+              {
+                name: "ggml-base.bin",
+                url: `${HF_WHISPER}/ggml-base.bin`,
+                sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+                size: 147951465,
+              },
+            ],
+          },
+        ],
+      ),
+    ),
+  },
+  ...(
+    [
+      {
+        id: "piper-voice-pt-br-faber-medium",
+        title: "Voz Piper pt-BR Faber (medium)",
+        language: "pt-BR",
+        base: "pt/pt_BR/faber/medium/pt_BR-faber-medium",
+        onnxSha: "75e913eb463db0b6ac7ddf68d3e4c9ac19ace36dc3b710a81039b448352b8ffc",
+        onnxSize: 63221984,
+        jsonSha: "6b6801319e5a70aa4d75c63343515f55d1cd671ecd1ac511586bc16216812261",
+        jsonSize: 6257,
+      },
+      {
+        id: "piper-voice-en-us-lessac-medium",
+        title: "Voz Piper en-US Lessac (medium)",
+        language: "en-US",
+        base: "en/en_US/lessac/medium/en_US-lessac-medium",
+        onnxSha: "5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f",
+        onnxSize: 63201294,
+        jsonSha: "efe19c417bed055f2d69908248c6ba650fa135bc868b0e6abb3da181dab690a0",
+        jsonSize: 4885,
+      },
+      {
+        id: "piper-voice-es-es-davefx-medium",
+        title: "Voz Piper es-ES Davefx (medium)",
+        language: "es-ES",
+        base: "es/es_ES/davefx/medium/es_ES-davefx-medium",
+        onnxSha: "d2c9224e122321aac3c33343957fff4d0f465226cb74c66b0f520ca3f8c0dd07",
+        onnxSize: 63221984,
+        jsonSha: "7d82d069eccca0f87963bd23c33166fe1ef6d24a6b231543931bfe692397f256",
+        jsonSize: 6175,
+      },
+    ] as const
+  ).map((voice): ComponentCatalogEntry => {
+    const files = [
+      { name: `${path.posix.basename(voice.base)}.onnx`, url: `${HF_VOICES}/${voice.base}.onnx`, sha256: voice.onnxSha, size: voice.onnxSize },
+      { name: `${path.posix.basename(voice.base)}.onnx.json`, url: `${HF_VOICES}/${voice.base}.onnx.json`, sha256: voice.jsonSha, size: voice.jsonSize },
+    ];
+    return {
+      id: voice.id,
+      title: voice.title,
+      description: `Modelo de voz Piper (${voice.language}) para narração local offline.`,
+      kind: "voice",
+      license: "MIT (rhasspy/piper-voices)",
+      homepage: "https://huggingface.co/rhasspy/piper-voices",
+      autoInstall: false,
+      requiresAuthorization: true,
+      heavy: true,
+      approxBytes: voice.onnxSize + voice.jsonSize,
+      provides: ["piper-voice"],
+      platforms: Object.fromEntries(
+        (["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64", "win32-x64", "win32-arm64"] as PlatformKey[]).map(
+          (platform) => [platform, { url: files[0]!.url, sha256: voice.onnxSha, size: voice.onnxSize, archive: "files" as const, files }],
+        ),
+      ),
+    };
+  }),
+];
+
+const CATALOG_BY_ID = new Map(COMPONENT_CATALOG.map((entry) => [entry.id, entry]));
+
+export function getCatalogEntry(id: string): ComponentCatalogEntry | null {
+  return CATALOG_BY_ID.get(id) ?? null;
+}
+
+export function resolvePlatformKey(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): PlatformKey | null {
+  const cpu = arch === "x64" || arch === "arm64" ? arch : null;
+  if (!cpu) return null;
+  if (platform === "linux" || platform === "darwin") return `${platform}-${cpu}` as PlatformKey;
+  if (platform === "win32") return `win32-${cpu}` as PlatformKey;
+  return null;
+}
+
+const BINARY_ENV: Record<BinaryName, string> = {
+  ffmpeg: "SQUADIA_FFMPEG_PATH",
+  ffprobe: "SQUADIA_FFPROBE_PATH",
+  piper: "SQUADIA_PIPER_PATH",
+  "whisper-cli": "SQUADIA_WHISPER_PATH",
+  chromium: "SQUADIA_CHROMIUM_PATH",
+};
+
+const SYSTEM_BINARY_NAMES: Record<BinaryName, string[]> = {
+  ffmpeg: ["ffmpeg"],
+  ffprobe: ["ffprobe"],
+  piper: ["piper"],
+  "whisper-cli": ["whisper-cli", "whisper"],
+  chromium: ["chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "chrome"],
+};
+
+async function isExecutableFile(filePath: string): Promise<boolean> {
+  try {
+    const info = await stat(filePath);
+    return info.isFile();
+  } catch {
+    return false;
+  }
+}
+
+export async function findOnPath(names: string[], env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+  const dirs = (env.PATH ?? "").split(path.delimiter).filter(Boolean);
+  const exts = process.platform === "win32"
+    ? (env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM").split(";").filter(Boolean).map((e) => e.toLowerCase())
+    : [""];
+  for (const dir of dirs) {
+    for (const name of names) {
+      for (const ext of exts) {
+        const candidate = path.join(dir, process.platform === "win32" && !name.toLowerCase().endsWith(ext)
+          ? `${name}${ext}`
+          : name);
+        if (await isExecutableFile(candidate)) return candidate;
+      }
+    }
+  }
+  return null;
+}
+
+async function walkForBinaries(root: string, names: string[], depth = 0): Promise<Record<string, string>> {
+  const wanted = new Set(names.map((n) => n.toLowerCase()));
+  const found: Record<string, string> = {};
+  const exeSuffix = process.platform === "win32" ? ".exe" : "";
+  async function walk(dir: string, level: number): Promise<void> {
+    if (level > 5) return;
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full, level + 1);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const lower = entry.name.toLowerCase();
+      const normalized = lower.endsWith(".exe") ? lower.slice(0, -4) : lower;
+      if (wanted.has(normalized)) {
+        const key = normalized;
+        if (!found[key] || exeSuffix) found[key] = full;
+      } else if (wanted.has(lower)) {
+        found[lower] = full;
+      }
+    }
+  }
+  await walk(root, depth);
+  return found;
+}
+
+export interface ResolveBinaryResult {
+  name: BinaryName;
+  path: string;
+  source: "env" | "managed" | "system";
+  componentId?: string;
+  version?: string;
+}
+
+export interface InstallProgress {
+  phase: "authorize" | "download" | "verify" | "extract" | "finalize";
+  percent: number;
+  message: string;
+}
+
+export interface ComponentManagerOptions {
+  layout: DataLayout;
+  db?: CreativeDb;
+  env?: NodeJS.ProcessEnv;
+  platform?: PlatformKey | null;
+  fetchImpl?: typeof fetch;
+  logger?: { info?: (m: string) => void; warn?: (m: string) => void };
+  /** Tests only: permit plain HTTP for loopback URLs. */
+  allowLoopbackHttp?: boolean;
+  /** Disable transparent downloads (tests/offline). */
+  autoInstallEssential?: boolean;
+  /** Override catalog entries (tests). */
+  catalog?: readonly ComponentCatalogEntry[];
+}
+
+export class ComponentManager {
+  readonly layout: DataLayout;
+  private readonly db?: CreativeDb;
+  private readonly env: NodeJS.ProcessEnv;
+  private readonly platformKey: PlatformKey | null;
+  private readonly fetchImpl: typeof fetch;
+  private readonly logger?: { info?: (m: string) => void; warn?: (m: string) => void };
+  private readonly allowLoopbackHttp: boolean;
+  private readonly autoInstallEssential: boolean;
+  private readonly catalog: readonly ComponentCatalogEntry[];
+  private readonly memoryStates = new Map<string, ComponentStateRow>();
+  private readonly installing = new Map<string, Promise<ComponentStateRow>>();
+
+  constructor(options: ComponentManagerOptions) {
+    this.layout = options.layout;
+    this.db = options.db;
+    this.env = options.env ?? process.env;
+    this.platformKey = options.platform === undefined
+      ? resolvePlatformKey()
+      : options.platform;
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.logger = options.logger;
+    this.allowLoopbackHttp = options.allowLoopbackHttp ?? false;
+    this.autoInstallEssential = options.autoInstallEssential ?? true;
+    this.catalog = options.catalog ?? COMPONENT_CATALOG;
+  }
+
+  private entryFor(componentId: string): ComponentCatalogEntry | null {
+    return this.catalog.find((entry) => entry.id === componentId) ?? null;
+  }
+
+  get platform(): PlatformKey | null {
+    return this.platformKey;
+  }
+
+  private async getState(componentId: string): Promise<ComponentStateRow | null> {
+    if (this.db) {
+      try {
+        return await this.db.getComponent(componentId);
+      } catch (err) {
+        this.logger?.warn?.(`Falha ao ler componente ${componentId} do banco: ${String(err)}`);
+      }
+    }
+    return this.memoryStates.get(componentId) ?? null;
+  }
+
+  private async saveState(row: ComponentStateRow): Promise<void> {
+    if (this.db) {
+      try {
+        await this.db.upsertComponent(row);
+        return;
+      } catch (err) {
+        this.logger?.warn?.(`Falha ao salvar componente ${row.componentId} no banco: ${String(err)}`);
+      }
+    }
+    this.memoryStates.set(row.componentId, row);
+  }
+
+  private async stateBinariesValid(row: ComponentStateRow): Promise<Record<string, string> | null> {
+    const binaries = (row.metadata?.binaries ?? {}) as Record<string, string>;
+    if (Object.keys(binaries).length === 0) return null;
+    for (const filePath of Object.values(binaries)) {
+      if (typeof filePath !== "string" || !(await isExecutableFile(filePath))) return null;
+    }
+    return binaries;
+  }
+
+  async resolveBinary(name: BinaryName): Promise<ResolveBinaryResult | null> {
+    const envPath = this.env[BINARY_ENV[name]]?.trim();
+    if (envPath && (await isExecutableFile(envPath))) {
+      return { name, path: path.resolve(envPath), source: "env" };
+    }
+    const componentId = name === "ffmpeg" || name === "ffprobe" ? "ffmpeg" : name === "piper" ? "piper" : name === "whisper-cli" ? "whisper" : null;
+    if (componentId) {
+      const state = await this.getState(componentId);
+      if (state && state.status === "installed") {
+        const binaries = await this.stateBinariesValid(state);
+        if (binaries) {
+          const binary = binaries[name] ?? binaries[name.replace("-cli", "")];
+          if (binary) {
+            return { name, path: binary, source: "managed", componentId, version: state.version };
+          }
+        }
+      }
+    }
+    if (name === "chromium" || name === "whisper-cli" || name === "piper") {
+      const fromPath = await findOnPath(SYSTEM_BINARY_NAMES[name], this.env);
+      if (fromPath) return { name, path: fromPath, source: "system" };
+      return null;
+    }
+    const fromPath = await findOnPath(SYSTEM_BINARY_NAMES[name], this.env);
+    if (fromPath) return { name, path: fromPath, source: "system" };
+    return null;
+  }
+
+  async ensureBinary(
+    name: BinaryName,
+    options: {
+      signal?: AbortSignal;
+      onProgress?: (progress: InstallProgress) => void;
+      allowDownload?: boolean;
+      fetchImpl?: typeof fetch;
+    } = {},
+  ): Promise<ResolveBinaryResult> {
+    const existing = await this.resolveBinary(name);
+    if (existing) return existing;
+    const essential = name === "ffmpeg" || name === "ffprobe";
+    if (essential && this.autoInstallEssential && options.allowDownload !== false) {
+      await this.installComponent("ffmpeg", {
+        authorize: false,
+        signal: options.signal,
+        onProgress: options.onProgress,
+        fetchImpl: options.fetchImpl,
+      });
+      const installed = await this.resolveBinary(name);
+      if (installed) return installed;
+    }
+    if (name === "ffprobe" && this.platformKey?.startsWith("darwin")) {
+      throw new CreativeError(
+        "ffprobe_unavailable",
+        "FFprobe não está disponível neste build LGPL do macOS; a sonda de mídia usará o fallback via FFmpeg.",
+        { fallback: "ffmpeg" },
+      );
+    }
+    const componentId = name === "ffmpeg" || name === "ffprobe"
+      ? "ffmpeg"
+      : name === "piper"
+        ? "piper"
+        : name === "whisper-cli"
+          ? "whisper"
+          : null;
+    throw new CreativeError(
+      "component_required",
+      `Ferramenta "${name}" não encontrada.${componentId ? ` Instale o componente "${componentId}" com creative_components_install.` : ""}`,
+      { binary: name, componentId, requiresAuthorization: true },
+    );
+  }
+
+  listCatalog(): Array<{
+    entry: ComponentCatalogEntry;
+    platformSupported: boolean;
+    download: ComponentPlatformDownload | null;
+    approxBytes: number;
+    installed: ComponentStateRow | null;
+    installedForPlatform: boolean;
+  }> {
+    return this.catalog.map((entry) => {
+      const download = this.platformKey ? entry.platforms[this.platformKey] ?? null : null;
+      return {
+        entry,
+        platformSupported: Boolean(download),
+        download,
+        approxBytes: download?.archive === "files"
+          ? (download.files ?? []).reduce((sum, f) => sum + (f.size ?? 0), 0) || entry.approxBytes
+          : download?.size ?? entry.approxBytes,
+        installed: null,
+        installedForPlatform: false,
+      };
+    });
+  }
+
+  async status(): Promise<
+    Array<{
+      id: string;
+      title: string;
+      description: string;
+      kind: ComponentCatalogEntry["kind"];
+      license: string;
+      licenseUrl?: string;
+      homepage?: string;
+      autoInstall: boolean;
+      requiresAuthorization: boolean;
+      heavy: boolean;
+      approxBytes: number;
+      platform: PlatformKey | null;
+      platformSupported: boolean;
+      installed: boolean;
+      status: "installed" | "not_installed" | "unsupported_platform" | "broken";
+      version: string | null;
+      installPath: string | null;
+      sha256: string | null;
+      installedAt: string | null;
+      binaries: Record<string, string>;
+      downloadUrl: string | null;
+    }>
+  > {
+    const result = [];
+    for (const entry of this.catalog) {
+      const download = this.platformKey ? entry.platforms[this.platformKey] ?? null : null;
+      const state = await this.getState(entry.id);
+      let status: "installed" | "not_installed" | "unsupported_platform" | "broken" = "not_installed";
+      let binaries: Record<string, string> = {};
+      if (!download) status = "unsupported_platform";
+      else if (state && state.status === "installed") {
+        const valid = await this.stateBinariesValid(state);
+        if (valid) {
+          status = "installed";
+          binaries = valid;
+        } else if (download.archive === "files") {
+          const files = (state.metadata?.files ?? {}) as Record<string, string>;
+          const ok = Object.values(files).every((f) => typeof f === "string");
+          if (ok && Object.keys(files).length > 0) {
+            let allExist = true;
+            for (const f of Object.values(files)) {
+              if (!(await isExecutableFile(f))) allExist = false;
+            }
+            status = allExist ? "installed" : "broken";
+            binaries = files;
+          } else status = "broken";
+        } else status = "broken";
+      }
+      result.push({
+        id: entry.id,
+        title: entry.title,
+        description: entry.description,
+        kind: entry.kind,
+        license: entry.license,
+        licenseUrl: entry.licenseUrl,
+        homepage: entry.homepage,
+        autoInstall: entry.autoInstall,
+        requiresAuthorization: entry.requiresAuthorization,
+        heavy: entry.heavy,
+        approxBytes: download?.archive === "files"
+          ? (download.files ?? []).reduce((sum, f) => sum + (f.size ?? 0), 0) || entry.approxBytes
+          : download?.size ?? entry.approxBytes,
+        platform: this.platformKey,
+        platformSupported: Boolean(download),
+        installed: status === "installed",
+        status,
+        version: status === "installed" ? state?.version ?? null : state?.version ?? null,
+        installPath: status === "installed" ? state?.installPath ?? null : null,
+        sha256: state?.sha256 ?? null,
+        installedAt: status === "installed" ? state?.installedAt ?? null : null,
+        binaries,
+        downloadUrl: download?.url ?? null,
+      });
+    }
+    return result;
+  }
+
+  async installComponent(
+    componentId: string,
+    options: {
+      authorize?: boolean;
+      signal?: AbortSignal;
+      onProgress?: (progress: InstallProgress) => void;
+      fetchImpl?: typeof fetch;
+    } = {},
+  ): Promise<{ installed: boolean; componentId: string; version: string; installPath: string; alreadyInstalled: boolean; status: ComponentStateRow }> {
+    const entry = this.entryFor(componentId);
+    if (!entry) {
+      throw new CreativeError("component_unknown", `Componente desconhecido: ${componentId}`, {
+        available: this.catalog.map((c) => c.id),
+      });
+    }
+    if (!this.platformKey || !entry.platforms[this.platformKey]) {
+      throw new CreativeError(
+        "component_unsupported_platform",
+        `O componente ${componentId} não tem build para a plataforma ${this.platformKey ?? "desconhecida"}.`,
+        { componentId, platform: this.platformKey },
+      );
+    }
+    const existing = await this.getState(componentId);
+    if (existing && existing.status === "installed") {
+      let valid = false;
+      if (existing.metadata?.files) {
+        const files = Object.values(existing.metadata.files as Record<string, string>);
+        valid = files.length > 0 && files.every((f) => typeof f === "string");
+        for (const f of files) {
+          if (!valid) break;
+          const info = await stat(f).catch(() => null);
+          if (!info || !info.isFile()) valid = false;
+        }
+      } else {
+        valid = Boolean(await this.stateBinariesValid(existing));
+      }
+      if (valid) {
+        return {
+          installed: true,
+          componentId,
+          version: existing.version,
+          installPath: existing.installPath,
+          alreadyInstalled: true,
+          status: existing,
+        };
+      }
+    }
+    const inflight = this.installing.get(componentId);
+    if (inflight) {
+      const row = await inflight;
+      return { installed: true, componentId, version: row.version, installPath: row.installPath, alreadyInstalled:false, status: row };
+    }
+    const download = entry.platforms[this.platformKey];
+    if (!download) {
+      throw new CreativeError("component_unsupported_platform", `O componente ${componentId} não tem build para a plataforma ${this.platformKey}`, { componentId, platform: this.platformKey });
+    }
+    if (entry.requiresAuthorization && options.authorize !== true) {
+      throw new CreativeError(
+        "authorization_required",
+        `O download de "${entry.title}" (${entry.approxBytes} bytes, licença ${entry.license}) exige autorização explícita do usuário. Chame novamente com authorize=true após confirmar com o usuário.`,
+        {
+          componentId,
+          title: entry.title,
+          license: entry.license,
+          licenseUrl: entry.licenseUrl ?? null,
+          approxBytes: entry.approxBytes,
+          platform: this.platformKey,
+        },
+      );
+    }
+    const task = this.performInstall(entry, download, options).finally(() => {
+      this.installing.delete(componentId);
+    });
+    this.installing.set(componentId, task);
+    const row = await task;
+    return { installed: true, componentId, version: row.version, installPath: row.installPath, alreadyInstalled: false, status: row };
+  }
+
+  private async performInstall(
+    entry: ComponentCatalogEntry,
+    download: ComponentPlatformDownload,
+    options: {
+      signal?: AbortSignal;
+      onProgress?: (progress: InstallProgress) => void;
+      fetchImpl?: typeof fetch;
+    },
+  ): Promise<ComponentStateRow> {
+    const version = download.sha256 ? download.sha256.slice(0, 12) : `v-${Date.now()}`;
+    const finalDir = path.join(this.layout.components, entry.id, version);
+    const stagingDir = path.join(this.layout.components, ".staging", `${entry.id}-${version}-${process.pid}`);
+    const tmpDir = path.join(this.layout.tmp, `${entry.id}-${version}-${process.pid}`);
+    await mkdir(stagingDir, { recursive: true });
+    await mkdir(tmpDir, { recursive: true });
+    const fetchImpl = options.fetchImpl ?? this.fetchImpl;
+    const progress = (phase: InstallProgress["phase"], percent: number, message: string) =>
+      options.onProgress?.({ phase, percent, message });
+
+    try {
+      const metadata: Record<string, unknown> = {};
+      let binaries: Record<string, string> = {};
+      const filesMap: Record<string, string> = {};
+      let primarySha = download.sha256 ?? null;
+
+      if (download.archive === "files") {
+        const files = download.files ?? [];
+        if (files.length === 0) throw new CreativeError("component_catalog_invalid", "Componente sem arquivos definidos");
+        let completedBytes = 0;
+        const totalBytes = files.reduce((sum, f) => sum + (f.size ?? 0), 0) || 1;
+        for (const file of files) {
+          const target = path.join(stagingDir, file.name);
+          await this.downloadUrl(
+            fetchImpl,
+            file.url,
+            target,
+            {
+              expectedSha256: file.sha256,
+              expectedSize: file.size,
+              signal: options.signal,
+              onProgress: (bytes) => {
+                const percent = Math.min(99, Math.round(((completedBytes + bytes) / totalBytes) * 100));
+                progress("download", percent, `Baixando ${entry.id} (${file.name})`);
+              },
+            },
+          );
+          completedBytes += file.size ?? 0;
+          filesMap[file.name] = target;
+        }
+        primarySha = files[0]?.sha256 ?? null;
+      } else {
+        const archivePath = path.join(tmpDir, path.basename(new URL(download.url).pathname) || "download.bin");
+        await this.downloadUrl(fetchImpl, download.url, archivePath, {
+          expectedSha256: download.sha256,
+          expectedSize: download.size,
+          signal: options.signal,
+          onProgress: (bytes) => {
+            const percent = download.size ? Math.min(99, Math.round((bytes / download.size) * 100)) : 0;
+            progress("download", percent, `Baixando ${entry.id}`);
+          },
+        });
+        primarySha = download.sha256 ?? null;
+        progress("extract", 0, `Extraindo ${entry.id}`);
+        if (download.archive === "tar.xz") {
+          await this.extractTarXz(archivePath, stagingDir, options.signal);
+        } else {
+          const buffer = await import("node:fs/promises").then((fs) => fs.readFile(archivePath));
+          await extractArchiveBuffer(buffer, path.basename(archivePath), stagingDir);
+        }
+        const expectedBinaries = download.binaries ?? [];
+        const located = await walkForBinaries(stagingDir, expectedBinaries);
+        for (const [name, foundPath] of Object.entries(located)) {
+          binaries[name] = foundPath;
+        }
+        for (const expected of expectedBinaries) {
+          if (!binaries[expected]) {
+            throw new CreativeError(
+              "component_archive_invalid",
+              `Binário esperado "${expected}" não encontrado no arquivo de ${entry.id}`,
+              { componentId: entry.id, expected: expectedBinaries, found: Object.keys(located) },
+            );
+          }
+        }
+        await import("node:fs/promises").then((fs) => fs.rm(archivePath, { force: true }));
+      }
+
+      progress("finalize", 90, `Finalizando instalação de ${entry.id}`);
+      await mkdir(path.dirname(finalDir), { recursive: true });
+      await rm(finalDir, { recursive: true, force: true });
+      await rename(stagingDir, finalDir).catch(async () => {
+        // Cross-device fallback: copy then remove staging.
+        const fs = await import("node:fs/promises");
+        await fs.cp(stagingDir, finalDir, { recursive: true });
+        await fs.rm(stagingDir, { recursive: true, force: true });
+      });
+
+      if (download.archive !== "files") {
+        // Rebase binary paths onto the final directory.
+        const rebased: Record<string, string> = {};
+        for (const [name, oldPath] of Object.entries(binaries)) {
+          const rel = path.relative(stagingDir, oldPath);
+          const finalBinary = path.join(finalDir, rel);
+          if (process.platform !== "win32") await chmod(finalBinary, 0o755).catch(() => undefined);
+          rebased[name] = finalBinary;
+        }
+        binaries = rebased;
+        metadata.binaries = binaries;
+      } else {
+        const rebasedFiles: Record<string, string> = {};
+        for (const [name, oldPath] of Object.entries(filesMap)) {
+          const rel = path.relative(stagingDir, oldPath);
+          rebasedFiles[name] = path.join(finalDir, rel);
+        }
+        metadata.files = rebasedFiles;
+        metadata.binaries = {};
+      }
+
+      const row: ComponentStateRow = {
+        componentId: entry.id,
+        version,
+        installPath: finalDir,
+        installSource: download.url,
+        sha256: primarySha,
+        license: entry.license,
+        status: "installed",
+        metadata: {
+          ...metadata,
+          title: entry.title,
+          kind: entry.kind,
+          platform: this.platformKey,
+          licenseUrl: entry.licenseUrl ?? null,
+        },
+        installedAt: nowIso(),
+        updatedAt: nowIso(),
+      };
+      await this.saveState(row);
+      progress("finalize", 100, `${entry.id} instalado`);
+      return row;
+    } catch (err) {
+      await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
+      await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+      throw err;
+    }
+  }
+
+  private async extractTarXz(archivePath: string, destDir: string, signal?: AbortSignal): Promise<void> {
+    const result = await runProcess("tar", ["-xJf", archivePath, "-C", destDir], {
+      timeoutMs: 180_000,
+      signal,
+      cwd: path.dirname(archivePath),
+    });
+    if (result.exitCode !== 0) {
+      throw new CreativeError(
+        "component_extract_failed",
+        `Falha ao extrair tar.xz com tar: ${result.stderr.trim().slice(-400)}`,
+        { archive: path.basename(archivePath) },
+      );
+    }
+  }
+
+  private assertUrlAllowed(rawUrl: string): URL {
+    let url: URL;
+    try {
+      url = new URL(rawUrl);
+    } catch {
+      throw new CreativeError("invalid_download_url", `URL de download inválida: ${rawUrl}`);
+    }
+    const loopback = url.hostname === "127.0.0.1" || url.hostname === "localhost" || url.hostname === "::1";
+    if (url.protocol === "https:") return url;
+    if (url.protocol === "http:" && loopback && this.allowLoopbackHttp) return url;
+    throw new CreativeError(
+      "insecure_download_url",
+      "Downloads de componentes exigem HTTPS.",
+      { host: url.hostname },
+    );
+  }
+
+  private async downloadUrl(
+    fetchImpl: typeof fetch,
+    rawUrl: string,
+    destPath: string,
+    options: {
+      expectedSha256: string | null;
+      expectedSize?: number;
+      signal?: AbortSignal;
+      onProgress?: (bytesDownloaded: number) => void;
+    },
+  ): Promise<{ bytes: number; sha256: string }> {
+    const url = this.assertUrlAllowed(rawUrl);
+    await mkdir(path.dirname(destPath), { recursive: true });
+    const response = await fetchImpl(url.toString(), {
+      signal: options.signal,
+      redirect: "follow",
+      headers: { "user-agent": "SquadIA-Creative-Engine/0.1" },
+    });
+    if (!response.ok) {
+      throw new CreativeError(
+        "component_download_failed",
+        `Download de componente falhou (HTTP ${response.status}).`,
+        { url: url.toString(), status: response.status },
+      );
+    }
+    const maxBytes = (options.expectedSize ?? 300_000_000) + 10 * 1024 * 1024;
+    const hash = createHash("sha256");
+    let bytes = 0;
+    const writer = createWriteStream(destPath);
+    const body = response.body;
+    if (!body) {
+      const arrayBuffer = Buffer.from(await response.arrayBuffer());
+      writer.write(arrayBuffer);
+      writer.end();
+      hash.update(arrayBuffer);
+      bytes = arrayBuffer.length;
+    } else {
+      const nodeStream = Readable.fromWeb(body as Parameters<typeof Readable.fromWeb>[0]);
+      try {
+        for await (const chunk of nodeStream) {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          bytes += buf.length;
+          if (bytes > maxBytes) {
+            nodeStream.destroy();
+            throw new CreativeError("component_download_too_large", "Download excedeu o tamanho máximo permitido");
+          }
+          hash.update(buf);
+          if (!writer.write(buf)) {
+            await new Promise<void>((resolve) => writer.once("drain", resolve));
+          }
+          options.onProgress?.(bytes);
+        }
+      } finally {
+        writer.end();
+        await new Promise<void>((resolve, reject) => {
+          writer.once("finish", resolve);
+          writer.once("error", reject);
+        });
+      }
+    }
+    const sha256 = hash.digest("hex");
+    if (options.expectedSize !== undefined && bytes !== options.expectedSize) {
+      await rm(destPath, { force: true }).catch(() => undefined);
+      throw new CreativeError(
+        "integrity_check_failed",
+        `Tamanho do download não confere: esperado ${options.expectedSize} bytes, recebido ${bytes}.`,
+        { expectedSize: options.expectedSize, received: bytes },
+      );
+    }
+    if (options.expectedSha256 && sha256 !== options.expectedSha256.toLowerCase()) {
+      await rm(destPath, { force: true }).catch(() => undefined);
+      throw new CreativeError(
+        "integrity_check_failed",
+        "SHA-256 do componente baixado não confere com o catálogo. Download descartado.",
+        { expectedSha256: options.expectedSha256, received: sha256 },
+      );
+    }
+    return { bytes, sha256 };
+  }
+}
+
+/** Run `<binary> -version` / `--version` with a short timeout to report tool versions. */
+export async function probeBinaryVersion(binaryPath: string, args: string[] = ["-version"]): Promise<string | null> {
+  try {
+    const result = await runProcess(binaryPath, args, { timeoutMs: 5000, maxOutputBytes: 16 * 1024 });
+    const text = `${result.stdout}\n${result.stderr}`.trim();
+    const first = text.split(/\r?\n/).find((line) => line.trim().length > 0);
+    return first ? first.trim().slice(0, 160) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function streamToFile(target: string, source: Readable): Promise<void> {
+  return pipeline(source, createWriteStream(target));
+}
+
+export { open as openFileHandle };

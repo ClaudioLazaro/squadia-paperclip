@@ -1,5 +1,16 @@
 import { assertAgentInteraction } from "./agent-interaction-policy.js";
-import { MAX_BUFFERED_ATTACHMENT_BYTES } from "../attachment-types.js";
+import {
+  MAX_ATTACHMENT_BYTES,
+  MAX_BUFFERED_ATTACHMENT_BYTES,
+  MAX_SVG_SANITIZATION_BYTES,
+  MAX_VIDEO_ATTACHMENT_BYTES,
+  SVG_CONTENT_TYPE,
+  formatAttachmentSize,
+  isAllowedContentType,
+  isVideoAttachmentContentType,
+  normalizeContentType,
+} from "../attachment-types.js";
+import { readFile, stat } from "node:fs/promises";
 import { currentPluginInteractionOrigin } from "./plugin-interaction-context.js";
 import { projectGitAuthorizationService } from "./project-git-authorization.js";
 import { createLiveEventDelivery } from "../realtime/live-event-delivery.js";
@@ -44,7 +55,7 @@ import { agentService } from "./agents.js";
 import { projectService } from "./projects.js";
 import { executionWorkspaceService } from "./execution-workspaces.js";
 import { instanceSettingsService } from "./instance-settings.js";
-import { notFound } from "../errors.js";
+import { HttpError, notFound } from "../errors.js";
 import { issueService } from "./issues.js";
 import { issueThreadInteractionService } from "./issue-thread-interactions.js";
 import { goalService } from "./goals.js";
@@ -2890,6 +2901,160 @@ export function buildHostServices(
           sha256: attachment.sha256,
           originalFilename: attachment.originalFilename ?? null,
           contentBase64: bytes.toString("base64"),
+        };
+      },
+      async createAttachment(params) {
+        const companyId = ensureCompanyId(params.companyId);
+        await ensurePluginAvailableForCompany(companyId);
+        const issue = await requirePluginReadableIssue(params.issueId, companyId);
+
+        const rawFilename = typeof params.originalFilename === "string"
+          ? path.basename(params.originalFilename.replace(/\\/g, "/")).replace(/[\u0000-\u001f\u007f]/g, "").trim()
+          : "";
+        const originalFilename = (rawFilename || "artifact").slice(0, 180);
+        const contentType = normalizeContentType(params.contentType);
+        if (contentType !== SVG_CONTENT_TYPE && !isAllowedContentType(contentType)) {
+          throw new Error(`Unsupported attachment type: ${contentType || "unknown"}`);
+        }
+
+        const hasFilePath = typeof params.filePath === "string" && params.filePath.trim().length > 0;
+        const hasBase64 = typeof params.contentBase64 === "string" && params.contentBase64.length > 0;
+        if (!hasFilePath && !hasBase64) {
+          throw new Error("createAttachment requires filePath or contentBase64");
+        }
+        if (hasFilePath && hasBase64) {
+          throw new Error("createAttachment accepts either filePath or contentBase64, not both");
+        }
+
+        const byteLimit = isVideoAttachmentContentType(contentType)
+          ? Math.min(MAX_VIDEO_ATTACHMENT_BYTES, 200 * 1024 * 1024)
+          : Math.min(MAX_ATTACHMENT_BYTES, 100 * 1024 * 1024);
+
+        let bytes: Buffer;
+        if (hasFilePath) {
+          const filePath = params.filePath!.trim();
+          let fileStat;
+          try {
+            fileStat = await stat(filePath);
+          } catch {
+            throw new Error(`Attachment source file not found: ${filePath}`);
+          }
+          if (!fileStat.isFile()) throw new Error("Attachment source path is not a regular file");
+          if (fileStat.size <= 0) throw new Error("Attachment is empty");
+          if (fileStat.size > byteLimit) {
+            throw new Error(`Attachment is larger than the ${formatAttachmentSize(byteLimit)} limit`);
+          }
+          bytes = await readFile(filePath);
+        } else {
+          bytes = Buffer.from(params.contentBase64!, "base64");
+          if (bytes.length <= 0) throw new Error("Attachment is empty");
+          if (bytes.length > byteLimit) {
+            throw new Error(`Attachment is larger than the ${formatAttachmentSize(byteLimit)} limit`);
+          }
+        }
+
+        if (contentType === SVG_CONTENT_TYPE) {
+          if (bytes.length > MAX_SVG_SANITIZATION_BYTES) {
+            throw new Error(
+              `SVG file is larger than the ${formatAttachmentSize(MAX_SVG_SANITIZATION_BYTES)} sanitization limit`,
+            );
+          }
+          const { sanitizeSvgBuffer } = await import("../routes/assets.js");
+          const sanitized = sanitizeSvgBuffer(bytes);
+          if (!sanitized || sanitized.length <= 0) {
+            throw new Error("SVG could not be sanitized");
+          }
+          bytes = sanitized;
+        }
+
+        const createdByAgentId = typeof params.createdByAgentId === "string" && params.createdByAgentId.trim()
+          ? params.createdByAgentId.trim()
+          : null;
+        const createdByRunId = typeof params.createdByRunId === "string" && params.createdByRunId.trim()
+          ? params.createdByRunId.trim()
+          : null;
+
+        if (createdByAgentId) {
+          const agent = await agents.getById(createdByAgentId);
+          if (!agent || agent.companyId !== companyId) {
+            throw new Error(`Agent not found: ${createdByAgentId}`);
+          }
+        }
+        if (createdByRunId) {
+          const [run] = await db
+            .select({
+              id: heartbeatRuns.id,
+              companyId: heartbeatRuns.companyId,
+              agentId: heartbeatRuns.agentId,
+              issueId: heartbeatRuns.issueId,
+            })
+            .from(heartbeatRuns)
+            .where(and(eq(heartbeatRuns.id, createdByRunId), eq(heartbeatRuns.companyId, companyId)))
+            .limit(1);
+          if (!run) throw new Error(`Run not found: ${createdByRunId}`);
+          if (createdByAgentId && run.agentId !== createdByAgentId) {
+            throw new Error("createdByAgentId does not match the run's agent");
+          }
+          if (run.issueId && run.issueId !== issue.id) {
+            throw new Error("Run belongs to a different issue");
+          }
+        }
+
+        const storage = getStorageService();
+        const stored = await storage.putFile({
+          companyId,
+          namespace: `issues/${issue.id}`,
+          originalFilename,
+          contentType,
+          body: bytes,
+        });
+
+        let attachment: Awaited<ReturnType<typeof issues.createAttachment>>;
+        try {
+          attachment = await issues.createAttachment({
+            issueId: issue.id,
+            issueCommentId: typeof params.issueCommentId === "string" ? params.issueCommentId : null,
+            issueLevel: params.issueLevel === true,
+            provider: stored.provider,
+            objectKey: stored.objectKey,
+            contentType: stored.contentType,
+            byteSize: stored.byteSize,
+            sha256: stored.sha256,
+            originalFilename: stored.originalFilename ?? originalFilename,
+            createdByAgentId,
+            createdByUserId: null,
+            createdByRunId,
+          });
+        } catch (err) {
+          if (err instanceof HttpError && err.status >= 400 && err.status < 500) {
+            await storage.deleteObject(companyId, stored.objectKey).catch(() => undefined);
+          }
+          throw err;
+        }
+
+        await logPluginActivity({
+          companyId,
+          action: "issue.attachment.created",
+          entityType: "issue",
+          entityId: issue.id,
+          actor: { actorAgentId: createdByAgentId, actorRunId: createdByRunId },
+          details: {
+            identifier: issue.identifier,
+            attachmentId: attachment.id,
+            artifactWorkProductId: attachment.artifactWorkProductId ?? null,
+            originalFilename: attachment.originalFilename,
+            contentType: attachment.contentType,
+            byteSize: attachment.byteSize,
+          },
+        });
+
+        return {
+          attachmentId: attachment.id,
+          artifactWorkProductId: attachment.artifactWorkProductId ?? null,
+          contentType: attachment.contentType,
+          byteSize: attachment.byteSize,
+          sha256: attachment.sha256,
+          originalFilename: attachment.originalFilename ?? null,
         };
       },
     },

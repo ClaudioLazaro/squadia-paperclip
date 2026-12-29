@@ -1,4 +1,5 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createIssueThreadInteractionSchema, pluginOperationIssueOriginKind } from "@paperclipai/shared";
 import type {
   RunStartupStage,
@@ -1955,6 +1956,60 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
           sha256: attachment.sha256,
           originalFilename: attachment.originalFilename ?? null,
           contentBase64,
+        };
+      },
+      async createAttachment(input) {
+        requireCapability(manifest, capabilitySet, "issue.attachments.write");
+        const companyId = requireCompanyId(input?.companyId);
+        const issue = issues.get(input.issueId);
+        if (!isInCompany(issue, companyId)) {
+          throw new Error(`Issue not found: ${input.issueId}`);
+        }
+        if (!input.filePath && input.contentBase64 === undefined) {
+          throw new Error("createAttachment requires filePath or contentBase64");
+        }
+        const bytes = input.filePath
+          ? readFileSync(input.filePath)
+          : Buffer.from(input.contentBase64 ?? "", "base64");
+        if (bytes.length <= 0) {
+          throw new Error("Attachment is empty");
+        }
+        const sha256 = createHash("sha256").update(bytes).digest("hex");
+        const now = new Date();
+        const attachmentId = randomUUID();
+        const assetId = randomUUID();
+        const record: IssueAttachment = {
+          id: attachmentId,
+          companyId,
+          issueId: issue.id,
+          issueCommentId: input.issueCommentId ?? null,
+          originatingRunId: input.createdByRunId ?? null,
+          assetId,
+          provider: "local",
+          objectKey: `${companyId}/issues/${issue.id}/${attachmentId}`,
+          contentType: input.contentType,
+          byteSize: bytes.length,
+          sha256,
+          originalFilename: input.originalFilename,
+          createdByAgentId: input.createdByAgentId ?? null,
+          createdByUserId: null,
+          createdAt: now,
+          updatedAt: now,
+          contentPath: `/api/attachments/${attachmentId}/content`,
+          openPath: `/api/attachments/${attachmentId}/content`,
+          downloadPath: `/api/attachments/${attachmentId}/content?download=1`,
+        };
+        const list = issueAttachments.get(issue.id) ?? [];
+        list.push(record);
+        issueAttachments.set(issue.id, list);
+        attachmentContentById.set(attachmentId, bytes.toString("base64"));
+        return {
+          attachmentId,
+          artifactWorkProductId: input.createdByRunId ? randomUUID() : null,
+          contentType: record.contentType,
+          byteSize: record.byteSize,
+          sha256,
+          originalFilename: record.originalFilename ?? null,
         };
       },
       documents: {

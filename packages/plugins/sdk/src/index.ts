@@ -321,6 +321,8 @@ export type {
   PluginSkillsClient,
   PluginCompaniesClient,
   PluginIssuesClient,
+  PluginCreateIssueAttachmentInput,
+  PluginIssueAttachmentCreated,
   PluginIssueMutationActor,
   PluginIssueRelationsClient,
   PluginIssueRelationSummary,

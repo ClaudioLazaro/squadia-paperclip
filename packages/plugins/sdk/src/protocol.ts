@@ -172,6 +172,8 @@ import type {
   PluginIssueRelationSummary,
   PluginIssueSubtree,
   PluginIssueAttachmentContent,
+  PluginCreateIssueAttachmentInput,
+  PluginIssueAttachmentCreated,
   PluginIssueWakeupBatchResult,
   PluginIssueWakeupResult,
   PluginJobContext,
@@ -2619,6 +2621,10 @@ export interface WorkerToHostMethods {
   "issues.getAttachmentContent": [
     params: { attachmentId: string; companyId: string; maxBytes?: number | null },
     result: PluginIssueAttachmentContent | null,
+  ];
+  "issues.createAttachment": [
+    params: PluginCreateIssueAttachmentInput,
+    result: PluginIssueAttachmentCreated,
   ];
 
   // Issue Documents

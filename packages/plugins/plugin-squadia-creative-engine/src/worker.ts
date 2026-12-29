@@ -1,0 +1,213 @@
+import { definePlugin, runWorker, type PluginContext, type ToolResult, type ToolRunContext } from "@paperclipai/plugin-sdk";
+import { TOOLS } from "./constants.js";
+import { CreativeEngine } from "./engine.js";
+import { serializeError } from "./errors.js";
+import manifest from "./manifest.js";
+import type { HostBridge, JsonObject } from "./types.js";
+
+export function createHostBridge(ctx: PluginContext): HostBridge {
+  const logger = ctx.logger as unknown as {
+    info?: (message: string, meta?: Record<string, unknown>) => void;
+    warn?: (message: string, meta?: Record<string, unknown>) => void;
+    error?: (message: string, meta?: Record<string, unknown>) => void;
+    debug?: (message: string, meta?: Record<string, unknown>) => void;
+  };
+  return {
+    async companyConfig(companyId) {
+      const value = await ctx.config.get(companyId);
+      return (value ?? {}) as Record<string, unknown>;
+    },
+    async resolveSecret(ref, options) {
+      return ctx.secrets.resolve(ref as never, options);
+    },
+    async query<T = Record<string, unknown>>(sql: string, params?: unknown[]) {
+      return (await ctx.db.query(sql, params)) as T[];
+    },
+    async execute(sql: string, params?: unknown[]) {
+      return ctx.db.execute(sql, params);
+    },
+    async uploadAttachment(input) {
+      return ctx.issues.createAttachment({
+        companyId: input.companyId,
+        issueId: input.issueId,
+        originalFilename: input.originalFilename,
+        contentType: input.contentType,
+        ...(input.filePath ? { filePath: input.filePath } : {}),
+        ...(input.contentBase64 ? { contentBase64: input.contentBase64 } : {}),
+        ...(input.createdByAgentId !== undefined ? { createdByAgentId: input.createdByAgentId } : {}),
+        ...(input.createdByRunId !== undefined ? { createdByRunId: input.createdByRunId } : {}),
+      });
+    },
+    async getAttachmentContent(attachmentId, companyId, options) {
+      return ctx.issues.getAttachmentContent(attachmentId, companyId, options);
+    },
+    async requestConfirmation(issueId, interaction, companyId, options) {
+      const result = await ctx.issues.requestConfirmation(
+        issueId,
+        interaction as never,
+        companyId,
+        options,
+      );
+      return { id: String((result as { id?: string }).id ?? "") };
+    },
+    async logActivity(entry) {
+      await ctx.activity.log(entry);
+    },
+    async resolveIssueForRun(runId, companyId) {
+      const rows = await ctx.db.query<{ issue_id: string | null }>(
+        "select issue_id from public.heartbeat_runs where id = $1 and company_id = $2 limit 1",
+        [runId, companyId],
+      );
+      const issueId = rows[0]?.issue_id ?? null;
+      return issueId ? String(issueId) : null;
+    },
+    logger: {
+      info: (message, meta) => logger.info?.(message, meta),
+      warn: (message, meta) => logger.warn?.(message, meta),
+      error: (message, meta) => logger.error?.(message, meta),
+      debug: (message, meta) => logger.debug?.(message, meta),
+    },
+  };
+}
+
+export async function dispatchTool(
+  engine: CreativeEngine,
+  name: string,
+  params: JsonObject,
+  runCtx: { companyId: string; agentId?: string; runId?: string; projectId?: string },
+): Promise<JsonObject> {
+  switch (name) {
+    case TOOLS.systemInfo:
+      return engine.systemInfo(runCtx.companyId);
+    case TOOLS.componentsStatus:
+      return engine.componentsStatus();
+    case TOOLS.componentsInstall:
+      return engine.componentsInstall(params, runCtx);
+    case TOOLS.brandGet:
+      return engine.brandGet(runCtx.companyId);
+    case TOOLS.brandSet:
+      return engine.brandSet(runCtx.companyId, params);
+    case TOOLS.templateList:
+      return engine.templatesList(runCtx.companyId);
+    case TOOLS.templateSave:
+      return engine.templatesSave(runCtx.companyId, params);
+    case TOOLS.generateImage:
+      return engine.generateImage(params, runCtx);
+    case TOOLS.editImage:
+      return engine.editImageTool(params, runCtx);
+    case TOOLS.generateCarousel:
+      return engine.generateCarousel(params, runCtx);
+    case TOOLS.composeVideo:
+      return engine.composeVideoTool(params, runCtx);
+    case TOOLS.generateMotionGraphics:
+      return engine.motionGraphics(params, runCtx);
+    case TOOLS.generateVoiceover:
+      return engine.voiceover(params, runCtx);
+    case TOOLS.transcribeAudio:
+      return engine.transcribe(params, runCtx);
+    case TOOLS.generateSubtitles:
+      return engine.generateSubtitlesTool(params, runCtx);
+    case TOOLS.mixAudio:
+      return engine.mixAudioTool(params, runCtx);
+    case TOOLS.createDocument:
+      return engine.createDocumentTool(params, runCtx);
+    case TOOLS.createPresentation:
+      return engine.createPresentationTool(params, runCtx);
+    case TOOLS.render:
+      return engine.renderTool(params, runCtx);
+    case TOOLS.convertFile:
+      return engine.convertFileTool(params, runCtx);
+    case TOOLS.validateArtifact:
+      return engine.validateArtifactTool(params, runCtx);
+    case TOOLS.registerArtifact:
+      return engine.registerArtifactTool(params, runCtx);
+    case TOOLS.requestApproval:
+      return engine.requestApprovalTool(params, runCtx);
+    case TOOLS.listArtifacts:
+      return engine.listArtifacts(runCtx.companyId, params, runCtx);
+    case TOOLS.jobStatus: {
+      const jobId = typeof params.jobId === "string" ? params.jobId : "";
+      return engine.jobStatus(jobId, runCtx.companyId, params.includeEvents === true);
+    }
+    case TOOLS.jobWait: {
+      const jobId = typeof params.jobId === "string" ? params.jobId : "";
+      const timeoutMs = typeof params.timeoutMs === "number" ? params.timeoutMs : undefined;
+      return engine.jobWait(jobId, runCtx.companyId, timeoutMs);
+    }
+    case TOOLS.jobCancel: {
+      const jobId = typeof params.jobId === "string" ? params.jobId : "";
+      return engine.jobCancel(jobId, runCtx.companyId);
+    }
+    case TOOLS.jobsList:
+      return engine.jobsList(runCtx.companyId, params);
+    default:
+      return { error: `Ferramenta desconhecida: ${name}` };
+  }
+}
+
+export function toToolResult(data: JsonObject): ToolResult {
+  return {
+    content: JSON.stringify(data),
+    data,
+  };
+}
+
+export function toErrorToolResult(err: unknown): ToolResult {
+  const info = serializeError(err);
+  return {
+    error: info.message,
+    data: {
+      error: info.message,
+      code: info.code,
+      details: info.details,
+    },
+  };
+}
+
+const plugin = definePlugin({
+  async setup(ctx) {
+    const host = createHostBridge(ctx);
+    const engine = await CreativeEngine.create({ host });
+
+    const declarations = new Map(
+      (manifest.tools ?? []).map((tool) => [tool.name, tool]),
+    );
+    for (const [name, declaration] of declarations) {
+      ctx.tools.register(
+        name,
+        {
+          displayName: declaration.displayName,
+          description: declaration.description,
+          parametersSchema: declaration.parametersSchema,
+        },
+        async (rawParams, runCtx: ToolRunContext): Promise<ToolResult> => {
+          const params = (rawParams && typeof rawParams === "object" && !Array.isArray(rawParams)
+            ? rawParams
+            : {}) as JsonObject;
+          try {
+            const data = await dispatchTool(engine, name, params, {
+              companyId: runCtx.companyId,
+              agentId: runCtx.agentId,
+              runId: runCtx.runId,
+              projectId: runCtx.projectId || undefined,
+            });
+            return toToolResult(data);
+          } catch (err) {
+            ctx.logger.warn(`Creative Engine tool ${name} falhou: ${err instanceof Error ? err.message : String(err)}`);
+            return toErrorToolResult(err);
+          }
+        },
+      );
+    }
+    ctx.logger.info(
+      `SquadIA Creative Engine ativo (${declarations.size} ferramentas, ${engine.layout.root})`,
+    );
+  },
+
+  async onHealth() {
+    return { status: "ok", message: "SquadIA Creative Engine worker is running" };
+  },
+});
+
+export default plugin;
+runWorker(plugin, import.meta.url);

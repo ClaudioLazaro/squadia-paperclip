@@ -1,0 +1,51 @@
+{
+  "name": "@paperclipai/plugin-squadia-creative-engine",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "description": "SquadIA Creative Engine: local-first multimedia production tools (images, carousels, video, motion graphics, audio, documents, presentations, validation and artifact delivery) for Paperclip agents.",
+  "files": [
+    "dist",
+    "migrations",
+    "README.md",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "scripts": {
+    "build": "node ./esbuild.config.mjs",
+    "test": "vitest run --config ./vitest.config.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "paperclipPlugin": {
+    "manifest": "./dist/manifest.js",
+    "worker": "./dist/worker.js"
+  },
+  "keywords": [
+    "paperclip",
+    "plugin",
+    "squadia",
+    "creative",
+    "ffmpeg",
+    "sharp",
+    "media"
+  ],
+  "author": "SquadIA",
+  "license": "MIT",
+  "dependencies": {
+    "@resvg/resvg-js": "2.6.2",
+    "docx": "9.22.0",
+    "pdf-lib": "1.17.1",
+    "pptxgenjs": "4.0.1",
+    "sharp": "0.35.6",
+    "fflate": "0.8.4"
+  },
+  "devDependencies": {
+    "@paperclipai/plugin-sdk": "workspace:*",
+    "@types/node": "^24.0.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2",
+    "vitest": "^5.0.3"
+  },
+  "engines": {
+    "node": ">=24.11.0"
+  }
+}
