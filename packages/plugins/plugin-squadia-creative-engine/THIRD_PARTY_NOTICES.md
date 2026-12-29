@@ -12,6 +12,18 @@ Este plugin distribui ou baixa os componentes abaixo. Nenhum binário GPL do FFm
 | `docx` | 9.22.0 | MIT | https://docx.js.org/ |
 | `pptxgenjs` | 4.0.1 | MIT | https://gitbrent.github.io/PptxGenJS/ |
 | `fflate` | 0.8.4 | MIT | https://github.com/101arrowz/fflate |
+| `opentype.js` | 1.3.4 | MIT | https://opentype.js.org/ |
+
+## Fontes licenciadas embarcadas (`assets/fonts/`, copiadas para `dist/fonts/`)
+
+| Família | Pesos | Licença | Origem |
+|---|---|---|---|
+| **Inter** | 400, 600, 700, 800 | SIL Open Font License 1.1 (`OFL-Inter.txt`) | rsms/inter v4.1 (`extras/ttf`) |
+| **Poppins** | 400, 600, 700 | SIL Open Font License 1.1 (`OFL-Poppins.txt`) | Google Fonts / Indian Type Foundry |
+| **DM Serif Display** | 400 | SIL Open Font License 1.1 (`OFL-DMSerifDisplay.txt`) | Google Fonts |
+| **Bebas Neue** | 400 | SIL Open Font License 1.1 (`OFL-BebasNeue.txt`) | Google Fonts |
+
+As fontes são distribuídas junto com o plugin para garantir tipografia consistente e métricas reais (avanços/kerning) em Linux, Windows e macOS sem depender de fontes do sistema. `sharp`/Resvg externos continuam opcionais como fallback para fontes customizadas do cliente.
 
 Os binários nativos por plataforma do `sharp` (`@img/sharp-*`, `@img/sharp-libvips-*`) e do `resvg` (`@resvg/resvg-js-*`) são instalados pelo gerenciador de pacotes conforme a plataforma do build.
 

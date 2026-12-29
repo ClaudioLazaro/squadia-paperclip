@@ -6,6 +6,22 @@ import { newId, nowIso, safeSegment, sanitizeFilename, type DataLayout } from ".
 import { normalizeHexColor, renderSvgToPng, sanitizeSvgMarkup } from "./svg.js";
 import type { BrandFonts, BrandKit, BrandLogo, BrandPalette, CreativeDb } from "./types.js";
 
+/**
+ * Neutral fallback palette used only before a company configures its own brand
+ * kit. Client materials must not inherit SquadIA's own visual identity: the
+ * Art Direction Engine derives a segment-specific palette until creative_brand_set
+ * stores the client's palette, fonts and logos.
+ */
+export const DEFAULT_BRAND_PALETTE: BrandPalette = {
+  primary: "#263238",
+  secondary: "#78909C",
+  accent: "#C8553D",
+  background: "#F7F5F0",
+  surface: "#FFFFFF",
+  text: "#182026",
+  muted: "#5F6B73",
+};
+/** @deprecated Kept for compatibility with legacy SquadIA-branded fixtures. */
 export const DEFAULT_SQUADIA_PALETTE: BrandPalette = {
   primary: "#5C94F2",
   secondary: "#59E4EA",
@@ -27,9 +43,9 @@ export function defaultBrandKit(companyId: string): BrandKit {
   return {
     id: `default:${companyId}`,
     companyId,
-    name: "SquadIA",
+    name: "Sua Marca",
     language: "pt-BR",
-    palette: { ...DEFAULT_SQUADIA_PALETTE, gradient: [...(DEFAULT_SQUADIA_PALETTE.gradient ?? [])] },
+    palette: { ...DEFAULT_BRAND_PALETTE },
     fonts: { ...DEFAULT_BRAND_FONTS },
     logos: [],
     guidelines: null,
@@ -44,7 +60,7 @@ export async function getBrandKit(db: CreativeDb, companyId: string): Promise<Br
   return {
     ...defaultBrandKit(companyId),
     ...stored,
-    palette: { ...DEFAULT_SQUADIA_PALETTE, ...stored.palette },
+    palette: { ...DEFAULT_BRAND_PALETTE, ...stored.palette },
     fonts: { ...DEFAULT_BRAND_FONTS, ...stored.fonts },
     logos: Array.isArray(stored.logos) ? stored.logos : [],
   };

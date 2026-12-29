@@ -1,5 +1,5 @@
 export const PLUGIN_ID = "squadia.creative-engine";
-export const PLUGIN_VERSION = "0.1.0";
+export const PLUGIN_VERSION = "0.2.0";
 
 /**
  * PostgreSQL schema derived by the Paperclip plugin-database service from
@@ -63,4 +63,17 @@ export const TOOLS = {
   jobWait: "creative_job_wait",
   jobCancel: "creative_job_cancel",
   jobsList: "creative_jobs_list",
+  // Creative Engine 2.0
+  artDirection: "creative_art_direction",
+  artDirectionGet: "creative_art_direction_get",
+  sceneSave: "creative_scene_save",
+  sceneGet: "creative_scene_get",
+  sceneList: "creative_scene_list",
+  sceneAdapt: "creative_scene_adapt",
+  sceneRender: "creative_scene_render",
+  generateAsset: "creative_generate_asset",
+  editAsset: "creative_edit_asset",
+  visualReview: "creative_visual_review",
+  videoStoryboard: "creative_video_storyboard",
+  renderVideoTimeline: "creative_render_video_timeline",
 } as const;

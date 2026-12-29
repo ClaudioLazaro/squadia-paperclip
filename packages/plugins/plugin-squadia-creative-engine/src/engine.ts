@@ -1,12 +1,24 @@
 import { execFile } from "node:child_process";
+import sharp from "sharp";
 import { readdir, readFile, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { ArtifactService, type ArtifactWithDelivery } from "./artifact-service.js";
+import { buildArtDirection, normalizeArtDirectionPlan, artDirectionSummary, normalizeBrief, type ArtDirectionPlan } from "./art-direction.js";
 import { getBrandKit, setBrandKit } from "./brand.js";
 import { ComponentManager, probeBinaryVersion, resolvePlatformKey, type BinaryName, type ComponentCatalogEntry, type InstallProgress, type PlatformKey } from "./components.js";
 import { buildSlidesPdf, composeLocalImage, type ImageOutputFormat } from "./composer.js";
+import {
+  buildAssetPrompt,
+  createProceduralAsset,
+  encodeLocalImage,
+  extendCanvasLocal,
+  parseVisionJson,
+  removeUniformBackground,
+  replaceBackground,
+  upscaleImageLocal,
+} from "./media-assets.js";
 import { convertFile as convertFileModule, contentTypeForFormat, type ConvertTargetFormat } from "./convert.js";
 import {
   DEFAULT_JOB_TIMEOUT_MS,
@@ -28,6 +40,32 @@ import {
 } from "./media.js";
 import { ensureLayout, layoutFor, newId, nowIso, resolveDataDir, sanitizeFilename, sha256Hex, slugFromFilename, type DataLayout } from "./paths.js";
 import { createPresentation } from "./presentations.js";
+import { buildStarterScene } from "./scene-builder.js";
+import {
+  SCENE_ASPECT_PRESETS,
+  adaptSceneToFormat,
+  auditSceneToJson,
+  normalizeScene,
+  prepareAndRenderScene,
+  prepareScene,
+  renderSceneToImage,
+  resolveSceneAssets,
+  sceneTextContent,
+  themeFromBrand,
+  type SceneAssetMap,
+  type SceneAudit,
+  type SceneDocument,
+  type SceneImageSource,
+  type SceneTheme,
+} from "./scene-graph.js";
+import {
+  buildStoryboard,
+  normalizeStoryboard,
+  renderStoryboardFrames,
+  storyboardFromSceneRow,
+  storyboardSummary,
+  type VideoStoryboard,
+} from "./timeline.js";
 import { listConfiguredProviders, localProviderCatalog, ProviderService } from "./providers.js";
 import { renderHtmlDocument, renderSvgDocument } from "./render.js";
 import { pickSourceInput, resolveSource, type SourceRefInput } from "./source-resolver.js";
@@ -35,6 +73,7 @@ import { SqlCreativeDb } from "./sql-store.js";
 import { estimateCuesFromScript, formatSrt, formatVtt, normalizeCues, parseSrt, type SubtitleCue } from "./subtitles.js";
 import { getTemplate, listTemplates, saveTemplate } from "./templates.js";
 import type {
+  ArtDirectionRow,
   ArtifactRow,
   BrandKit,
   CreativeDb,
@@ -45,6 +84,7 @@ import type {
   TemplateRow,
 } from "./types.js";
 import { validateArtifact as validateArtifactModule, type ValidationExpected, type ValidationReport } from "./validation.js";
+import { reviewVisual, visualReviewRubricDescription, visualReviewSummary, type VisionReviewContext, type VisualReviewReport } from "./visual-review.js";
 import { composeVideo, generateMotionGraphics, type MotionStyle, type VideoSceneInput } from "./video.js";
 
 export interface CreativeEngineOptions {
@@ -122,6 +162,7 @@ function parseBrandRecord(raw: Record<string, unknown>): Partial<RuntimeConfig> 
   if (raw.openaiTtsModel !== undefined) config.openaiTtsModel = String(raw.openaiTtsModel);
   if (raw.openaiTtsVoice !== undefined) config.openaiTtsVoice = String(raw.openaiTtsVoice);
   if (raw.openaiSttModel !== undefined) config.openaiSttModel = String(raw.openaiSttModel);
+  if (raw.openaiVisionModel !== undefined) config.openaiVisionModel = String(raw.openaiVisionModel);
   if (raw.comfyuiUrl !== undefined) config.comfyuiUrl = String(raw.comfyuiUrl);
   if (raw.comfyuiApiKey !== undefined) config.comfyuiApiKey = raw.comfyuiApiKey as RuntimeConfig["comfyuiApiKey"];
   if (raw.comfyuiWorkflow && typeof raw.comfyuiWorkflow === "object") config.comfyuiWorkflow = raw.comfyuiWorkflow as JsonObject;
@@ -143,7 +184,7 @@ function parseBrandRecord(raw: Record<string, unknown>): Partial<RuntimeConfig> 
         costPerCallCents: asNumber(entry.costPerCallCents),
         timeoutMs: asNumber(entry.timeoutMs),
       }))
-      .filter((entry) => entry.id && ["image", "video", "tts", "stt"].includes(entry.kind)) as RuntimeConfig["providers"];
+      .filter((entry) => entry.id && ["image", "video", "tts", "stt", "vision"].includes(entry.kind)) as RuntimeConfig["providers"];
   }
   return config;
 }
@@ -246,6 +287,255 @@ export class CreativeEngine {
   private resolveSourceFor(companyId: string, workDir: string) {
     return (source: SourceRefInput) =>
       resolveSource(source, { db: this.db, host: this.host, layout: this.layout, env: this.env }, { companyId, workDir });
+  }
+
+  private normalizeBriefInput(raw: unknown): Record<string, unknown> {
+    if (typeof raw === "string") return { objective: raw };
+    return asRecord(raw);
+  }
+
+  private briefFromParams(params: Record<string, unknown>): Record<string, unknown> {
+    const base = this.normalizeBriefInput(params.brief);
+    const merged: Record<string, unknown> = { ...base };
+    for (const key of ["objective", "product", "offer", "audience", "channel", "format", "segment", "tone", "mood", "language", "callToAction", "headline", "body"]) {
+      const value = asString(params[key]);
+      if (value && merged[key] === undefined) merged[key] = value;
+    }
+    for (const key of ["keywords", "mandatoryElements", "forbiddenElements", "references", "assetRequests"]) {
+      if (Array.isArray(params[key]) && merged[key] === undefined) merged[key] = params[key];
+    }
+    return merged;
+  }
+
+  private sceneImageResolver(companyId: string, workDir: string) {
+    return async (source: unknown, _key: string): Promise<{ buffer: Buffer; sha256?: string } | null> => {
+      try {
+        if (typeof source === "string") {
+          const raw = source.trim();
+          if (!raw) return null;
+          const dataMatch = /^data:([^;]+);base64,(.*)$/s.exec(raw);
+          if (dataMatch) {
+            const buffer = Buffer.from(dataMatch[2]!, "base64");
+            return { buffer, sha256: sha256Hex(buffer) };
+          }
+          const resolved = await resolveSource({ filePath: raw }, { db: this.db, host: this.host, layout: this.layout, env: this.env }, { companyId, workDir });
+          const buffer = await readFile(resolved.filePath);
+          return { buffer, sha256: resolved.sha256 };
+        }
+        if (!source || typeof source !== "object" || Array.isArray(source)) return null;
+        const record = source as SceneImageSource;
+        let input: SourceRefInput | null = null;
+        if (record.artifactId) input = { artifactId: record.artifactId };
+        else if (record.attachmentId) input = { attachmentId: record.attachmentId };
+        else if (record.filePath) input = { filePath: record.filePath };
+        else if (record.dataBase64) input = { dataBase64: record.dataBase64, filename: record.filename };
+        if (!input) return null;
+        const resolved = await resolveSource(input, { db: this.db, host: this.host, layout: this.layout, env: this.env }, { companyId, workDir });
+        const buffer = await readFile(resolved.filePath);
+        return { buffer, sha256: resolved.sha256 };
+      } catch (err) {
+        this.logger.warn(`Falha ao resolver imagem da cena: ${errorMessageOf(err)}`);
+        return null;
+      }
+    };
+  }
+
+  private async loadArtDirectionRow(companyId: string, id: string): Promise<ArtDirectionRow> {
+    const row = await this.db.getArtDirection(id);
+    if (!row || row.companyId !== companyId) {
+      throw new CreativeError("art_direction_not_found", `Direção de arte não encontrada: ${id}`);
+    }
+    return row;
+  }
+
+  private async persistArtDirectionRow(companyId: string, issueId: string | null, plan: ArtDirectionPlan, nameOverride?: string): Promise<ArtDirectionRow> {
+    const id = plan.id && plan.id.length > 0 ? plan.id : newId();
+    const now = nowIso();
+    const storedPlan: ArtDirectionPlan = { ...plan, id, companyId, createdAt: plan.createdAt ?? now };
+    const row: ArtDirectionRow = {
+      id,
+      companyId,
+      issueId,
+      name: nameOverride || storedPlan.name,
+      segment: storedPlan.segment,
+      brief: storedPlan.brief as unknown as JsonObject,
+      plan: storedPlan as unknown as JsonObject,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await this.db.insertArtDirection(row);
+    return row;
+  }
+
+  private async resolvePlanFor(
+    companyId: string,
+    options: {
+      artDirectionId?: string | null;
+      brief?: unknown;
+      segment?: string | null;
+      format?: string | null;
+      issueId?: string | null;
+      persist?: boolean;
+      name?: string | null;
+      fallbackSegment?: string | null;
+    },
+  ): Promise<{ plan: ArtDirectionPlan; brand: BrandKit; row: ArtDirectionRow | null }> {
+    const brand = await getBrandKit(this.db, companyId);
+    if (options.artDirectionId) {
+      const row = await this.loadArtDirectionRow(companyId, options.artDirectionId);
+      return { plan: normalizeArtDirectionPlan(row.plan), brand, row };
+    }
+    const brief = normalizeBrief(options.brief ?? {});
+    if (options.segment) brief.segment = brief.segment ?? String(options.segment);
+    if (options.fallbackSegment && !brief.segment) brief.segment = options.fallbackSegment;
+    if (options.format) brief.format = brief.format ?? String(options.format);
+    const plan = buildArtDirection({
+      companyId,
+      brand,
+      brief,
+      segment: options.segment ?? brief.segment,
+      format: options.format ?? brief.format,
+      createdAt: nowIso(),
+    });
+    if (options.persist === false) return { plan, brand, row: null };
+    const row = await this.persistArtDirectionRow(companyId, options.issueId ?? null, plan, options.name ?? undefined);
+    return { plan: normalizeArtDirectionPlan(row.plan), brand, row };
+  }
+
+  private async buildVisionContext(
+    config: RuntimeConfig,
+    companyId: string,
+    jobId: string | null,
+    workDir: string,
+    signal?: AbortSignal,
+    authorizeSpend = false,
+    requestedProvider?: string | null,
+  ): Promise<VisionReviewContext> {
+    if (config.externalProvidersEnabled !== true) {
+      return { available: false, reason: "externalProvidersEnabled não está ativo; revisão multimodal indisponível (somente verificações determinísticas/scene graph)." };
+    }
+    const providers = listConfiguredProviders(config).filter((provider) => provider.kinds.includes("vision"));
+    if (providers.length === 0) {
+      return { available: false, reason: "Nenhum provedor multimodal configurado (kind=vision ou OpenAI-compatível com openaiVisionModel); revisão feita apenas com verificações determinísticas." };
+    }
+    const provider = requestedProvider ? providers.find((entry) => entry.id === requestedProvider) : providers[0];
+    if (!provider) {
+      return { available: false, reason: `Provedor multimodal "${requestedProvider}" não está configurado; usando apenas verificações determinísticas.` };
+    }
+    return {
+      available: true,
+      providerId: provider.id,
+      call: async ({ prompt, systemPrompt, imageBuffer, contentType }) => {
+        const result = await this.providers.reviewImage(
+          config,
+          { provider: provider.id, prompt, systemPrompt, imageBytes: imageBuffer, contentType },
+          { companyId, jobId, workDir, signal, authorizeSpend },
+        );
+        const parsed = parseVisionJson(result.text);
+        return { ...result, parsed };
+      },
+    };
+  }
+
+  private async runFileVisualReview(input: {
+    companyId: string;
+    jobId: string | null;
+    workDir: string;
+    signal?: AbortSignal;
+    filePath: string;
+    filename: string;
+    contentType: string;
+    brand: BrandKit;
+    plan?: ArtDirectionPlan | null;
+    scene?: SceneDocument | null;
+    audit?: SceneAudit | null;
+    brief?: string | null;
+    expectedText?: string[];
+    forbiddenText?: string[];
+    mandatoryElements?: string[];
+    forbiddenElements?: string[];
+    expectedWidth?: number;
+    expectedHeight?: number;
+    expectedAspectRatio?: number;
+    artifactId?: string | null;
+    sceneId?: string | null;
+    authorizeSpend?: boolean;
+    config: RuntimeConfig;
+    threshold?: number;
+    visionProvider?: string | null;
+  }): Promise<{ report: VisualReviewReport; reviewId: string }> {
+    const expected: ValidationExpected = {
+      width: input.expectedWidth,
+      height: input.expectedHeight,
+      aspectRatio: input.expectedAspectRatio,
+    };
+    let technicalReport: ValidationReport | null = null;
+    try {
+      technicalReport = await validateArtifactModule({
+        sourcePath: input.filePath,
+        filename: input.filename,
+        contentType: input.contentType,
+        brand: input.brand,
+        expected,
+        components: this.components,
+        workDir: input.workDir,
+        signal: input.signal,
+      });
+    } catch (err) {
+      this.logger.warn(`Validação técnica prévia à revisão visual falhou: ${errorMessageOf(err)}`);
+    }
+    const vision = await this.buildVisionContext(input.config, input.companyId, input.jobId, input.workDir, input.signal, input.authorizeSpend === true, input.visionProvider);
+    const report = await reviewVisual({
+      sourcePath: input.filePath,
+      filename: input.filename,
+      contentType: input.contentType,
+      brand: input.brand,
+      scene: input.scene ?? null,
+      sceneAudit: input.audit ?? null,
+      artDirection: input.plan ?? null,
+      brief: input.brief ?? null,
+      expectedText: input.expectedText,
+      forbiddenText: input.forbiddenText,
+      mandatoryElements: input.mandatoryElements,
+      forbiddenElements: input.forbiddenElements,
+      expectedWidth: input.expectedWidth,
+      expectedHeight: input.expectedHeight,
+      expectedAspectRatio: input.expectedAspectRatio,
+      technicalReport,
+      components: this.components,
+      workDir: input.workDir,
+      signal: input.signal,
+      threshold: input.threshold,
+      vision,
+    });
+    const reviewId = newId();
+    await this.db.insertVisualReview({
+      id: reviewId,
+      companyId: input.companyId,
+      artifactId: input.artifactId ?? null,
+      sceneId: input.sceneId ?? null,
+      score: Math.round(report.score),
+      passed: report.passed,
+      threshold: report.threshold,
+      rubric: report.rubric as unknown as JsonObject,
+      criticalFailures: report.criticalFailures.map((failure) => failure.message),
+      evidence: { evidence: report.evidence, suggestions: report.suggestions, criticalFailures: report.criticalFailures, methods: report.methods, limitations: report.limitations, metadata: report.metadata } as unknown as JsonObject,
+      methods: report.methods as unknown as JsonObject,
+      createdAt: nowIso(),
+    });
+    if (input.artifactId) {
+      const artifact = await this.db.getArtifact(input.artifactId);
+      if (artifact && artifact.companyId === input.companyId) {
+        await this.db.updateArtifact(artifact.id, {
+          metadata: {
+            ...artifact.metadata,
+            visualReview: { ...visualReviewSummary(report), reviewId, evaluatedAt: nowIso() },
+          },
+          updatedAt: nowIso(),
+        });
+      }
+    }
+    return { report, reviewId };
   }
 
   async resolveIssueId(explicit: unknown, runCtx: RunCtxLike): Promise<string | null> {
@@ -496,7 +786,8 @@ export class CreativeEngine {
       localProviders: localProviderCatalog(),
       externalProviders: listConfiguredProviders(config),
       dataDir: this.layout.root,
-      engineVersion: "0.1.0",
+      engineVersion: "0.2.0",
+      bundledFonts: (await import("./fonts.js")).bundledFontCatalog(),
     };
   }
 
@@ -769,6 +1060,430 @@ export class CreativeEngine {
     } as unknown as JsonObject;
   }
 
+  // -------------------------------------------------------------------------
+  // Creative Engine 2.0: art direction, scene graph, media assets, visual QA, timeline
+  // -------------------------------------------------------------------------
+
+  async artDirectionTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    const issueId = await this.resolveIssueId(params.issueId, runCtx);
+    const brand = await getBrandKit(this.db, companyId);
+    const briefInput = params.brief !== undefined ? this.briefFromParams(params) : this.briefFromParams(params);
+    const brief = normalizeBrief({
+      ...briefInput,
+      segment: asString(params.segment) ?? asString(briefInput.segment),
+      format: asString(params.format) ?? asString(briefInput.format),
+      channel: asString(params.channel) ?? asString(briefInput.channel),
+    });
+    const plan = buildArtDirection({
+      companyId,
+      brand,
+      brief,
+      segment: asString(params.segment),
+      format: asString(params.format) ?? brief.format,
+      seed: (params.seed as string | number | undefined) ?? undefined,
+      createdAt: nowIso(),
+    });
+    const shouldSave = params.save !== false;
+    let row: ArtDirectionRow | null = null;
+    if (shouldSave) {
+      row = await this.persistArtDirectionRow(companyId, issueId, plan, asString(params.name));
+    }
+    const storedPlan = row ? normalizeArtDirectionPlan(row.plan) : plan;
+    return {
+      artDirectionId: storedPlan.id ?? null,
+      saved: Boolean(row),
+      issueId,
+      plan: storedPlan as unknown as JsonObject,
+      summary: artDirectionSummary(storedPlan),
+      rubricHint: "Próximo passo: gerar assets com creative_generate_asset (ou procedural local) e compor no Scene Graph Engine com creative_scene_save + creative_scene_render + creative_visual_review.",
+    };
+  }
+
+  async artDirectionGetTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    const id = asString(params.artDirectionId) ?? asString(params.id);
+    if (id) {
+      const row = await this.loadArtDirectionRow(companyId, id);
+      const plan = normalizeArtDirectionPlan(row.plan);
+      return { found: true, artDirection: row, plan, summary: artDirectionSummary(plan) };
+    }
+    const issueId = asString(params.issueId) ?? null;
+    const rows = await this.db.listArtDirections({ companyId, issueId, limit: asNumber(params.limit) ?? 1 });
+    if (rows.length === 0) return { found: false, artDirection: null };
+    const row = rows[0]!;
+    const plan = normalizeArtDirectionPlan(row.plan);
+    return { found: true, artDirection: row, plan, summary: artDirectionSummary(plan) };
+  }
+
+  private async loadSceneRow(companyId: string, sceneId: string) {
+    const row = await this.db.getScene(sceneId);
+    if (!row || row.companyId !== companyId) {
+      throw new CreativeError("scene_not_found", `Cena não encontrada: ${sceneId}`);
+    }
+    return row;
+  }
+
+  private dimensionsForParams(params: Record<string, unknown>, fallback?: { width: number; height: number }): { width: number; height: number } {
+    const aspect = asString(params.aspect);
+    if (aspect) {
+      const preset = SCENE_ASPECT_PRESETS[aspect];
+      if (preset) return { width: asNumber(params.width) ?? preset.width, height: asNumber(params.height) ?? preset.height };
+      const match = /^(\d+(?:\.\d+)?)\s*[:x]\s*(\d+(?:\.\d+)?)$/.exec(aspect);
+      if (match) {
+        const ratio = Number(match[1]) / Number(match[2]);
+        const width = asNumber(params.width) ?? (ratio >= 1 ? 1200 : 1080);
+        return { width, height: asNumber(params.height) ?? Math.round(width / ratio) };
+      }
+    }
+    return {
+      width: asNumber(params.width) ?? fallback?.width ?? 1080,
+      height: asNumber(params.height) ?? fallback?.height ?? 1080,
+    };
+  }
+
+  private starterContentFromParams(params: Record<string, unknown>): Record<string, unknown> {
+    const content = asRecord(params.content ?? params.fields ?? params);
+    const pick = (key: string): unknown => content[key] !== undefined ? content[key] : params[key];
+    return {
+      title: pick("title"),
+      subtitle: pick("subtitle"),
+      body: pick("body"),
+      eyebrow: pick("eyebrow"),
+      badge: pick("badge"),
+      cta: pick("cta"),
+      footer: pick("footer"),
+      backgroundImage: pick("backgroundImage") ?? pick("background"),
+      slideIndex: pick("slideIndex"),
+      slideTotal: pick("slideTotal"),
+    };
+  }
+
+  async sceneSaveTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    const issueId = await this.resolveIssueId(params.issueId, runCtx);
+    const existing = asString(params.sceneId) ? await this.loadSceneRow(companyId, asString(params.sceneId)!) : null;
+    const rawScene = params.scene ?? params.document;
+    const sceneInput = rawScene && typeof rawScene === "object" && !Array.isArray(rawScene) ? rawScene as Record<string, unknown> : null;
+    const artDirectionId = asString(params.artDirectionId) ?? existing?.artDirectionId ?? (sceneInput && asString(sceneInput.artDirectionId)) ?? null;
+    const brief = this.briefFromParams(params);
+    let brand = await getBrandKit(this.db, companyId);
+    let plan: ArtDirectionPlan | null = null;
+    let planRow: ArtDirectionRow | null = null;
+    if (artDirectionId) {
+      const resolved = await this.resolvePlanFor(companyId, { artDirectionId, issueId });
+      plan = resolved.plan; brand = resolved.brand; planRow = resolved.row;
+    } else if (sceneInput && asRecord(asRecord(sceneInput.theme).artDirection).schema === "squadia.art-direction.v1") {
+      plan = normalizeArtDirectionPlan(asRecord(sceneInput.theme).artDirection);
+    } else {
+      const content = this.starterContentFromParams(params);
+      const fallbackFormat = asString(params.format) ?? asString(brief.format);
+      const resolved = await this.resolvePlanFor(companyId, {
+        brief: { ...brief, objective: brief.objective ?? content.title, product: brief.product, offer: brief.offer ?? content.subtitle, headline: brief.headline ?? content.title, format: fallbackFormat, segment: asString(params.segment) ?? brief.segment },
+        issueId,
+        persist: true,
+      });
+      plan = resolved.plan; brand = resolved.brand; planRow = resolved.row;
+    }
+    const theme = themeFromBrand(brand, plan);
+    const workDir = path.join(this.layout.tmp, `scene-save-${newId().slice(0, 8)}`);
+    await (await import("node:fs/promises")).mkdir(workDir, { recursive: true });
+    const notes: string[] = [];
+    let sceneDoc: SceneDocument;
+    if (sceneInput) {
+      sceneDoc = normalizeScene(sceneInput, theme);
+      if (!sceneDoc.theme) sceneDoc.theme = theme;
+      if (plan?.id && !sceneDoc.artDirectionId) sceneDoc.artDirectionId = plan.id;
+    } else {
+      if (!plan) throw new CreativeError("scene_input_required", "Informe scene (layers estruturadas) ou content (title/subtitle/body/cta/backgroundImage) para gerar uma cena a partir da direção de arte.");
+      const dims = this.dimensionsForParams(params, existing ? { width: existing.width, height: existing.height } : this.dimensionsForParams({ format: plan.brief.format }));
+      const content = this.starterContentFromParams(params);
+      const built = await buildStarterScene({
+        plan,
+        brand,
+        width: dims.width,
+        height: dims.height,
+        name: asString(params.name) ?? existing?.name,
+        content: {
+          title: asString(content.title),
+          subtitle: asString(content.subtitle),
+          body: asString(content.body),
+          eyebrow: asString(content.eyebrow),
+          badge: asString(content.badge),
+          cta: asString(content.cta),
+          footer: asString(content.footer),
+          slideIndex: asNumber(content.slideIndex),
+          slideTotal: asNumber(content.slideTotal),
+          backgroundImage: pickSourceInput(content.backgroundImage) ? (content.backgroundImage as SceneImageSource | string) : (asString(content.backgroundImage) as string | undefined),
+        },
+      });
+      sceneDoc = built.scene;
+      notes.push(...built.notes);
+    }
+    const requestedDims = (asString(params.aspect) || asNumber(params.width) || asNumber(params.height))
+      ? this.dimensionsForParams(params, { width: sceneDoc.width, height: sceneDoc.height })
+      : null;
+    if (requestedDims && (requestedDims.width !== sceneDoc.width || requestedDims.height !== sceneDoc.height)) {
+      const adapted = adaptSceneToFormat(sceneDoc, requestedDims, { theme });
+      sceneDoc = adapted.scene;
+      notes.push(...adapted.adaptation.notes);
+    }
+    if (asString(params.name)) sceneDoc.name = asString(params.name);
+    const name = asString(params.name) ?? existing?.name ?? sceneDoc.name ?? plan?.name ?? "Cena";
+    const sceneKey = existing?.sceneKey ?? slugFromFilename(asString(params.sceneKey) || name || "scene");
+    const version = await this.db.nextSceneVersion(companyId, sceneKey);
+    const resolver = this.sceneImageResolver(companyId, workDir);
+    const prep = await prepareScene(sceneDoc, { theme: sceneDoc.theme ?? theme, resolveImage: resolver });
+    sceneDoc = prep.scene;
+    const rowId = newId();
+    const row = {
+      id: rowId,
+      companyId,
+      issueId: issueId ?? existing?.issueId ?? null,
+      artDirectionId: planRow?.id ?? plan?.id ?? null,
+      sceneKey,
+      version,
+      parentSceneId: existing?.id ?? null,
+      name,
+      kind: "image" as const,
+      width: sceneDoc.width,
+      height: sceneDoc.height,
+      scene: sceneDoc as unknown as JsonObject,
+      layoutAudit: auditSceneToJson(prep.audit),
+      createdAt: nowIso(),
+    };
+    await this.db.insertScene(row);
+    this.logger.info("Cena salva", { sceneId: rowId, sceneKey, version, layoutOk: prep.audit.ok, issues: prep.audit.issues.length });
+    return {
+      sceneId: rowId,
+      sceneKey,
+      version,
+      previousSceneId: existing?.id ?? null,
+      name,
+      width: sceneDoc.width,
+      height: sceneDoc.height,
+      artDirectionId: row.artDirectionId,
+      layoutOk: prep.audit.ok,
+      layoutAudit: auditSceneToJson(prep.audit),
+      textContent: sceneTextContent(sceneDoc),
+      notes,
+      scene: sceneDoc as unknown as JsonObject,
+    };
+  }
+
+  async sceneGetTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    const sceneId = asString(params.sceneId) ?? asString(params.id);
+    let row;
+    if (sceneId) row = await this.loadSceneRow(companyId, sceneId);
+    else {
+      const rows = await this.db.listScenes({ companyId, issueId: asString(params.issueId) ?? undefined, sceneKey: asString(params.sceneKey), limit: 1 });
+      if (rows.length === 0) return { found: false, scene: null };
+      row = rows[0]!;
+    }
+    return {
+      found: true,
+      sceneId: row.id,
+      sceneKey: row.sceneKey,
+      version: row.version,
+      parentSceneId: row.parentSceneId,
+      name: row.name,
+      kind: row.kind,
+      width: row.width,
+      height: row.height,
+      artDirectionId: row.artDirectionId,
+      issueId: row.issueId,
+      createdAt: row.createdAt,
+      layoutAudit: row.layoutAudit,
+      scene: row.scene,
+    };
+  }
+
+  async sceneListTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const rows = await this.db.listScenes({
+      companyId: runCtx.companyId,
+      issueId: asString(params.issueId) ?? undefined,
+      sceneKey: asString(params.sceneKey),
+      kind: asString(params.kind),
+      limit: asNumber(params.limit) ?? 30,
+    });
+    return {
+      scenes: rows.map((row) => ({
+        sceneId: row.id,
+        sceneKey: row.sceneKey,
+        version: row.version,
+        parentSceneId: row.parentSceneId,
+        name: row.name,
+        kind: row.kind,
+        width: row.width,
+        height: row.height,
+        artDirectionId: row.artDirectionId,
+        issueId: row.issueId,
+        layoutOk: row.layoutAudit ? row.layoutAudit.ok : null,
+        createdAt: row.createdAt,
+      })),
+    };
+  }
+
+  async sceneAdaptTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    const sceneId = asString(params.sceneId) ?? asString(params.id);
+    if (!sceneId) throw new CreativeError("scene_id_required", "Informe sceneId para adaptar a cena");
+    const row = await this.loadSceneRow(companyId, sceneId);
+    const brand = await getBrandKit(this.db, companyId);
+    let plan: ArtDirectionPlan | null = null;
+    if (row.artDirectionId) {
+      const resolved = await this.resolvePlanFor(companyId, { artDirectionId: row.artDirectionId });
+      plan = resolved.plan;
+    }
+    const scene = normalizeScene(row.scene, themeFromBrand(brand, plan));
+    if (asString(params.aspect) && asNumber(params.width) === undefined && asNumber(params.height) === undefined) {
+      const preset = SCENE_ASPECT_PRESETS[asString(params.aspect)!];
+      if (!preset) {
+        const match = /^(\d+(?:\.\d+)?)\s*[:x]\s*(\d+(?:\.\d+)?)$/.exec(asString(params.aspect)!);
+        if (!match) throw new CreativeError("invalid_aspect", `aspect inválido: ${asString(params.aspect)}. Use 1:1, 4:5, 9:16, 16:9, 1.91:1, 3:4 ou W:H.`);
+      }
+    }
+    const target = asString(params.aspect) && SCENE_ASPECT_PRESETS[asString(params.aspect)!]
+      ? { aspect: asString(params.aspect)! }
+      : this.dimensionsForParams(params, { width: scene.width, height: scene.height });
+    const adapted = adaptSceneToFormat(scene, target, { theme: scene.theme ?? themeFromBrand(brand, plan) });
+    const workDir = path.join(this.layout.tmp, `scene-adapt-${newId().slice(0, 8)}`);
+    await (await import("node:fs/promises")).mkdir(workDir, { recursive: true });
+    const prep = await prepareScene(adapted.scene, { theme: adapted.scene.theme ?? themeFromBrand(brand, plan), resolveImage: this.sceneImageResolver(companyId, workDir) });
+    const version = await this.db.nextSceneVersion(companyId, row.sceneKey);
+    const rowId = newId();
+    const newRow = {
+      id: rowId,
+      companyId,
+      issueId: row.issueId,
+      artDirectionId: row.artDirectionId,
+      sceneKey: row.sceneKey,
+      version,
+      parentSceneId: row.id,
+      name: `${row.name} — ${asString(params.aspect) ?? `${adapted.scene.width}×${adapted.scene.height}`}`,
+      kind: "image" as const,
+      width: adapted.scene.width,
+      height: adapted.scene.height,
+      scene: adapted.scene as unknown as JsonObject,
+      layoutAudit: auditSceneToJson(prep.audit),
+      createdAt: nowIso(),
+    };
+    await this.db.insertScene(newRow);
+    return {
+      sceneId: rowId,
+      sceneKey: row.sceneKey,
+      version,
+      previousSceneId: row.id,
+      width: adapted.scene.width,
+      height: adapted.scene.height,
+      adaptation: adapted.adaptation as unknown as JsonObject,
+      layoutOk: prep.audit.ok,
+      layoutAudit: auditSceneToJson(prep.audit),
+      scene: adapted.scene as unknown as JsonObject,
+    };
+  }
+
+  async sceneRenderTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    return this.enqueueAndWait("scene.render", "creative_scene_render", params, runCtx, { timeoutMs: 6 * 60_000 });
+  }
+
+  async generateAssetTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    return this.enqueueAndWait("asset.generate", "creative_generate_asset", params, runCtx, { timeoutMs: 8 * 60_000 });
+  }
+
+  async editAssetTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    return this.enqueueAndWait("asset.edit", "creative_edit_asset", params, runCtx, { timeoutMs: 8 * 60_000 });
+  }
+
+  async visualReviewTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    return this.enqueueAndWait("visual.review", "creative_visual_review", params, runCtx, { timeoutMs: 5 * 60_000 });
+  }
+
+  async videoStoryboardTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    const issueId = await this.resolveIssueId(params.issueId, runCtx);
+    const brief = this.briefFromParams(params);
+    const { plan, brand, row: planRow } = await this.resolvePlanFor(companyId, {
+      artDirectionId: asString(params.artDirectionId),
+      brief,
+      segment: asString(params.segment),
+      issueId,
+      persist: true,
+    });
+    const dims = this.dimensionsForParams(params, plan.brief.format ? this.dimensionsFromFormat(plan.brief.format) : { width: 1080, height: 1920 });
+    const storyboard = buildStoryboard({
+      brand,
+      plan,
+      name: asString(params.name) ?? asString(params.title),
+      width: dims.width,
+      height: dims.height,
+      fps: asNumber(params.fps) ?? 30,
+      title: asString(params.title),
+      subtitle: asString(params.subtitle),
+      cta: asString(params.cta),
+      eyebrow: asString(params.eyebrow),
+      script: asString(params.script),
+      narrationScript: asString(params.narrationScript),
+      scenes: asArray(params.scenes),
+      subtitles: params.subtitles !== false,
+      voiceVolume: asNumber(params.voiceVolume),
+      musicVolume: asNumber(params.musicVolume),
+      artDirectionId: plan.id,
+    });
+    let storyboardId: string | null = null;
+    let version: number | null = null;
+    let sceneKey: string | null = null;
+    if (params.save !== false) {
+      sceneKey = slugFromFilename(asString(params.sceneKey) || storyboard.name || "storyboard");
+      version = await this.db.nextSceneVersion(companyId, sceneKey);
+      storyboardId = newId();
+      await this.db.insertScene({
+        id: storyboardId,
+        companyId,
+        issueId,
+        artDirectionId: planRow?.id ?? plan.id ?? null,
+        sceneKey,
+        version,
+        parentSceneId: null,
+        name: storyboard.name,
+        kind: "timeline",
+        width: storyboard.width,
+        height: storyboard.height,
+        scene: storyboard as unknown as JsonObject,
+        layoutAudit: null,
+        createdAt: nowIso(),
+      });
+    }
+    return {
+      storyboardId,
+      storyboardKey: sceneKey,
+      version,
+      artDirectionId: plan.id ?? null,
+      storyboard: storyboard as unknown as JsonObject,
+      summary: storyboardSummary(storyboard),
+      nextStep: "Gere a narração (creative_generate_voiceover) se necessário e renderize com creative_render_video_timeline informando storyboardId.",
+    };
+  }
+
+  private dimensionsFromFormat(format: string | null | undefined): { width: number; height: number } {
+    const raw = String(format ?? "").trim().toLowerCase();
+    const mapping: Record<string, [number, number]> = {
+      "1:1": [1080, 1080], square: [1080, 1080], quadrado: [1080, 1080],
+      "4:5": [1080, 1350], feed: [1080, 1350],
+      "9:16": [1080, 1920], story: [1080, 1920], stories: [1080, 1920], reel: [1080, 1920], reels: [1080, 1920], vertical: [1080, 1920],
+      "16:9": [1920, 1080], youtube: [1920, 1080], landscape: [1920, 1080], horizontal: [1920, 1080],
+      "1.91:1": [1200, 628], banner: [1200, 628],
+    };
+    if (mapping[raw]) return { width: mapping[raw]![0], height: mapping[raw]![1] };
+    const custom = SCENE_ASPECT_PRESETS[raw];
+    return custom ? { width: custom.width, height: custom.height } : { width: 1080, height: 1920 };
+  }
+
+  async renderVideoTimelineTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    return this.enqueueAndWait("video.timeline", "creative_render_video_timeline", params, runCtx, { timeoutMs: 20 * 60_000 });
+  }
+
   async registerArtifactTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
     const source = pickSourceInput(params.source) ?? pickSourceInput(params);
     if (!source) throw new CreativeError("source_required", "Informe source (attachmentId, artifactId, filePath ou dataBase64)");
@@ -941,6 +1656,819 @@ export class CreativeEngine {
     executors.set("presentation.create", async (job, ctx) => this.execPresentation(job, ctx));
     executors.set("render.document", async (job, ctx) => this.execRender(job, ctx));
     executors.set("file.convert", async (job, ctx) => this.execConvert(job, ctx));
+    executors.set("scene.render", async (job, ctx) => this.execSceneRender(job, ctx));
+    executors.set("asset.generate", async (job, ctx) => this.execAssetGenerate(job, ctx));
+    executors.set("asset.edit", async (job, ctx) => this.execAssetEdit(job, ctx));
+    executors.set("visual.review", async (job, ctx) => this.execVisualReview(job, ctx));
+    executors.set("video.timeline", async (job, ctx) => this.execVideoTimeline(job, ctx));
+  }
+
+  private async execSceneRender(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const params = this.jobParams(job);
+    const companyId = job.companyId;
+    const workDir = job.workDir!;
+    const config = await this.loadConfig(companyId);
+    let brand = await getBrandKit(this.db, companyId);
+    const sceneId = asString(params.sceneId) ?? asString(params.id);
+    let row = sceneId ? await this.loadSceneRow(companyId, sceneId) : null;
+    let plan: ArtDirectionPlan | null = null;
+    const artDirectionId = asString(params.artDirectionId) ?? row?.artDirectionId ?? null;
+    if (artDirectionId) {
+      const resolved = await this.resolvePlanFor(companyId, { artDirectionId });
+      plan = resolved.plan; brand = resolved.brand;
+    }
+    let sceneDoc: SceneDocument;
+    if (row) {
+      const rawScene = row.kind === "timeline" ? null : row.scene;
+      if (!rawScene) throw new CreativeError("scene_not_renderable", "Este registro é um storyboard de vídeo; use creative_render_video_timeline para renderizá-lo.");
+      sceneDoc = normalizeScene(rawScene, plannerThemeFallback(brand, plan));
+    } else if (params.scene && typeof params.scene === "object" && !Array.isArray(params.scene)) {
+      const raw = params.scene as Record<string, unknown>;
+      if (!plan && asRecord(asRecord(raw.theme).artDirection).schema === "squadia.art-direction.v1") {
+        plan = normalizeArtDirectionPlan(asRecord(raw.theme).artDirection);
+      }
+      if (!plan) {
+        const brief = this.briefFromParams(params);
+        const resolved = await this.resolvePlanFor(companyId, { brief, issueId: job.issueId, persist: false });
+        plan = resolved.plan;
+      }
+      sceneDoc = normalizeScene(raw, themeFromBrand(brand, plan));
+    } else {
+      throw new CreativeError("scene_required", "Informe sceneId (cena salva) ou scene (documento squadia.scene.v1 inline)");
+    }
+    if (!plan && sceneDoc.theme?.artDirection && (sceneDoc.theme.artDirection as ArtDirectionPlan).schema === "squadia.art-direction.v1") {
+      plan = sceneDoc.theme.artDirection as ArtDirectionPlan;
+    }
+    const theme = sceneDoc.theme ?? themeFromBrand(brand, plan);
+    if (plan?.id && !sceneDoc.artDirectionId) sceneDoc.artDirectionId = plan.id;
+    const formatRaw = (asString(params.format) ?? "png").toLowerCase();
+    const format = (["png", "jpeg", "webp", "svg"].includes(formatRaw) ? formatRaw : "png") as "png" | "jpeg" | "webp" | "svg";
+    await ctx.report(8, "Resolvendo assets e auditando layout");
+    const resolver = this.sceneImageResolver(companyId, workDir);
+    const prep = await prepareScene(sceneDoc, { theme, resolveImage: resolver });
+    const errors = prep.audit.issues.filter((issue) => issue.severity === "error");
+    if (errors.length > 0 && params.allowLayoutErrors !== true) {
+      throw new CreativeError(
+        "scene_layout_invalid",
+        `A cena tem ${errors.length} problema(s) crítico(s) de layout (overflow/corte/sobreposição/contraste). Corrija as camadas antes de renderizar ou use allowLayoutErrors=true para gerar mesmo assim.`,
+        { issues: errors.slice(0, 12) as unknown as JsonObject[] },
+      );
+    }
+    await ctx.report(22, "Renderizando cena (Scene Graph Engine)");
+    const quality = asNumber(params.quality) ?? 90;
+    const rendered = await renderSceneToImage(prep, format, quality);
+    const ext = format === "jpeg" ? "jpg" : format;
+    const filename = sanitizeFilename(
+      asString(params.filename) || `${slugFromFilename(row?.name ?? prep.scene.name ?? "scene")}-v${row?.version ?? 1}.${ext}`,
+      "scene",
+      `.${ext}`,
+    );
+    const outputPath = path.join(workDir, filename);
+    await writeFile(outputPath, rendered.buffer);
+    await ctx.report(78, "Registrando artefato");
+    const artifact = await this.artifacts.registerFile({
+      sourcePath: outputPath,
+      filename,
+      contentType: rendered.contentType,
+      context: this.artifactContext(job),
+      slug: asString(params.slug) ?? row?.sceneKey,
+      metadata: {
+        tool: "creative_scene_render",
+        renderer: "scene-graph-v1",
+        sceneId: row?.id ?? null,
+        sceneKey: row?.sceneKey ?? null,
+        sceneVersion: row?.version ?? null,
+        artDirectionId: plan?.id ?? sceneDoc.artDirectionId ?? null,
+        segment: plan?.segment ?? null,
+        conceptName: plan?.conceptName ?? null,
+        layoutStyle: prep.scene.metadata?.layoutStyle ?? plan?.composition.layoutStyle ?? null,
+        width: prep.scene.width,
+        height: prep.scene.height,
+        format,
+        quality,
+        layoutAudit: auditSceneToJson(prep.audit),
+        textContent: sceneTextContent(prep.scene),
+        fontFamilies: [...new Set(prep.audit.boxes.filter((b) => b.type === "text").map((b) => b.fontSize ? "bundled" : "bundled"))],
+        theme: { palette: theme.palette, fonts: theme.fonts },
+      },
+    });
+    let visualReview: JsonObject | null = null;
+    let reviewId: string | null = null;
+    if (params.review !== false) {
+      await ctx.report(86, "Revisão de qualidade visual");
+      const briefText = (() => {
+        const parts: string[] = [];
+        if (asString(params.brief)) parts.push(asString(params.brief)!);
+        if (plan) {
+          if (plan.brief.objective) parts.push(plan.brief.objective);
+          if (plan.brief.offer) parts.push(plan.brief.offer);
+          if (plan.brief.product) parts.push(plan.brief.product);
+          if (plan.brief.audience) parts.push(plan.brief.audience);
+        }
+        return parts.join(". ").slice(0, 3000) || null;
+      })();
+      try {
+        const evaluated = await this.runFileVisualReview({
+          companyId,
+          jobId: job.id,
+          workDir,
+          signal: ctx.signal,
+          filePath: outputPath,
+          filename,
+          contentType: rendered.contentType,
+          brand,
+          plan,
+          scene: prep.scene,
+          audit: prep.audit,
+          brief: briefText,
+          expectedText: asArray(params.expectedText).map(String).filter(Boolean),
+          forbiddenText: asArray(params.forbiddenText).map(String).filter(Boolean),
+          mandatoryElements: asArray(params.mandatoryElements).map(String).filter(Boolean),
+          forbiddenElements: asArray(params.forbiddenElements).map(String).filter(Boolean),
+          expectedWidth: asNumber(params.width),
+          expectedHeight: asNumber(params.height),
+          expectedAspectRatio: asNumber(params.aspectRatio),
+          artifactId: artifact.id,
+          sceneId: row?.id ?? null,
+          authorizeSpend: asBool(params.authorizeSpend),
+          config,
+          threshold: asNumber(params.threshold),
+          visionProvider: asString(params.visionProvider),
+        });
+        reviewId = evaluated.reviewId;
+        visualReview = {
+          ...visualReviewSummary(evaluated.report),
+          reviewId,
+          criticalFailures: evaluated.report.criticalFailures,
+          limitations: evaluated.report.limitations,
+          analyzedFrames: evaluated.report.analyzedFrames,
+          evidenceCount: evaluated.report.evidence.length,
+          evaluatedAt: nowIso(),
+        } as unknown as JsonObject;
+      } catch (err) {
+        visualReview = { error: errorMessageOf(err), passed: false, score: null };
+      }
+    }
+    await ctx.report(97, "Finalizando");
+    return {
+      artifact: artifactSummary(artifact),
+      artifacts: [artifactSummary(artifact)],
+      sceneId: row?.id ?? null,
+      sceneKey: row?.sceneKey ?? null,
+      sceneVersion: row?.version ?? null,
+      artDirectionId: plan?.id ?? null,
+      width: prep.scene.width,
+      height: prep.scene.height,
+      format,
+      layoutOk: prep.audit.ok,
+      layoutAudit: auditSceneToJson(prep.audit),
+      visualReview,
+      reviewId,
+    };
+  }
+
+  private async execAssetGenerate(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const params = this.jobParams(job);
+    const companyId = job.companyId;
+    const workDir = job.workDir!;
+    const config = await this.loadConfig(companyId);
+    const provider = (asString(params.provider) ?? "local").toLowerCase();
+    const purpose = asString(params.purpose) ?? "hero";
+    const brief = this.briefFromParams(params);
+    const resolved = await this.resolvePlanFor(companyId, {
+      artDirectionId: asString(params.artDirectionId),
+      brief,
+      segment: asString(params.segment),
+      format: asString(params.aspect) ?? asString(brief.format),
+      issueId: job.issueId,
+      persist: true,
+    });
+    const plan = resolved.plan;
+    const brand = resolved.brand;
+    const baseDims = this.dimensionsForParams(params, { width: 1024, height: 1024 });
+    let width = Math.max(256, Math.min(2048, baseDims.width));
+    let height = Math.max(256, Math.min(2048, baseDims.height));
+    if (width > 1536 || height > 1536) {
+      const scale = 1536 / Math.max(width, height);
+      width = Math.round(width * scale);
+      height = Math.round(height * scale);
+    }
+    const requestedFormat = (asString(params.format) ?? "png").toLowerCase();
+    const format = (["png", "jpeg", "webp"].includes(requestedFormat) ? requestedFormat : "png") as "png" | "jpeg" | "webp";
+    await ctx.report(8, provider === "local" ? "Gerando asset procedural local" : `Solicitando asset ao provedor ${provider}`);
+    let buffer: Buffer;
+    let contentType: string;
+    let finalFormat: string;
+    let method: string;
+    let providerId: string | null = null;
+    let promptUsed: string | null = null;
+    let negativeUsed: string | null = null;
+    let providerMetadata: JsonObject | null = null;
+    let sourceMetadata: JsonObject = {};
+    if (provider === "local") {
+      const proceduralPurposes = new Set(["background", "pattern", "texture", "backdrop", "hero"]);
+      if (!proceduralPurposes.has(purpose) && params.procedural !== true) {
+        throw new CreativeError("provider_required_for_generative_assets", `A geração local é procedural (fundos, padrões, texturas). Para fotografia ou cena generativa de propósito "${purpose}", configure um provedor externo (ComfyUI local ou OpenAI-compatível) e informe provider.`, { purpose, provider });
+      }
+      const procedural = await createProceduralAsset({ plan, purpose: purpose === "hero" ? "background" : purpose as never, width, height, seed: params.seed as string | number | undefined });
+      let image = await encodeLocalImage(procedural.buffer, "png", 92);
+      if (format !== "png") image = await encodeLocalImage(procedural.buffer, format, asNumber(params.quality) ?? 90);
+      buffer = image.buffer; contentType = image.contentType; finalFormat = format; method = "local-procedural"; sourceMetadata = procedural.metadata;
+      providerId = "local";
+    } else {
+      const references: Array<{ bytes: Buffer; filename: string; contentType: string }> = [];
+      for (const raw of [...asArray(params.productImages), ...asArray(params.referenceImages)]) {
+        const refSource = pickSourceInput(raw);
+        if (!refSource) continue;
+        const refResolved = await resolveSource(refSource, { db: this.db, host: this.host, layout: this.layout, env: this.env }, { companyId, workDir });
+        references.push({ bytes: await readFile(refResolved.filePath), filename: refResolved.filename, contentType: refResolved.contentType });
+      }
+      const explicitPrompt = asString(params.prompt);
+      const built = buildAssetPrompt(plan, {
+        purpose,
+        subject: explicitPrompt ?? asString(params.subject) ?? (references.length > 0 ? (plan.brief.product ?? "produto de referência preservado com fidelidade") : undefined),
+        product: asString(params.product) ?? plan.brief.product,
+        offer: asString(params.offer) ?? plan.brief.offer,
+        audience: asString(params.audience) ?? plan.brief.audience,
+        channel: asString(params.channel) ?? plan.brief.channel,
+        tone: asString(params.tone),
+        aspect: asString(params.aspect) ?? `${width}:${height}`,
+        preserveProduct: Boolean(references.length) || params.preserveProduct === true,
+        extraNegative: asString(params.negativePrompt) ? [asString(params.negativePrompt)!] : undefined,
+      });
+      promptUsed = built.prompt;
+      negativeUsed = built.negativePrompt;
+      const output = await this.providers.generateImage(config, {
+        provider,
+        prompt: built.prompt,
+        negativePrompt: built.negativePrompt,
+        width,
+        height,
+        referenceImages: references.length > 0 ? references : undefined,
+      }, { companyId, jobId: job.id, workDir, signal: ctx.signal, authorizeSpend: asBool(params.authorizeSpend) });
+      providerId = output.providerId;
+      providerMetadata = output.metadata;
+      let image = await encodeImage(output.bytes, format, asNumber(params.quality) ?? 90);
+      if (asNumber(params.width) || asNumber(params.height)) image = await encodeImage(image.buffer, format, asNumber(params.quality) ?? 90);
+      buffer = image.buffer; contentType = image.contentType; finalFormat = format; method = "provider-generative";
+      width = image.width || width; height = image.height || height;
+    }
+    await ctx.report(78, "Registrando asset no Artifact Manager");
+    const ext = format === "jpeg" ? "jpg" : format;
+    const filename = sanitizeFilename(
+      asString(params.filename) || `${purpose}-${sanitizeFilename(plan.name, "asset").slice(0, 40)}-${Date.now()}.${ext}`,
+      "asset",
+      `.${ext}`,
+    );
+    const outputPath = path.join(workDir, filename);
+    await writeFile(outputPath, buffer);
+    const artifact = await this.artifacts.registerFile({
+      sourcePath: outputPath,
+      filename,
+      contentType,
+      context: this.artifactContext(job),
+      slug: asString(params.slug),
+      metadata: {
+        tool: "creative_generate_asset",
+        asset: true,
+        purpose,
+        provider: providerId,
+        method,
+        artDirectionId: plan.id ?? null,
+        segment: plan.segment,
+        conceptName: plan.conceptName,
+        prompt: promptUsed,
+        negativePrompt: negativeUsed,
+        providerMetadata,
+        width, height,
+        format: finalFormat,
+        ...sourceMetadata,
+      },
+    });
+    return {
+      artifact: artifactSummary(artifact),
+      artifacts: [artifactSummary(artifact)],
+      assetArtifactId: artifact.id,
+      provider: providerId,
+      method,
+      purpose,
+      artDirectionId: plan.id ?? null,
+      width, height, format: finalFormat,
+      prompt: promptUsed,
+      negativePrompt: negativeUsed,
+      note: method === "local-procedural"
+        ? "Asset gráfico procedural local (sem fotografia generativa). Use como fundo/padrão ou configure um provedor de imagem para cenas fotorrealistas."
+        : "Asset isolado gerado sem texto/logo; componha o anúncio final com creative_scene_save + creative_scene_render usando source {artifactId} nas camadas de imagem.",
+    };
+  }
+
+  private async execAssetEdit(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const params = this.jobParams(job);
+    const companyId = job.companyId;
+    const workDir = job.workDir!;
+    const config = await this.loadConfig(companyId);
+    const source = pickSourceInput(params.source) ?? pickSourceInput(params);
+    if (!source) throw new CreativeError("source_required", "Informe source (attachmentId, artifactId, filePath ou dataBase64) da imagem a editar");
+    const resolved = await resolveSource(source, { db: this.db, host: this.host, layout: this.layout, env: this.env }, { companyId, workDir });
+    const inputBuffer = await readFile(resolved.filePath);
+    const operationRaw = (asString(params.operation) ?? asString(params.action) ?? (
+      asBool(params.removeBackground) ? "remove-background" : asBool(params.upscale) ? "upscale" : asBool(params.inpaint) ? "inpaint" : asBool(params.outpaint) ? "outpaint" : asBool(params.replaceBackground) ? "replace-background" : ""
+    )).toLowerCase();
+    const operationMap: Record<string, string> = {
+      "remove-background": "remove-background", remove_background: "remove-background", "remove-bg": "remove-background", "background-removal": "remove-background",
+      "replace-background": "replace-background", replace_background: "replace-background", "swap-background": "replace-background",
+      inpaint: "inpaint", "in-paint": "inpaint",
+      outpaint: "outpaint", "out-paint": "outpaint", extend: "outpaint",
+      upscale: "upscale", "up-scale": "upscale", enlarge: "upscale",
+    };
+    const operation = operationMap[operationRaw];
+    if (!operation) {
+      throw new CreativeError("invalid_asset_operation", `Operação inválida: "${operationRaw}". Use remove-background, replace-background, inpaint, outpaint ou upscale.`);
+    }
+    const provider = asString(params.provider)?.toLowerCase() ?? null;
+    const useProvider = Boolean(provider && provider !== "local");
+    const promptParam = asString(params.prompt);
+    const quality = asNumber(params.quality) ?? 90;
+    const tolerance = asNumber(params.tolerance);
+    let buffer: Buffer = inputBuffer;
+    let method = "local-deterministic";
+    let providerUsed: string | null = null;
+    let providerMetadata: JsonObject | null = null;
+    let opMetadata: JsonObject = {};
+    const providerCtx = { companyId, jobId: job.id, workDir, signal: ctx.signal, authorizeSpend: asBool(params.authorizeSpend) };
+    await ctx.report(10, `Editando imagem: ${operation}`);
+    if (operation === "remove-background") {
+      try {
+        const local = await removeUniformBackground(inputBuffer, { tolerance: tolerance ?? 34 });
+        buffer = local.buffer; opMetadata = local.metadata;
+      } catch (err) {
+        if (!useProvider) {
+          throw new CreativeError("background_not_uniform", "Fundo complexo: a remoção local funciona em fundos uniformes. Configure/informe um provedor de imagem (provider) para remover o fundo com IA ou recorte manualmente.", { cause: errorMessageOf(err) });
+        }
+        const out = await this.providers.editImage(config, {
+          provider: provider!,
+          prompt: promptParam ?? "Isolate the main subject/product on a pure seamless solid white background, preserving every detail, color, label and proportion exactly; no text, no shadow clutter.",
+          image: { bytes: inputBuffer, filename: resolved.filename, contentType: resolved.contentType },
+          width: asNumber(params.width), height: asNumber(params.height),
+        }, providerCtx);
+        const cleaned = await removeUniformBackground(out.bytes, { tolerance: Math.max(34, tolerance ?? 0) });
+        buffer = cleaned.buffer; method = "provider-assisted"; providerUsed = out.providerId; providerMetadata = out.metadata; opMetadata = { ...cleaned.metadata, providerMetadata: out.metadata };
+      }
+    } else if (operation === "replace-background") {
+      const background = asRecord(params.background);
+      if (useProvider) {
+        const bgDesc = asString(background.mode) === "gradient"
+          ? `a soft brand gradient (${(asArray(background.colors).map(String).join(", ") || "brand colors")})`
+          : asString(background.mode) === "image"
+            ? "the provided/new photographic background"
+            : `a solid ${asString(background.color) ?? "#FFFFFF"} backdrop`;
+        const out = await this.providers.editImage(config, {
+          provider: provider!,
+          prompt: promptParam ?? `Replace the background with ${bgDesc} while preserving the product/subject exactly (shape, color, label, texture, proportions), realistic contact shadow, commercial photography, no text or logos.`,
+          image: { bytes: inputBuffer, filename: resolved.filename, contentType: resolved.contentType },
+          width: asNumber(params.width), height: asNumber(params.height),
+        }, providerCtx);
+        buffer = out.bytes; method = "provider-generative"; providerUsed = out.providerId; providerMetadata = out.metadata;
+      } else {
+        const bgSource = pickSourceInput(background.image) ?? pickSourceInput(params.backgroundImage);
+        let bgImageBuffer: Buffer | undefined;
+        if (bgSource) {
+          const bgResolved = await resolveSource(bgSource, { db: this.db, host: this.host, layout: this.layout, env: this.env }, { companyId, workDir });
+          bgImageBuffer = await readFile(bgResolved.filePath);
+        }
+        const mode = (asString(background.mode) ?? (bgImageBuffer ? "image" : asArray(background.colors).length >= 2 ? "gradient" : "solid")) as "solid" | "gradient" | "image";
+        const replaced = await replaceBackground(inputBuffer, {
+          mode,
+          color: asString(background.color) ?? asString(params.color),
+          colors: asArray(background.colors).map(String),
+          backgroundImage: bgImageBuffer,
+          tolerance,
+        });
+        buffer = replaced.buffer; opMetadata = replaced.metadata;
+      }
+    } else if (operation === "upscale") {
+      const local = await upscaleImageLocal(inputBuffer, {
+        factor: asNumber(params.factor) ?? 2,
+        width: asNumber(params.width),
+        height: asNumber(params.height),
+        sharpen: params.sharpen !== false,
+      });
+      buffer = local.buffer; opMetadata = local.metadata;
+    } else if (operation === "outpaint") {
+      const margins = asRecord(params.margins);
+      const top = Math.max(0, Math.round(asNumber(margins.top) ?? asNumber(params.top) ?? 0));
+      const right = Math.max(0, Math.round(asNumber(margins.right) ?? asNumber(params.right) ?? 0));
+      const bottom = Math.max(0, Math.round(asNumber(margins.bottom) ?? asNumber(params.bottom) ?? 0));
+      const left = Math.max(0, Math.round(asNumber(margins.left) ?? asNumber(params.left) ?? 0));
+      if (useProvider && promptParam) {
+        const meta = await sharp(inputBuffer).metadata();
+        const sourceW = meta.width ?? 0;
+        const sourceH = meta.height ?? 0;
+        if (!sourceW || !sourceH) throw new CreativeError("invalid_image", "Imagem sem dimensões para outpaint");
+        const targetW = sourceW + left + right;
+        const targetH = sourceH + top + bottom;
+        const extended = await sharp(inputBuffer)
+          .ensureAlpha()
+          .extend({ top, right, bottom, left, background: { r: 0, g: 0, b: 0, alpha: 0 } })
+          .png()
+          .toBuffer();
+        // Mask: transparent areas are the regions to be painted by the provider; original stays opaque.
+        const maskRaw = Buffer.alloc(targetW * targetH * 4, 0);
+        for (let y = top; y < top + sourceH; y += 1) {
+          for (let x = left; x < left + sourceW; x += 1) {
+            const idx = (y * targetW + x) * 4;
+            maskRaw[idx] = 255; maskRaw[idx + 1] = 255; maskRaw[idx + 2] = 255; maskRaw[idx + 3] = 255;
+          }
+        }
+        const maskPng = await sharp(maskRaw, { raw: { width: targetW, height: targetH, channels: 4 } }).png().toBuffer();
+        const out = await this.providers.editImage(config, {
+          provider: provider!,
+          prompt: `${promptParam}. Extend/outpaint the image naturally to fill the transparent canvas area, matching lighting, perspective, grain and background seamlessly; preserve the existing subject untouched.`,
+          image: { bytes: extended, filename: `outpaint-${resolved.filename}`, contentType: "image/png" },
+          mask: { bytes: maskPng, filename: "outpaint-mask.png" },
+          width: targetW, height: targetH,
+        }, providerCtx);
+        buffer = out.bytes; method = "provider-generative"; providerUsed = out.providerId; providerMetadata = out.metadata;
+      } else {
+        const local = await extendCanvasLocal(inputBuffer, { top, right, bottom, left, background: asString(params.background) ?? "#111111", blurFill: params.blurFill === true });
+        buffer = local.buffer; opMetadata = local.metadata;
+      }
+    } else if (operation === "inpaint") {
+      if (!useProvider) {
+        throw new CreativeError("provider_required_for_inpaint", "Inpainting requer um provedor de imagem com suporte a máscara (OpenAI-compatible /images/edits ou ComfyUI com workflow de inpaint). Informe provider e authorizeSpend se o provedor tiver custo.", { operation });
+      }
+      if (!promptParam) throw new CreativeError("prompt_required", "Informe prompt descrevendo o que deve ser preenchido no inpaint");
+      const maskInput = pickSourceInput(params.mask);
+      if (!maskInput) throw new CreativeError("mask_required", "Informe mask (imagem máscara em source: attachmentId/artifactId/filePath/dataBase64)");
+      const maskResolved = await resolveSource(maskInput, { db: this.db, host: this.host, layout: this.layout, env: this.env }, { companyId, workDir });
+      const out = await this.providers.editImage(config, {
+        provider: provider!,
+        prompt: promptParam,
+        image: { bytes: inputBuffer, filename: resolved.filename, contentType: resolved.contentType },
+        mask: { bytes: await readFile(maskResolved.filePath), filename: maskResolved.filename },
+        width: asNumber(params.width), height: asNumber(params.height),
+      }, providerCtx);
+      buffer = out.bytes; method = "provider-generative"; providerUsed = out.providerId; providerMetadata = out.metadata;
+    }
+    if (ctx.signal.aborted) throw new CreativeError("job_canceled", "Job cancelado");
+    const requestedFormat = (asString(params.format) ?? "png").toLowerCase();
+    const format = (["png", "jpeg", "webp"].includes(requestedFormat) ? requestedFormat : "png") as "png" | "jpeg" | "webp";
+    let finalBuffer = buffer;
+    let contentType = "image/png";
+    let finalWidth = 0;
+    let finalHeight = 0;
+    let finalFormat: string = "png";
+    // Local transforms emit PNG; re-encode when needed and read final dimensions.
+    try {
+      const encoded = await encodeLocalImage(buffer, format, quality);
+      finalBuffer = encoded.buffer; contentType = encoded.contentType; finalWidth = encoded.width; finalHeight = encoded.height; finalFormat = format;
+    } catch {
+      const meta = await sharp(buffer).metadata();
+      finalBuffer = buffer; finalWidth = meta.width ?? 0; finalHeight = meta.height ?? 0; contentType = "image/png"; finalFormat = "png";
+    }
+    await ctx.report(78, "Registrando imagem editada");
+    const ext = finalFormat === "jpeg" ? "jpg" : finalFormat;
+    const filename = sanitizeFilename(
+      asString(params.filename) || `${slugFromFilename(resolved.filename)}-${operation}.${ext}`,
+      "asset",
+      `.${ext}`,
+    );
+    const outputPath = path.join(workDir, filename);
+    await writeFile(outputPath, finalBuffer);
+    const artifact = await this.artifacts.registerFile({
+      sourcePath: outputPath,
+      filename,
+      contentType,
+      context: this.artifactContext(job),
+      slug: asString(params.slug),
+      metadata: {
+        tool: "creative_edit_asset",
+        asset: true,
+        operation,
+        method,
+        provider: providerUsed,
+        providerMetadata,
+        prompt: promptParam ?? null,
+        input: { filename: resolved.filename, sha256: resolved.sha256, contentType: resolved.contentType, source: resolved.source, artifactId: resolved.artifactId ?? null },
+        width: finalWidth, height: finalHeight, format: finalFormat,
+        operationMetadata: opMetadata,
+      },
+    });
+    return {
+      artifact: artifactSummary(artifact),
+      artifacts: [artifactSummary(artifact)],
+      assetArtifactId: artifact.id,
+      operation,
+      method,
+      provider: providerUsed,
+      width: finalWidth,
+      height: finalHeight,
+      format: finalFormat,
+      metadata: opMetadata,
+      note: method === "local-deterministic" && (operation === "upscale" || operation === "outpaint")
+        ? "Operação local clássica (não generativa). Para resultado generativo, informe provider + prompt (quando suportado)."
+        : undefined,
+    };
+  }
+
+  private async execVisualReview(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const params = this.jobParams(job);
+    const companyId = job.companyId;
+    const workDir = job.workDir!;
+    const config = await this.loadConfig(companyId);
+    const source = pickSourceInput(params.source) ?? pickSourceInput(params);
+    if (!source) throw new CreativeError("source_required", "Informe source/artifactId para revisão visual");
+    const resolved = await resolveSource(source, { db: this.db, host: this.host, layout: this.layout, env: this.env }, { companyId, workDir });
+    const brand = await getBrandKit(this.db, companyId);
+    const artifactRow = resolved.artifactId ? await this.db.getArtifact(resolved.artifactId) : null;
+    let sceneRow = asString(params.sceneId) ? await this.loadSceneRow(companyId, asString(params.sceneId)!) : null;
+    if (!sceneRow && artifactRow && asString(artifactRow.metadata.sceneId)) {
+      const candidate = await this.db.getScene(asString(artifactRow.metadata.sceneId)!);
+      if (candidate && candidate.companyId === companyId) sceneRow = candidate;
+    }
+    let scene: SceneDocument | null = null;
+    let audit: SceneAudit | null = null;
+    if (sceneRow && sceneRow.kind !== "timeline") {
+      let planForTheme: ArtDirectionPlan | null = null;
+      if (sceneRow.artDirectionId) {
+        const maybe = await this.db.getArtDirection(sceneRow.artDirectionId);
+        if (maybe && maybe.companyId === companyId) {
+          planForTheme = normalizeArtDirectionPlan(maybe.plan);
+        }
+      }
+      scene = normalizeScene(sceneRow.scene, themeFromBrand(brand, planForTheme));
+      if (sceneRow.layoutAudit) audit = sceneRow.layoutAudit as unknown as SceneAudit;
+      else {
+        const prep = await prepareScene(scene, { theme: scene.theme ?? themeFromBrand(brand, planForTheme), resolveImage: this.sceneImageResolver(companyId, workDir) });
+        audit = prep.audit;
+      }
+    } else if (params.scene && typeof params.scene === "object" && !Array.isArray(params.scene)) {
+      scene = normalizeScene(params.scene, themeFromBrand(brand, null));
+      const prep = await prepareScene(scene, { theme: scene.theme ?? themeFromBrand(brand, null), resolveImage: this.sceneImageResolver(companyId, workDir) });
+      audit = prep.audit;
+    }
+    const artDirectionId = asString(params.artDirectionId)
+      ?? sceneRow?.artDirectionId
+      ?? (artifactRow ? asString(artifactRow.metadata.artDirectionId) : null)
+      ?? scene?.artDirectionId
+      ?? null;
+    let plan: ArtDirectionPlan | null = null;
+    if (artDirectionId) {
+      const resolvedPlan = await this.resolvePlanFor(companyId, { artDirectionId });
+      plan = resolvedPlan.plan;
+    } else if (scene?.theme?.artDirection && (scene.theme.artDirection as ArtDirectionPlan).schema === "squadia.art-direction.v1") {
+      plan = scene.theme.artDirection as ArtDirectionPlan;
+    } else {
+      const brief = this.briefFromParams(params);
+      const resolvedPlan = await this.resolvePlanFor(companyId, {
+        brief,
+        segment: asString(params.segment) ?? asString(asRecord(scene?.metadata).segment),
+        format: asString(params.format) ?? (scene ? `${scene.width}:${scene.height}` : undefined),
+        persist: false,
+      });
+      plan = resolvedPlan.plan;
+    }
+    const briefText = (asString(params.brief) ?? [
+      plan.brief.objective, plan.brief.offer, plan.brief.product, plan.brief.audience, plan.brief.channel,
+    ].filter(Boolean).join(". ")) || null;
+    const evaluated = await this.runFileVisualReview({
+      companyId,
+      jobId: job.id,
+      workDir,
+      signal: ctx.signal,
+      filePath: resolved.filePath,
+      filename: resolved.filename,
+      contentType: resolved.contentType,
+      brand,
+      plan,
+      scene,
+      audit,
+      brief: briefText,
+      expectedText: asArray(params.expectedText).map(String).filter(Boolean),
+      forbiddenText: asArray(params.forbiddenText).map(String).filter(Boolean),
+      mandatoryElements: asArray(params.mandatoryElements).map(String).filter(Boolean),
+      forbiddenElements: asArray(params.forbiddenElements).map(String).filter(Boolean),
+      expectedWidth: asNumber(params.expectedWidth) ?? asNumber(params.width),
+      expectedHeight: asNumber(params.expectedHeight) ?? asNumber(params.height),
+      expectedAspectRatio: asNumber(params.expectedAspectRatio),
+      artifactId: resolved.artifactId ?? artifactRow?.id ?? null,
+      sceneId: sceneRow?.id ?? asString(params.sceneId) ?? null,
+      authorizeSpend: asBool(params.authorizeSpend),
+      config,
+      threshold: asNumber(params.threshold),
+      visionProvider: asString(params.visionProvider),
+    });
+    return {
+      reviewId: evaluated.reviewId,
+      artifactId: resolved.artifactId ?? artifactRow?.id ?? null,
+      sceneId: sceneRow?.id ?? null,
+      source: {
+        filename: resolved.filename,
+        contentType: resolved.contentType,
+        byteSize: resolved.byteSize,
+        sha256: resolved.sha256,
+      },
+      ...(evaluated.report as unknown as JsonObject),
+      summary: visualReviewSummary(evaluated.report),
+      rubricDefinition: visualReviewRubricDescription(),
+      iterationGuidance: evaluated.report.passed
+        ? "Aprovado no limiar visual. Entregue o artefato (creative_request_approval se aplicável)."
+        : "Reprovado/abaixo do limiar: ajuste a cena (layout/contraste/copy/paleta), crie nova versão com creative_scene_save, renderize novamente e repita creative_visual_review respeitando limites de execução/custo.",
+    };
+  }
+
+  private async execVideoTimeline(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const params = this.jobParams(job);
+    const companyId = job.companyId;
+    const workDir = job.workDir!;
+    const config = await this.loadConfig(companyId);
+    let brand = await getBrandKit(this.db, companyId);
+    let storyboard: VideoStoryboard;
+    let storyboardRow: { id: string; sceneKey: string; version: number; artDirectionId: string | null } | null = null;
+    let plan: ArtDirectionPlan | null = null;
+    const storyboardId = asString(params.storyboardId) ?? asString(params.sceneId);
+    if (storyboardId) {
+      const row = await this.loadSceneRow(companyId, storyboardId);
+      storyboard = storyboardFromSceneRow(row as unknown as Record<string, unknown>);
+      storyboardRow = { id: row.id, sceneKey: row.sceneKey, version: row.version, artDirectionId: row.artDirectionId };
+      if (row.artDirectionId) {
+        const resolved = await this.resolvePlanFor(companyId, { artDirectionId: row.artDirectionId });
+        plan = resolved.plan; brand = resolved.brand;
+      }
+    } else if (params.storyboard && typeof params.storyboard === "object" && !Array.isArray(params.storyboard)) {
+      storyboard = normalizeStoryboard(params.storyboard);
+    } else {
+      const brief = this.briefFromParams(params);
+      const resolved = await this.resolvePlanFor(companyId, {
+        artDirectionId: asString(params.artDirectionId),
+        brief,
+        segment: asString(params.segment),
+        issueId: job.issueId,
+        persist: true,
+      });
+      plan = resolved.plan; brand = resolved.brand;
+      const dims = this.dimensionsForParams(params, plan.brief.format ? this.dimensionsFromFormat(plan.brief.format) : { width: 1080, height: 1920 });
+      storyboard = buildStoryboard({
+        brand, plan,
+        name: asString(params.name) ?? asString(params.title),
+        width: dims.width, height: dims.height,
+        fps: asNumber(params.fps) ?? 30,
+        title: asString(params.title), subtitle: asString(params.subtitle), cta: asString(params.cta), eyebrow: asString(params.eyebrow),
+        script: asString(params.script), narrationScript: asString(params.narrationScript),
+        scenes: asArray(params.scenes),
+        subtitles: params.subtitles !== false,
+        artDirectionId: plan.id,
+      });
+    }
+    if (!plan) {
+      const candidateId = storyboardRow?.artDirectionId ?? asString(params.artDirectionId) ?? storyboard.artDirectionId ?? null;
+      if (candidateId) {
+        try {
+          const resolved = await this.resolvePlanFor(companyId, { artDirectionId: candidateId });
+          plan = resolved.plan; brand = resolved.brand;
+        } catch {
+          plan = null;
+        }
+      }
+    }
+    if (!plan) {
+      const brief = this.briefFromParams(params);
+      const resolved = await this.resolvePlanFor(companyId, {
+        brief: { ...brief, format: brief.format ?? `${storyboard.width}:${storyboard.height}` },
+        segment: asString(params.segment) ?? asString(asRecord(storyboard.metadata).segment),
+        issueId: job.issueId,
+        persist: true,
+      });
+      plan = resolved.plan; brand = resolved.brand;
+      storyboard.artDirectionId = plan.id;
+    }
+    const resolveOptionalAudio = async (value: unknown): Promise<string | null> => {
+      const src = pickSourceInput(value);
+      if (!src) return null;
+      const res = await resolveSource(src, { db: this.db, host: this.host, layout: this.layout, env: this.env }, { companyId, workDir });
+      return res.filePath;
+    };
+    const narrationPath = await resolveOptionalAudio(params.narration ?? params.voiceover ?? params.narrationSource);
+    const musicPath = await resolveOptionalAudio(params.music ?? params.musicSource);
+    const format = (asString(params.format) ?? "mp4").toLowerCase() === "webm" ? "webm" as const : "mp4" as const;
+    const quality = (["draft", "standard", "high"].includes(asString(params.quality) ?? "") ? asString(params.quality) : "standard") as "draft" | "standard" | "high";
+    const baseName = sanitizeFilename(asString(params.filename) || `${slugFromFilename(storyboard.name || "timeline")}-${Date.now()}`, "video").replace(/\.(mp4|webm)$/i, "");
+    const outputFilename = `${baseName}.${format}`;
+    const outputPath = path.join(workDir, outputFilename);
+    await ctx.report(5, "Preparando timeline e cenas");
+    const rendered = await renderStoryboardFrames({
+      storyboard,
+      plan,
+      brand,
+      workDir,
+      components: this.components,
+      outputPath,
+      format,
+      quality,
+      videoCodec: asString(params.videoCodec) as VideoCodecPreference | undefined,
+      hardwareAcceleration: (asString(params.hardwareAcceleration) === "none" ? "none" : "auto"),
+      narrationPath,
+      musicPath,
+      signal: ctx.signal,
+      onProgress: (percent, label) => { void ctx.report(Math.max(2, Math.min(95, percent)), label); },
+      resolveImage: this.sceneImageResolver(companyId, workDir),
+    });
+    await ctx.report(90, "Registrando vídeo e legendas");
+    const artifact = await this.artifacts.registerFile({
+      sourcePath: outputPath,
+      filename: outputFilename,
+      contentType: format === "webm" ? "video/webm" : "video/mp4",
+      context: this.artifactContext(job),
+      slug: asString(params.slug),
+      metadata: {
+        tool: "creative_render_video_timeline",
+        renderer: "scene-graph-timeline-v1",
+        storyboardId: storyboardRow?.id ?? null,
+        storyboardKey: storyboardRow?.sceneKey ?? null,
+        artDirectionId: plan.id ?? null,
+        segment: plan.segment,
+        conceptName: plan.conceptName,
+        storyboard: storyboardSummary(storyboard),
+        codec: rendered.codec,
+        durationSeconds: rendered.durationSeconds,
+        framesRendered: rendered.framesRendered,
+        width: rendered.width,
+        height: rendered.height,
+        fps: rendered.fps,
+        format,
+        audioTracks: { narration: Boolean(narrationPath), music: Boolean(musicPath) },
+        subtitles: { enabled: storyboard.subtitles.enabled, cueCount: storyboard.subtitles.cues.length, burnedIn: storyboard.subtitles.enabled && storyboard.subtitles.cues.length > 0 },
+      },
+    });
+    const artifacts: JsonObject[] = [artifactSummary(artifact)];
+    if (rendered.srt.trim()) {
+      const srtPath = path.join(workDir, `${baseName}.srt`);
+      const vttPath = path.join(workDir, `${baseName}.vtt`);
+      await writeFile(srtPath, rendered.srt, "utf8");
+      await writeFile(vttPath, rendered.vtt, "utf8");
+      const srtArtifact = await this.artifacts.registerFile({ sourcePath: srtPath, filename: `${baseName}.srt`, contentType: "text/plain", context: this.artifactContext(job), metadata: { tool: "creative_render_video_timeline", kind: "subtitles-srt", cueCount: storyboard.subtitles.cues.length } });
+      const vttArtifact = await this.artifacts.registerFile({ sourcePath: vttPath, filename: `${baseName}.vtt`, contentType: "text/plain", context: this.artifactContext(job), metadata: { tool: "creative_render_video_timeline", kind: "subtitles-vtt", cueCount: storyboard.subtitles.cues.length } });
+      artifacts.push(artifactSummary(srtArtifact), artifactSummary(vttArtifact));
+    }
+    let visualReview: JsonObject | null = null;
+    let reviewId: string | null = null;
+    if (params.review !== false) {
+      await ctx.report(94, "Revisão visual de frames representativos");
+      const briefText = [plan.brief.objective, plan.brief.offer, plan.brief.product, plan.brief.audience].filter(Boolean).join(". ") || asString(params.brief) || null;
+      try {
+        const evaluated = await this.runFileVisualReview({
+          companyId,
+          jobId: job.id,
+          workDir,
+          signal: ctx.signal,
+          filePath: outputPath,
+          filename: outputFilename,
+          contentType: format === "webm" ? "video/webm" : "video/mp4",
+          brand,
+          plan,
+          scene: null,
+          audit: null,
+          brief: briefText,
+          expectedText: asArray(params.expectedText).map(String).filter(Boolean),
+          forbiddenText: asArray(params.forbiddenText).map(String).filter(Boolean),
+          expectedWidth: rendered.width,
+          expectedHeight: rendered.height,
+          artifactId: artifact.id,
+          authorizeSpend: asBool(params.authorizeSpend),
+          config,
+          threshold: asNumber(params.threshold),
+          visionProvider: asString(params.visionProvider),
+        });
+        reviewId = evaluated.reviewId;
+        visualReview = {
+          ...visualReviewSummary(evaluated.report),
+          reviewId,
+          criticalFailures: evaluated.report.criticalFailures,
+          limitations: evaluated.report.limitations,
+          analyzedFrames: evaluated.report.analyzedFrames,
+        } as unknown as JsonObject;
+      } catch (err) {
+        visualReview = { error: errorMessageOf(err), passed: false, score: null };
+      }
+    }
+    await ctx.report(98, "Finalizando");
+    return {
+      artifact: artifactSummary(artifact),
+      artifacts,
+      storyboardId: storyboardRow?.id ?? null,
+      artDirectionId: plan.id ?? null,
+      durationSeconds: rendered.durationSeconds,
+      framesRendered: rendered.framesRendered,
+      width: rendered.width,
+      height: rendered.height,
+      fps: rendered.fps,
+      format,
+      codec: rendered.codec as unknown as JsonObject,
+      subtitles: { cueCount: storyboard.subtitles.cues.length, artifacts: artifacts.slice(1) },
+      storyboard: storyboardSummary(storyboard),
+      visualReview,
+      reviewId,
+    };
   }
 
   private async execInstallComponent(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
@@ -996,6 +2524,26 @@ export class CreativeEngine {
         backgroundPath = resolved.filePath;
       }
       if (ctx.signal.aborted) throw new CreativeError("job_canceled", "Job cancelado");
+      let artDirection: ArtDirectionPlan | null = null;
+      if (asString(params.artDirectionId) || params.artDirection || params.brief || asString(params.segment) || params.engine === "scene-graph") {
+        const brief = {
+          ...this.briefFromParams(params),
+          objective: asString(params.brief) ?? asString(params.objective) ?? asString(params.prompt) ?? asString(params.title),
+          offer: asString(params.offer) ?? asString(params.subtitle),
+          product: asString(params.product) ?? asString(params.eyebrow),
+          headline: asString(params.headline) ?? asString(params.title),
+          callToAction: asString(params.callToAction) ?? asString(params.cta),
+          format: asString(params.aspect) ?? `${width ?? 1080}:${height ?? 1080}`,
+        };
+        const resolvedPlan = await this.resolvePlanFor(companyId, {
+          artDirectionId: asString(params.artDirectionId),
+          brief,
+          segment: asString(params.segment),
+          issueId: job.issueId,
+          persist: true,
+        });
+        artDirection = resolvedPlan.plan;
+      }
       const composed = await composeLocalImage({
         width,
         height,
@@ -1014,6 +2562,7 @@ export class CreativeEngine {
         logoRole: asString(params.logoRole),
         seed: (params.seed as string | number | undefined) ?? undefined,
         quality: asNumber(params.quality),
+        artDirection,
       });
       const ext = extensionFor(format);
       filename = sanitizeFilename(
@@ -2176,6 +3725,10 @@ export class CreativeEngine {
       metadata: result.metadata,
     };
   }
+}
+
+function plannerThemeFallback(brand: BrandKit, plan: ArtDirectionPlan | null): SceneTheme {
+  return themeFromBrand(brand, plan);
 }
 
 export function formatEngineError(err: unknown): { message: string; code: string; details: Record<string, unknown> } {

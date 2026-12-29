@@ -1,5 +1,6 @@
 import { Resvg } from "@resvg/resvg-js";
 import { CreativeError } from "./errors.js";
+import { bundledFontFiles, resolveBundledFontFamily } from "./fonts.js";
 
 export function escapeXml(value: unknown): string {
   return String(value ?? "")
@@ -19,6 +20,8 @@ export interface RenderSvgOptions {
 
 export function renderSvgToPng(svg: string, options: RenderSvgOptions = {}): Buffer {
   const fontFamily = options.fontFamily?.trim() || "Inter";
+  const resolvedFamily = resolveBundledFontFamily(fontFamily) ?? fontFamily;
+  const bundledFonts = bundledFontFiles();
   let resvg: Resvg;
   try {
     resvg = new Resvg(svg, {
@@ -29,9 +32,17 @@ export function renderSvgToPng(svg: string, options: RenderSvgOptions = {}): Buf
           : { mode: "original" },
       background: options.background ?? "rgba(0,0,0,0)",
       font: {
+        // Licensed fonts are bundled with the plugin so rendering is consistent
+        // across Linux, Windows and macOS. System fonts stay as a fallback for
+        // custom brand fonts supplied by the customer.
+        fontFiles: bundledFonts,
         loadSystemFonts: true,
-        defaultFontFamily: fontFamily,
-        sansSerifFamily: fontFamily,
+        defaultFontFamily: resolvedFamily,
+        sansSerifFamily: "Inter",
+        serifFamily: "DM Serif Display",
+        monospaceFamily: "Inter",
+        cursiveFamily: "DM Serif Display",
+        fantasyFamily: "Bebas Neue",
       },
     });
   } catch (err) {

@@ -2,6 +2,12 @@ import { CreativeError } from "./errors.js";
 import { newId, nowIso } from "./paths.js";
 import type { CreativeDb, TemplateKind, TemplateRow } from "./types.js";
 
+/**
+ * Templates are starting points, not rigid layouts: the 2.0 pipeline
+ * (Art Direction Engine + Scene Graph) uses them for dimensions/channel
+ * defaults and lets agents compose freely per client. The legacy compositor
+ * still accepts these specs for backward compatibility.
+ */
 export interface BuiltinTemplate {
   slug: string;
   name: string;
@@ -15,7 +21,7 @@ export const BUILTIN_TEMPLATES: readonly BuiltinTemplate[] = [
     slug: "ad-square",
     name: "Anúncio quadrado (feed)",
     kind: "image",
-    description: "Peça 1080×1080 com gradiente da marca, título, subtítulo e CTA.",
+    description: "Ponto de partida 1080×1080 (feed). Use creative_art_direction/scene graph para composição sob medida; o compositor legado usa layout bold-corner.",
     spec: {
       width: 1080,
       height: 1080,
@@ -32,7 +38,7 @@ export const BUILTIN_TEMPLATES: readonly BuiltinTemplate[] = [
     slug: "ad-story",
     name: "Story / Reels vertical",
     kind: "story",
-    description: "Peça 1080×1920 para stories e reels com hierarquia central.",
+    description: "Ponto de partida 1080×1920 (stories/reels). Direção de arte e scene graph definem hierarquia e composição finais.",
     spec: {
       width: 1080,
       height: 1920,
@@ -49,7 +55,7 @@ export const BUILTIN_TEMPLATES: readonly BuiltinTemplate[] = [
     slug: "ad-landscape",
     name: "Banner horizontal",
     kind: "image",
-    description: "Banner 1200×628 para feed, blog e capas.",
+    description: "Ponto de partida 1200×628 (banner/link). Use direção de arte para segmento e composição adaptada ao canal.",
     spec: {
       width: 1200,
       height: 628,
@@ -66,7 +72,7 @@ export const BUILTIN_TEMPLATES: readonly BuiltinTemplate[] = [
     slug: "carousel-instagram",
     name: "Carrossel Instagram",
     kind: "carousel",
-    description: "Slides 1080×1350 com consistência visual entre cards.",
+    description: "Ponto de partida 1080×1350 (carrossel). Cada slide pode ser composto/editado em scene graph mantendo consistência.",
     spec: {
       width: 1080,
       height: 1350,
@@ -83,7 +89,7 @@ export const BUILTIN_TEMPLATES: readonly BuiltinTemplate[] = [
     slug: "reel-cover",
     name: "Capa de Reel",
     kind: "story",
-    description: "Capa 1080×1920 com título de forte impacto.",
+    description: "Ponto de partida 1080×1920 (capa de reel). Prefira direção de arte do segmento a efeitos genéricos.",
     spec: {
       width: 1080,
       height: 1920,
@@ -100,7 +106,7 @@ export const BUILTIN_TEMPLATES: readonly BuiltinTemplate[] = [
     slug: "vsl-frame",
     name: "Quadro de VSL",
     kind: "video",
-    description: "Enquadramento 1920×1080 para vídeos e VSLs.",
+    description: "Ponto de partida 1920×1080 (VSL/horizontal). Combine com storyboard/timeline 2.0 para movimento e sincronização.",
     spec: {
       width: 1920,
       height: 1080,
@@ -118,7 +124,7 @@ export const BUILTIN_TEMPLATES: readonly BuiltinTemplate[] = [
     slug: "motion-promo",
     name: "Motion gráfico promocional",
     kind: "video",
-    description: "Animação 1080×1080 com título, subtítulo e CTA.",
+    description: "Ponto de partida 1080×1080 para motion. Prefira creative_video_storyboard + creative_render_video_timeline para direção cinematográfica.",
     spec: {
       width: 1080,
       height: 1080,

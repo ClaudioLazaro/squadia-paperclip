@@ -16,12 +16,15 @@ const CORE_TABLES = ["companies", "projects", "issues", "agents", "heartbeat_run
 describe("plugin database SQL compatibility", () => {
   it("derives the documented namespace and every migration statement validates", async () => {
     expect(derivePluginDatabaseNamespace(PLUGIN_ID, "squadia_creative")).toBe(DB_NAMESPACE);
-    const migration = await readFile(new URL("../migrations/001_creative_engine.sql", import.meta.url), "utf8");
-    const statements = migration
+    const migrations = await Promise.all([
+      readFile(new URL("../migrations/001_creative_engine.sql", import.meta.url), "utf8"),
+      readFile(new URL("../migrations/002_creative_engine_v2.sql", import.meta.url), "utf8"),
+    ]);
+    const statements = migrations.flatMap((migration) => migration
       .split(/;\s*(?:\n|$)/)
       .map((s) => s.trim())
-      .filter(Boolean);
-    expect(statements.length).toBeGreaterThanOrEqual(7);
+      .filter(Boolean));
+    expect(statements.length).toBeGreaterThanOrEqual(10);
     for (const statement of statements) {
       expect(() => validatePluginMigrationStatement(`${statement};`, DB_NAMESPACE, CORE_TABLES)).not.toThrow();
     }
@@ -153,7 +156,16 @@ describe("plugin database SQL compatibility", () => {
     });
     await db.recordProviderUsage({ id: "u1", companyId: COMPANY_ID, jobId: null, providerId: "openai", kind: "image", costCents: 0, status: "succeeded", metadata: {}, createdAt: now });
     await db.listProviderUsage("j1");
-    expect(validated.length).toBeGreaterThanOrEqual(20);
+    await db.insertArtDirection({ id: "ad1", companyId: COMPANY_ID, issueId: null, name: "Direção", segment: "health", brief: { objective: "x" }, plan: { schema: "squadia.art-direction.v1" }, createdAt: now, updatedAt: now });
+    await db.getArtDirection("ad1");
+    await db.listArtDirections({ companyId: COMPANY_ID, issueId: null, limit: 5 });
+    await db.insertScene({ id: "sc1", companyId: COMPANY_ID, issueId: null, artDirectionId: "ad1", sceneKey: "hero", version: 1, parentSceneId: null, name: "Hero", kind: "image", width: 1080, height: 1080, scene: { schema: "squadia.scene.v1", layers: [] }, layoutAudit: { ok: true }, createdAt: now });
+    await db.getScene("sc1");
+    await db.listScenes({ companyId: COMPANY_ID, sceneKey: "hero", kind: "image", limit: 5 });
+    await db.nextSceneVersion(COMPANY_ID, "hero");
+    await db.insertVisualReview({ id: "vr1", companyId: COMPANY_ID, artifactId: "a1", sceneId: "sc1", score: 90, passed: true, threshold: 85, rubric: {}, criticalFailures: [], evidence: { evidence: [] }, methods: { deterministic: true }, createdAt: now });
+    await db.listVisualReviews({ companyId: COMPANY_ID, artifactId: "a1", sceneId: "sc1", limit: 5 });
+    expect(validated.length).toBeGreaterThanOrEqual(32);
   });
 
   it("resolves the issue for a run through the core heartbeat_runs read table", () => {

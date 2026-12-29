@@ -140,6 +140,30 @@ export async function dispatchTool(
     }
     case TOOLS.jobsList:
       return engine.jobsList(runCtx.companyId, params);
+    case TOOLS.artDirection:
+      return engine.artDirectionTool(params, runCtx);
+    case TOOLS.artDirectionGet:
+      return engine.artDirectionGetTool(params, runCtx);
+    case TOOLS.sceneSave:
+      return engine.sceneSaveTool(params, runCtx);
+    case TOOLS.sceneGet:
+      return engine.sceneGetTool(params, runCtx);
+    case TOOLS.sceneList:
+      return engine.sceneListTool(params, runCtx);
+    case TOOLS.sceneAdapt:
+      return engine.sceneAdaptTool(params, runCtx);
+    case TOOLS.sceneRender:
+      return engine.sceneRenderTool(params, runCtx);
+    case TOOLS.generateAsset:
+      return engine.generateAssetTool(params, runCtx);
+    case TOOLS.editAsset:
+      return engine.editAssetTool(params, runCtx);
+    case TOOLS.visualReview:
+      return engine.visualReviewTool(params, runCtx);
+    case TOOLS.videoStoryboard:
+      return engine.videoStoryboardTool(params, runCtx);
+    case TOOLS.renderVideoTimeline:
+      return engine.renderVideoTimelineTool(params, runCtx);
     default:
       return { error: `Ferramenta desconhecida: ${name}` };
   }

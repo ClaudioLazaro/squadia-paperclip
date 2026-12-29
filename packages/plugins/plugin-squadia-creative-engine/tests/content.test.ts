@@ -10,7 +10,9 @@ describe("creative engine content production", () => {
     const { engine, cleanup } = await createTestEngine();
     try {
       const defaults = await engine.brandGet(COMPANY_ID);
-      expect((defaults.brand as Record<string, unknown>).name).toBe("SquadIA");
+      // Client-safe neutral fallback: never applies SquadIA's own aesthetic to clients.
+      expect((defaults.brand as Record<string, unknown>).name).toBe("Sua Marca");
+      expect((defaults.brand as Record<string, unknown>).name).not.toBe("SquadIA");
       const saved = await engine.brandSet(COMPANY_ID, {
         name: "Clínica Sorriso",
         language: "pt-BR",

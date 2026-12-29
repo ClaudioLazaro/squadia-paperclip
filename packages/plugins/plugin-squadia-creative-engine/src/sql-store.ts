@@ -1,5 +1,6 @@
 import { DB_NAMESPACE } from "./constants.js";
 import type {
+  ArtDirectionRow,
   ArtifactRow,
   BrandKit,
   ComponentStateRow,
@@ -8,7 +9,11 @@ import type {
   JobPatch,
   JobRow,
   ProviderUsageRow,
+  SceneFilter,
+  SceneRow,
   TemplateRow,
+  VisualReviewFilter,
+  VisualReviewRow,
 } from "./types.js";
 import type { HostBridge } from "./types.js";
 import { DB_NAMESPACE as _NS } from "./constants.js";
@@ -21,6 +26,9 @@ const T = {
   artifacts: `${DB_NAMESPACE}.creative_artifacts`,
   components: `${DB_NAMESPACE}.creative_components`,
   usage: `${DB_NAMESPACE}.creative_provider_usage`,
+  artDirections: `${DB_NAMESPACE}.creative_art_directions`,
+  scenes: `${DB_NAMESPACE}.creative_scenes`,
+  visualReviews: `${DB_NAMESPACE}.creative_visual_reviews`,
 };
 
 function asIso(value: unknown): string {
@@ -169,6 +177,56 @@ function rowToUsage(row: Record<string, unknown>): ProviderUsageRow {
     costCents: asNumber(row.cost_cents),
     status: String(row.status ?? "succeeded"),
     metadata: asJson(row.metadata, {}),
+    createdAt: asIso(row.created_at),
+  };
+}
+
+function rowToArtDirection(row: Record<string, unknown>): ArtDirectionRow {
+  return {
+    id: String(row.id),
+    companyId: String(row.company_id),
+    issueId: row.issue_id === null || row.issue_id === undefined ? null : String(row.issue_id),
+    name: String(row.name ?? ""),
+    segment: String(row.segment ?? "generic"),
+    brief: asJson(row.brief, {}),
+    plan: asJson(row.plan, {}),
+    createdAt: asIso(row.created_at),
+    updatedAt: asIso(row.updated_at),
+  };
+}
+
+function rowToScene(row: Record<string, unknown>): SceneRow {
+  return {
+    id: String(row.id),
+    companyId: String(row.company_id),
+    issueId: row.issue_id === null || row.issue_id === undefined ? null : String(row.issue_id),
+    artDirectionId: row.art_direction_id === null || row.art_direction_id === undefined ? null : String(row.art_direction_id),
+    sceneKey: String(row.scene_key ?? ""),
+    version: asNumber(row.version, 1),
+    parentSceneId: row.parent_scene_id === null || row.parent_scene_id === undefined ? null : String(row.parent_scene_id),
+    name: String(row.name ?? ""),
+    kind: String(row.kind ?? "image") as SceneRow["kind"],
+    width: asNumber(row.width),
+    height: asNumber(row.height),
+    scene: asJson(row.scene, {}),
+    layoutAudit: row.layout_audit === null || row.layout_audit === undefined ? null : asJson(row.layout_audit, {}),
+    createdAt: asIso(row.created_at),
+  };
+}
+
+function rowToVisualReview(row: Record<string, unknown>): VisualReviewRow {
+  return {
+    id: String(row.id),
+    companyId: String(row.company_id),
+    artifactId: row.artifact_id === null || row.artifact_id === undefined ? null : String(row.artifact_id),
+    sceneId: row.scene_id === null || row.scene_id === undefined ? null : String(row.scene_id),
+    score: asNumber(row.score),
+    passed: Boolean(row.passed),
+    threshold: asNumber(row.threshold, 85),
+    rubric: asJson(row.rubric, {}),
+    criticalFailures: asJson(row.critical_failures, []),
+    evidence: asJson(row.evidence, {}),
+    methods: asJson(row.methods, {}),
     createdAt: asIso(row.created_at),
   };
 }
@@ -511,6 +569,108 @@ export class SqlCreativeDb implements CreativeDb {
       [jobId],
     );
     return rows.map(rowToUsage);
+  }
+
+  async insertArtDirection(row: ArtDirectionRow): Promise<void> {
+    await this.host.execute(
+      `insert into ${T.artDirections} (id, company_id, issue_id, name, segment, brief, plan, created_at, updated_at) values ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8, $9)`,
+      [row.id, row.companyId, row.issueId, row.name, row.segment, JSON.stringify(row.brief), JSON.stringify(row.plan), row.createdAt, row.updatedAt],
+    );
+  }
+
+  async getArtDirection(id: string): Promise<ArtDirectionRow | null> {
+    const rows = await this.host.query<Record<string, unknown>>(
+      `select id, company_id, issue_id, name, segment, brief, plan, created_at, updated_at from ${T.artDirections} where id = $1 limit 1`,
+      [id],
+    );
+    return rows[0] ? rowToArtDirection(rows[0]) : null;
+  }
+
+  async listArtDirections(filter: { companyId: string; issueId?: string | null; limit?: number }): Promise<ArtDirectionRow[]> {
+    const params: unknown[] = [filter.companyId];
+    const where = ["company_id = $1"];
+    if (filter.issueId) {
+      params.push(filter.issueId);
+      where.push(`issue_id = $${params.length}`);
+    }
+    params.push(Math.max(1, Math.min(filter.limit ?? 20, 100)));
+    const rows = await this.host.query<Record<string, unknown>>(
+      `select id, company_id, issue_id, name, segment, brief, plan, created_at, updated_at from ${T.artDirections} where ${where.join(" and ")} order by created_at desc limit $${params.length}`,
+      params,
+    );
+    return rows.map(rowToArtDirection);
+  }
+
+  async insertScene(row: SceneRow): Promise<void> {
+    await this.host.execute(
+      `insert into ${T.scenes} (id, company_id, issue_id, art_direction_id, scene_key, version, parent_scene_id, name, kind, width, height, scene, layout_audit, created_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13::jsonb, $14)`,
+      [row.id, row.companyId, row.issueId, row.artDirectionId, row.sceneKey, row.version, row.parentSceneId, row.name, row.kind, row.width, row.height, JSON.stringify(row.scene), row.layoutAudit === null ? null : JSON.stringify(row.layoutAudit), row.createdAt],
+    );
+  }
+
+  async getScene(id: string): Promise<SceneRow | null> {
+    const rows = await this.host.query<Record<string, unknown>>(
+      `select id, company_id, issue_id, art_direction_id, scene_key, version, parent_scene_id, name, kind, width, height, scene, layout_audit, created_at from ${T.scenes} where id = $1 limit 1`,
+      [id],
+    );
+    return rows[0] ? rowToScene(rows[0]) : null;
+  }
+
+  async listScenes(filter: SceneFilter): Promise<SceneRow[]> {
+    const params: unknown[] = [filter.companyId];
+    const where = ["company_id = $1"];
+    if (filter.issueId) {
+      params.push(filter.issueId);
+      where.push(`issue_id = $${params.length}`);
+    }
+    if (filter.sceneKey) {
+      params.push(filter.sceneKey);
+      where.push(`scene_key = $${params.length}`);
+    }
+    if (filter.kind) {
+      params.push(filter.kind);
+      where.push(`kind = $${params.length}`);
+    }
+    params.push(Math.max(1, Math.min(filter.limit ?? 30, 200)));
+    const rows = await this.host.query<Record<string, unknown>>(
+      `select id, company_id, issue_id, art_direction_id, scene_key, version, parent_scene_id, name, kind, width, height, scene, layout_audit, created_at from ${T.scenes} where ${where.join(" and ")} order by created_at desc limit $${params.length}`,
+      params,
+    );
+    return rows.map(rowToScene);
+  }
+
+  async nextSceneVersion(companyId: string, sceneKey: string): Promise<number> {
+    const rows = await this.host.query<Record<string, unknown>>(
+      `select coalesce(max(version), 0) as max_version from ${T.scenes} where company_id = $1 and scene_key = $2`,
+      [companyId, sceneKey],
+    );
+    return asNumber(rows[0]?.max_version) + 1;
+  }
+
+  async insertVisualReview(row: VisualReviewRow): Promise<void> {
+    await this.host.execute(
+      `insert into ${T.visualReviews} (id, company_id, artifact_id, scene_id, score, passed, threshold, rubric, critical_failures, evidence, methods, created_at) values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10::jsonb, $11::jsonb, $12)`,
+      [row.id, row.companyId, row.artifactId, row.sceneId, row.score, row.passed, row.threshold, JSON.stringify(row.rubric), JSON.stringify(row.criticalFailures), JSON.stringify(row.evidence), JSON.stringify(row.methods), row.createdAt],
+    );
+  }
+
+  async listVisualReviews(filter: VisualReviewFilter): Promise<VisualReviewRow[]> {
+    const params: unknown[] = [filter.companyId];
+    const where = ["company_id = $1"];
+    if (filter.artifactId) {
+      params.push(filter.artifactId);
+      where.push(`artifact_id = $${params.length}`);
+    }
+    if (filter.sceneId) {
+      params.push(filter.sceneId);
+      where.push(`scene_id = $${params.length}`);
+    }
+    params.push(Math.max(1, Math.min(filter.limit ?? 20, 100)));
+    const rows = await this.host.query<Record<string, unknown>>(
+      `select id, company_id, artifact_id, scene_id, score, passed, threshold, rubric, critical_failures, evidence, methods, created_at from ${T.visualReviews} where ${where.join(" and ")} order by created_at desc limit $${params.length}`,
+      params,
+    );
+    return rows.map(rowToVisualReview);
   }
 }
 

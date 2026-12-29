@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { CreativeEngine } from "../src/engine.js";
 import type {
+  ArtDirectionRow,
   ArtifactRow,
   BrandKit,
   ComponentStateRow,
@@ -14,8 +15,12 @@ import type {
   JobRow,
   JsonObject,
   ProviderUsageRow,
+  SceneFilter,
+  SceneRow,
   TemplateRow,
   UploadedAttachment,
+  VisualReviewFilter,
+  VisualReviewRow,
 } from "../src/types.js";
 import type { ComponentCatalogEntry, PlatformKey } from "../src/components.js";
 
@@ -27,6 +32,9 @@ export class MemoryCreativeDb implements CreativeDb {
   artifacts = new Map<string, ArtifactRow>();
   components = new Map<string, ComponentStateRow>();
   usage: ProviderUsageRow[] = [];
+  artDirections = new Map<string, ArtDirectionRow>();
+  scenes = new Map<string, SceneRow>();
+  visualReviews = new Map<string, VisualReviewRow>();
 
   async getBrandKit(companyId: string): Promise<BrandKit | null> {
     return this.brands.get(companyId) ?? null;
@@ -127,6 +135,50 @@ export class MemoryCreativeDb implements CreativeDb {
   }
   async listProviderUsage(jobId: string): Promise<ProviderUsageRow[]> {
     return this.usage.filter((u) => u.jobId === jobId);
+  }
+  async insertArtDirection(row: ArtDirectionRow): Promise<void> {
+    this.artDirections.set(row.id, { ...row });
+  }
+  async getArtDirection(id: string): Promise<ArtDirectionRow | null> {
+    const row = this.artDirections.get(id);
+    return row ? { ...row } : null;
+  }
+  async listArtDirections(filter: { companyId: string; issueId?: string | null; limit?: number }): Promise<ArtDirectionRow[]> {
+    let rows = [...this.artDirections.values()].filter((row) => row.companyId === filter.companyId);
+    if (filter.issueId) rows = rows.filter((row) => row.issueId === filter.issueId);
+    rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return rows.slice(0, filter.limit ?? 20).map((row) => ({ ...row }));
+  }
+  async insertScene(row: SceneRow): Promise<void> {
+    this.scenes.set(row.id, { ...row });
+  }
+  async getScene(id: string): Promise<SceneRow | null> {
+    const row = this.scenes.get(id);
+    return row ? { ...row } : null;
+  }
+  async listScenes(filter: SceneFilter): Promise<SceneRow[]> {
+    let rows = [...this.scenes.values()].filter((row) => row.companyId === filter.companyId);
+    if (filter.issueId) rows = rows.filter((row) => row.issueId === filter.issueId);
+    if (filter.sceneKey) rows = rows.filter((row) => row.sceneKey === filter.sceneKey);
+    if (filter.kind) rows = rows.filter((row) => row.kind === filter.kind);
+    rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.version - a.version);
+    return rows.slice(0, filter.limit ?? 30).map((row) => ({ ...row }));
+  }
+  async nextSceneVersion(companyId: string, sceneKey: string): Promise<number> {
+    const versions = [...this.scenes.values()]
+      .filter((row) => row.companyId === companyId && row.sceneKey === sceneKey)
+      .map((row) => row.version);
+    return (versions.length ? Math.max(...versions) : 0) + 1;
+  }
+  async insertVisualReview(row: VisualReviewRow): Promise<void> {
+    this.visualReviews.set(row.id, { ...row });
+  }
+  async listVisualReviews(filter: VisualReviewFilter): Promise<VisualReviewRow[]> {
+    let rows = [...this.visualReviews.values()].filter((row) => row.companyId === filter.companyId);
+    if (filter.artifactId) rows = rows.filter((row) => row.artifactId === filter.artifactId);
+    if (filter.sceneId) rows = rows.filter((row) => row.sceneId === filter.sceneId);
+    rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return rows.slice(0, filter.limit ?? 20).map((row) => ({ ...row }));
   }
 }
 

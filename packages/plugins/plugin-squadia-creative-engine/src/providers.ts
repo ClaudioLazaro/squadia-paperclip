@@ -16,7 +16,7 @@ import type {
 
 interface ResolvedProvider {
   id: string;
-  kind: "image" | "video" | "tts" | "stt";
+  kind: "image" | "video" | "tts" | "stt" | "vision";
   type: "openai" | "comfyui";
   baseUrl: string;
   secretRef?: SecretRefLike;
@@ -85,7 +85,8 @@ function resolveProviders(config: RuntimeConfig, kind: ResolvedProvider["kind"])
         model: kind === "image" ? config.openaiImageModel ?? "gpt-image-1"
           : kind === "tts" ? config.openaiTtsModel ?? "gpt-4o-mini-tts"
             : kind === "stt" ? config.openaiSttModel ?? "whisper-1"
-              : undefined,
+              : kind === "vision" ? config.openaiVisionModel ?? "gpt-4o-mini"
+                : undefined,
         voice: config.openaiTtsVoice ?? "alloy",
       },
     });
@@ -131,7 +132,7 @@ export function listConfiguredProviders(config: RuntimeConfig): Array<{
   reason?: string;
 }> {
   const byId = new Map<string, { id: string; kinds: Array<ResolvedProvider["kind"]>; type: "openai" | "comfyui" }>();
-  for (const kind of ["image", "video", "tts", "stt"] as const) {
+  for (const kind of ["image", "video", "tts", "stt", "vision"] as const) {
     for (const provider of resolveProviders(config, kind)) {
       const existing = byId.get(provider.id) ?? { id: provider.id, kinds: [], type: provider.type };
       if (!existing.kinds.includes(kind)) existing.kinds.push(kind);
@@ -147,9 +148,9 @@ export function listConfiguredProviders(config: RuntimeConfig): Array<{
 
 export function localProviderCatalog(): Array<{ id: string; kinds: string[]; description: string }> {
   return [
-    { id: "local", kinds: ["image", "video", "tts", "stt", "document", "presentation"], description: "Composição local determinística com SVG/Sharp/Resvg/FFmpeg (sem custo, sem rede)." },
-    { id: "comfyui", kinds: ["image", "video"], description: "ComfyUI configurado pelo operador (workflows locais ou remotos)." },
-    { id: "openai", kinds: ["image", "tts", "stt"], description: "Endpoint compatível com OpenAI configurado pelo operador." },
+    { id: "local", kinds: ["image", "video", "tts", "stt", "document", "presentation", "pattern"], description: "Composição e assets gráficos determinísticos com SVG/Sharp/Resvg/FFmpeg (sem custo, sem rede); não gera fotografia fotorrealista." },
+    { id: "comfyui", kinds: ["image", "video"], description: "ComfyUI local/remoto configurado pelo operador para geração de imagens, edições e vídeo com workflows próprios." },
+    { id: "openai", kinds: ["image", "tts", "stt", "vision"], description: "Endpoint compatível com OpenAI configurado pelo operador (geração, edição com máscara e revisão multimodal quando o modelo suportar)." },
   ];
 }
 
@@ -401,9 +402,23 @@ export class ProviderService {
       width: number;
       height: number;
       referenceImagePath?: string;
+      referenceImages?: Array<{ bytes: Buffer; filename: string; contentType: string }>;
     },
     ctx: ProviderCallContext,
   ): Promise<ProviderOutput> {
+    const firstReference = options.referenceImages?.[0];
+    if (firstReference) {
+      const output = await this.editImage(config, {
+        provider: options.provider,
+        prompt: options.prompt,
+        negativePrompt: options.negativePrompt,
+        image: firstReference,
+        referenceImages: options.referenceImages!.slice(1),
+        width: options.width,
+        height: options.height,
+      }, ctx);
+      return output;
+    }
     const provider = this.pickProvider(config, "image", options.provider);
     await this.authorizeCall(provider, config, ctx);
     const secret = await this.secretFor(provider, ctx);
@@ -584,6 +599,182 @@ export class ProviderService {
     const bytes = Buffer.from(await fileResponse.arrayBuffer());
     const contentType = fileResponse.headers.get("content-type") || mimeForExtension(fileInfo.filename);
     return { providerId: provider.id, contentType, bytes, metadata: { promptId, filename: fileInfo.filename } };
+  }
+
+  private extractImageResponse(json: { data?: Array<{ b64_json?: string; url?: string }> }, provider: ResolvedProvider): Promise<{ bytes: Buffer; inline: boolean; url?: string }> {
+    const first = json.data?.[0];
+    if (first?.b64_json) return Promise.resolve({ bytes: Buffer.from(first.b64_json, "base64"), inline: true });
+    if (first?.url) return Promise.resolve({ bytes: Buffer.alloc(0), inline: false, url: first.url });
+    return Promise.reject(new CreativeError("provider_invalid_response", `Provedor ${provider.id} não retornou imagem`, { providerId: provider.id }));
+  }
+
+  private async uploadComfyInput(
+    provider: ResolvedProvider,
+    bytes: Buffer,
+    filename: string,
+    contentType: string,
+    secret: string | null,
+    ctx: ProviderCallContext,
+  ): Promise<string> {
+    const form = new FormData();
+    form.append("image", new Blob([new Uint8Array(bytes)], { type: contentType || "image/png" }), filename || "input.png");
+    form.append("overwrite", "true");
+    const response = await this.request(
+      provider,
+      `${provider.baseUrl}/upload/image`,
+      { method: "POST", body: form },
+      secret,
+      provider.timeoutMs,
+      ctx.signal,
+    );
+    const json = await response.json() as { name?: string; subfolder?: string };
+    if (!json.name) throw new CreativeError("provider_invalid_response", `ComfyUI não confirmou upload de imagem`, { providerId: provider.id });
+    return json.subfolder ? `${json.subfolder}/${json.name}` : json.name;
+  }
+
+  /**
+   * Provider-backed image editing: mask-based inpainting/outpainting,
+   * background replacement and product-preserving variations. Uses OpenAI's
+   * `/images/edits` or a ComfyUI workflow receiving `{{input_image}}`/`{{mask_image}}`.
+   */
+  async editImage(
+    config: RuntimeConfig,
+    options: {
+      provider: string;
+      prompt: string;
+      negativePrompt?: string;
+      image: { bytes: Buffer; filename: string; contentType: string };
+      mask?: { bytes: Buffer; filename: string };
+      referenceImages?: Array<{ bytes: Buffer; filename: string; contentType: string }>;
+      width?: number;
+      height?: number;
+    },
+    ctx: ProviderCallContext,
+  ): Promise<ProviderOutput> {
+    const provider = this.pickProvider(config, "image", options.provider);
+    await this.authorizeCall(provider, config, ctx);
+    const secret = await this.secretFor(provider, ctx);
+    try {
+      let output: ProviderOutput;
+      if (provider.type === "openai") {
+        const model = provider.model || "gpt-image-1";
+        const form = new FormData();
+        form.append("model", model);
+        form.append("prompt", options.prompt);
+        form.append("n", "1");
+        form.append("response_format", "b64_json");
+        form.append("image", new Blob([new Uint8Array(options.image.bytes)], { type: options.image.contentType || "image/png" }), options.image.filename || "image.png");
+        if (options.mask) {
+          form.append("mask", new Blob([new Uint8Array(options.mask.bytes)], { type: "image/png" }), options.mask.filename || "mask.png");
+        }
+        for (const reference of options.referenceImages ?? []) {
+          form.append("image[]", new Blob([new Uint8Array(reference.bytes)], { type: reference.contentType || "image/png" }), reference.filename || "reference.png");
+        }
+        if (options.width && options.height) {
+          form.append("size", `${Math.max(256, Math.round(options.width))}x${Math.max(256, Math.round(options.height))}`);
+        }
+        const response = await this.request(
+          provider,
+          `${provider.baseUrl}/images/edits`,
+          { method: "POST", body: form },
+          secret,
+          provider.timeoutMs,
+          ctx.signal,
+        );
+        const json = await response.json() as { data?: Array<{ b64_json?: string; url?: string }> };
+        const extracted = await this.extractImageResponse(json, provider);
+        const bytes = !extracted.inline && extracted.url
+          ? Buffer.from(await (await this.request(provider, extracted.url, { method: "GET" }, null, provider.timeoutMs, ctx.signal)).arrayBuffer())
+          : extracted.bytes;
+        output = { providerId: provider.id, contentType: "image/png", bytes, metadata: { model, mode: "edit", size: options.width && options.height ? `${options.width}x${options.height}` : null } };
+      } else {
+        if (!provider.workflow) {
+          throw new CreativeError("provider_capability_unsupported", `ComfyUI (${provider.id}) exige um workflow configurado para edição com imagem/máscara.`, { providerId: provider.id });
+        }
+        const inputName = await this.uploadComfyInput(provider, options.image.bytes, options.image.filename, options.image.contentType, secret, ctx);
+        const maskName = options.mask
+          ? await this.uploadComfyInput(provider, options.mask.bytes, options.mask.filename, "image/png", secret, ctx)
+          : "";
+        const workflow = substituteWorkflow(provider.workflow, {
+          prompt: options.prompt,
+          negative_prompt: options.negativePrompt ?? "",
+          width: Math.round(options.width ?? 1024),
+          height: Math.round(options.height ?? 1024),
+          seed: Math.floor(Math.random() * 2_147_483_647),
+          checkpoint: provider.checkpoint ?? "",
+          input_image: inputName,
+          mask_image: maskName,
+        });
+        output = await this.runComfyWorkflow(provider, workflow, secret, ctx);
+      }
+      await this.recordUsage(provider, ctx, "succeeded", { model: provider.model ?? provider.type, mode: "edit" });
+      return output;
+    } catch (err) {
+      await this.recordUsage(provider, ctx, "failed", { error: errorMessageOf(err).slice(0, 300), mode: "edit" });
+      throw err;
+    }
+  }
+
+  /**
+   * Multimodal review through an OpenAI-compatible chat completions endpoint.
+   * Used only when a vision provider is configured; callers must surface when
+   * it is unavailable instead of claiming an AI review happened.
+   */
+  async reviewImage(
+    config: RuntimeConfig,
+    options: {
+      provider?: string;
+      prompt: string;
+      systemPrompt?: string;
+      imageBytes: Buffer;
+      contentType?: string;
+      maxTokens?: number;
+    },
+    ctx: ProviderCallContext,
+  ): Promise<{ providerId: string; model: string; text: string }> {
+    const provider = this.pickProvider(config, "vision", options.provider);
+    if (provider.type !== "openai") {
+      throw new CreativeError("provider_unsupported_kind", `Provedor ${provider.id} não suporta revisão multimodal via chat completions`, { providerId: provider.id });
+    }
+    await this.authorizeCall(provider, config, ctx);
+    const secret = await this.secretFor(provider, ctx);
+    try {
+      const model = provider.model || "gpt-4o-mini";
+      const contentType = options.contentType || "image/png";
+      const body = {
+        model,
+        temperature: 0,
+        max_tokens: options.maxTokens ?? 1400,
+        messages: [
+          { role: "system", content: options.systemPrompt ?? "Você é um diretor de arte sênior e revisor de qualidade publicitária. Responda somente JSON válido." },
+          {
+            role: "user",
+            content: [
+              { type: "text", text: options.prompt },
+              { type: "image_url", image_url: { url: `data:${contentType};base64,${options.imageBytes.toString("base64")}` } },
+            ],
+          },
+        ],
+      };
+      const response = await this.request(
+        provider,
+        `${provider.baseUrl}/chat/completions`,
+        { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) },
+        secret,
+        provider.timeoutMs,
+        ctx.signal,
+      );
+      const json = await response.json() as { choices?: Array<{ message?: { content?: string | Array<{ type?: string; text?: string }> } }> };
+      const raw = json.choices?.[0]?.message?.content;
+      const text = typeof raw === "string"
+        ? raw
+        : Array.isArray(raw) ? raw.map((part) => part.text ?? "").join("") : "";
+      await this.recordUsage(provider, ctx, "succeeded", { model, kind: "vision-review" });
+      return { providerId: provider.id, model, text };
+    } catch (err) {
+      await this.recordUsage(provider, ctx, "failed", { error: errorMessageOf(err).slice(0, 300), kind: "vision-review" });
+      throw err;
+    }
   }
 
   async synthesizeSpeech(

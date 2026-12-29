@@ -20,6 +20,7 @@ export interface RuntimeConfig {
   openaiTtsModel?: string;
   openaiTtsVoice?: string;
   openaiSttModel?: string;
+  openaiVisionModel?: string;
   /** ComfyUI shorthand (local workflow server). */
   comfyuiUrl?: string;
   comfyuiApiKey?: SecretRefLike;
@@ -31,7 +32,7 @@ export interface RuntimeConfig {
 
 export interface ExternalProviderConfig {
   id: string;
-  kind: "image" | "video" | "tts" | "stt";
+  kind: "image" | "video" | "tts" | "stt" | "vision";
   type?: "openai" | "comfyui";
   baseUrl?: string;
   secretRef?: SecretRefLike;
@@ -288,6 +289,69 @@ export interface ProviderUsageRow {
 }
 
 // ---------------------------------------------------------------------------
+// Art direction, scene graph & visual review (Creative Engine 2.0)
+// ---------------------------------------------------------------------------
+
+export interface ArtDirectionRow {
+  id: string;
+  companyId: string;
+  issueId: string | null;
+  name: string;
+  segment: string;
+  brief: JsonObject;
+  plan: JsonObject;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SceneRow {
+  id: string;
+  companyId: string;
+  issueId: string | null;
+  artDirectionId: string | null;
+  sceneKey: string;
+  version: number;
+  parentSceneId: string | null;
+  name: string;
+  kind: "image" | "timeline" | "carousel";
+  width: number;
+  height: number;
+  scene: JsonObject;
+  layoutAudit: JsonObject | null;
+  createdAt: string;
+}
+
+export interface VisualReviewRow {
+  id: string;
+  companyId: string;
+  artifactId: string | null;
+  sceneId: string | null;
+  score: number;
+  passed: boolean;
+  threshold: number;
+  rubric: JsonObject;
+  criticalFailures: string[];
+  evidence: JsonObject;
+  methods: JsonObject;
+  createdAt: string;
+}
+
+export interface SceneFilter {
+  companyId: string;
+  issueId?: string | null;
+  sceneKey?: string;
+  kind?: string;
+  limit?: number;
+}
+
+export interface VisualReviewFilter {
+  companyId: string;
+  artifactId?: string | null;
+  sceneId?: string | null;
+  limit?: number;
+}
+
+// ---------------------------------------------------------------------------
 // Creative DB adapter
 // ---------------------------------------------------------------------------
 
@@ -340,4 +404,13 @@ export interface CreativeDb {
   upsertComponent(row: ComponentStateRow): Promise<void>;
   recordProviderUsage(row: ProviderUsageRow): Promise<void>;
   listProviderUsage(jobId: string): Promise<ProviderUsageRow[]>;
+  insertArtDirection(row: ArtDirectionRow): Promise<void>;
+  getArtDirection(id: string): Promise<ArtDirectionRow | null>;
+  listArtDirections(filter: { companyId: string; issueId?: string | null; limit?: number }): Promise<ArtDirectionRow[]>;
+  insertScene(row: SceneRow): Promise<void>;
+  getScene(id: string): Promise<SceneRow | null>;
+  listScenes(filter: SceneFilter): Promise<SceneRow[]>;
+  nextSceneVersion(companyId: string, sceneKey: string): Promise<number>;
+  insertVisualReview(row: VisualReviewRow): Promise<void>;
+  listVisualReviews(filter: VisualReviewFilter): Promise<VisualReviewRow[]>;
 }

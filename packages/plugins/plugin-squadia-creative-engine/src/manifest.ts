@@ -25,7 +25,7 @@ const manifest: PaperclipPluginManifestV1 = {
   version: PLUGIN_VERSION,
   displayName: "SquadIA Creative Engine",
   description:
-    "Produção multimídia local-first para agentes: imagens, anúncios, carrosséis, vídeos, motion graphics, narração, transcrição, legendas, mixagem, documentos, apresentações, render HTML/SVG/PDF, conversão/compressão, validação técnica/visual e entrega versionada no Artifact Manager.",
+    "Creative Engine 2.0: direção de arte por segmento, scene graph em camadas com tipografia medida e auditoria de layout, geração/edição de assets separada da composição, revisão de qualidade visual (0–100, rubrica + OCR/multimodal quando disponível), storyboard/timeline de vídeo com keyframes e transições, além de imagens, carrosséis, motion, áudio, documentos, apresentações e entrega versionada no Artifact Manager.",
   author: "SquadIA",
   categories: ["automation"],
   capabilities: [
@@ -68,6 +68,7 @@ const manifest: PaperclipPluginManifestV1 = {
       openaiTtsModel: { type: "string", title: "Modelo de TTS" },
       openaiTtsVoice: { type: "string", title: "Voz de TTS" },
       openaiSttModel: { type: "string", title: "Modelo de transcrição" },
+      openaiVisionModel: { type: "string", title: "Modelo multimodal (revisão visual)", description: "Modelo com visão para revisão de qualidade (ex.: gpt-4o-mini). Sem provedor multimodal a revisão usa apenas verificações determinísticas." },
       comfyuiUrl: { type: "string", title: "URL do ComfyUI" },
       comfyuiApiKey: { type: "string", format: "secret-ref", title: "Segredo do ComfyUI (opcional)" },
       comfyuiWorkflow: { type: "object", title: "Workflow ComfyUI (opcional)" },
@@ -79,7 +80,7 @@ const manifest: PaperclipPluginManifestV1 = {
           type: "object",
           properties: {
             id: { type: "string" },
-            kind: { type: "string", enum: ["image", "video", "tts", "stt"] },
+            kind: { type: "string", enum: ["image", "video", "tts", "stt", "vision"] },
             type: { type: "string", enum: ["openai", "comfyui"] },
             baseUrl: { type: "string" },
             secretRef: { type: "string", format: "secret-ref" },
@@ -174,7 +175,7 @@ const manifest: PaperclipPluginManifestV1 = {
     {
       name: TOOLS.templateList,
       displayName: "Creative: listar templates",
-      description: "Lista templates visuais reutilizáveis (embutidos + da empresa) para imagens, carrosséis, vídeo, documentos e apresentações.",
+      description: "Lista templates visuais reutilizáveis (embutidos + da empresa) como PONTOS DE PARTIDA para imagens, carrosséis, vídeo, documentos e apresentações — não como limites criativos; combine com creative_art_direction e scene graph para direção sob medida do cliente.",
       parametersSchema: { type: "object", properties: {} },
     },
     {
@@ -197,7 +198,7 @@ const manifest: PaperclipPluginManifestV1 = {
       name: TOOLS.generateImage,
       displayName: "Creative: gerar imagem",
       description:
-        "Gera uma imagem final (anúncio, banner, capa) com composição local usando brand kit/template (provider=local, padrão) ou provedor externo opcional (ComfyUI/OpenAI-compatível) com provider configurado. Sempre entrega arquivo real (PNG/JPEG/WebP/SVG) anexado à issue e registrado no Artifact Manager. Se retornar jobId, aguarde com creative_job_wait.",
+        "Gera imagem final (anúncio, banner, capa). Com provider=local (padrão): quando informar artDirectionId/brief/segment/engine=scene-graph, compõe pelo pipeline profissional 2.0 (Art Direction + Scene Graph, fontes embarcadas, auditoria de layout); sem esses campos usa o compositor legado de templates como ponto de partida. Com provedor externo (ComfyUI/OpenAI-compatível) usa geração de imagem. Para qualidade estética completa prefira creative_scene_save + creative_scene_render + creative_visual_review. Sempre entrega arquivo real anexado/registrado no Artifact Manager.",
       parametersSchema: {
         type: "object",
         properties: {
@@ -220,6 +221,11 @@ const manifest: PaperclipPluginManifestV1 = {
           logoRole: { type: "string" },
           seed: { type: "string" },
           slug: { type: "string" },
+          engine: { type: "string", enum: ["legacy", "scene-graph"] },
+          artDirectionId: { type: "string" },
+          brief: { type: ["object", "string"] },
+          segment: { type: "string" },
+          aspect: { type: "string" },
           authorizeSpend: { type: "boolean", description: "Confirmação de gasto para provedores pagos." },
           ...commonOutputProps,
         },
@@ -537,7 +543,7 @@ const manifest: PaperclipPluginManifestV1 = {
       name: TOOLS.validateArtifact,
       displayName: "Creative: validar artefato",
       description:
-        "Valida tecnicamente e visualmente um arquivo (anexo/artefato/arquivo): dimensões, formato, proporção, duração, codecs, FPS, páginas, tamanho, estrutura DOCX/PPTX/PDF, legendas, idioma, placeholders, imagem em branco, presença de cores da marca, contraste e frame de vídeo não vazio. Retorna checks pass/warn/fail e sugestões.",
+        "Validação TÉCNICA e de checagens visuais básicas (não é avaliação estética): dimensões, formato, proporção, duração, codecs, FPS, páginas, tamanho, estrutura DOCX/PPTX/PDF, legendas, idioma, placeholders, imagem em branco, presença de cores da marca, contraste e frame não vazio. Para qualidade estética use creative_visual_review (rubrica 0–100, OCR/multimodal quando disponível).",
       parametersSchema: {
         type: "object",
         properties: {
@@ -638,6 +644,205 @@ const manifest: PaperclipPluginManifestV1 = {
           issueId: { type: "string" },
           statuses: { type: "array", items: { type: "string", enum: ["queued", "running", "succeeded", "failed", "canceled", "timed_out"] } },
           limit: { type: "number" },
+        },
+      },
+    },
+    {
+      name: TOOLS.artDirection,
+      displayName: "Creative: direção de arte",
+      description:
+        "Gera um plano de direção de arte profissional para o briefing e segmento do cliente: conceito criativo, linguagem visual, moodboard descritivo, direção de fotografia/iluminação, composição e hierarquia, tipografia (fontes embarcadas), paleta (do brand kit do cliente ou derivada do segmento — nunca aplica a estética da SquadIA a clientes), prompts de assets e direção de motion. Salva o plano para rastreabilidade e uso por cenas/assets.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          brief: { type: ["object", "string"], description: "Briefing estruturado (objective, product, offer, audience, channel, format, keywords, mandatoryElements, forbiddenElements, references) ou texto livre." },
+          segment: { type: "string", description: "Segmento (ex.: health, food, tech, retail, beauty, realestate, education, fitness, legal, finance, industry, tourism, pets, services) ou nome em português." },
+          format: { type: "string", description: "Formato/canal (ex.: 1:1, 4:5, 9:16, 16:9, banner)." },
+          channel: { type: "string" },
+          seed: { type: "string" },
+          name: { type: "string" },
+          save: { type: "boolean" },
+          ...commonOutputProps,
+        },
+      },
+    },
+    {
+      name: TOOLS.artDirectionGet,
+      displayName: "Creative: obter direção de arte",
+      description: "Recupera um plano de direção de arte salvo por artDirectionId ou o mais recente da empresa/issue.",
+      parametersSchema: { type: "object", properties: { artDirectionId: { type: "string" }, issueId: { type: "string" }, limit: { type: "number" } } },
+    },
+    {
+      name: TOOLS.sceneSave,
+      displayName: "Creative: salvar cena em camadas (Scene Graph)",
+      description:
+        "Cria/versiona uma composição visual estruturada (schema squadia.scene.v1): camadas text/image/shape/vector/group/frame com posição, rotação, escala, opacidade, sombra, máscara/clip, grid/auto-layout, tipografia com medição real, autoFit e auditoria de overflow/sobreposição/corte/contraste. Informe scene (camadas editáveis) OU content (title/subtitle/body/cta/backgroundImage) + artDirectionId para gerar uma composição inicial de alta qualidade a partir da direção de arte. Salva nova versão e devolve sceneId + layoutAudit.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          sceneId: { type: "string", description: "Cena existente para criar nova versão." },
+          scene: { type: "object", description: "Documento squadia.scene.v1 com width, height, background, layers." },
+          artDirectionId: { type: "string" },
+          content: { type: "object", description: "Campos para composição inicial: title, subtitle, body, eyebrow, badge, cta, footer, backgroundImage (source), slideIndex, slideTotal." },
+          title: { type: "string" }, subtitle: { type: "string" }, body: { type: "string" }, eyebrow: { type: "string" }, badge: { type: "string" }, cta: { type: "string" }, footer: { type: "string" },
+          backgroundImage: sourceSchema,
+          width: { type: "number" }, height: { type: "number" }, aspect: { type: "string" },
+          name: { type: "string" }, sceneKey: { type: "string" },
+          brief: { type: ["object", "string"] }, segment: { type: "string" },
+          ...commonOutputProps,
+        },
+      },
+    },
+    {
+      name: TOOLS.sceneGet,
+      displayName: "Creative: obter cena",
+      description: "Retorna uma cena estruturada (camadas) e sua auditoria de layout por sceneId ou pela mais recente da issue/sceneKey.",
+      parametersSchema: { type: "object", properties: { sceneId: { type: "string" }, issueId: { type: "string" }, sceneKey: { type: "string" } } },
+    },
+    {
+      name: TOOLS.sceneList,
+      displayName: "Creative: listar cenas",
+      description: "Lista cenas versionadas da empresa (imagens e storyboards de vídeo) com versão, dimensões, artDirectionId e status de layout.",
+      parametersSchema: { type: "object", properties: { issueId: { type: "string" }, sceneKey: { type: "string" }, kind: { type: "string" }, limit: { type: "number" } } },
+    },
+    {
+      name: TOOLS.sceneAdapt,
+      displayName: "Creative: adaptar cena a outro formato",
+      description:
+        "Adaptação inteligente da cena para outra proporção (1:1, 4:5, 9:16, 16:9, 1.91:1, 3:4) ou dimensões: respeita âncoras/constraints, reflow de stacks, reescala tipográfica e autoFit, salva nova versão e retorna a auditoria de layout.",
+      parametersSchema: {
+        type: "object",
+        properties: { sceneId: { type: "string" }, aspect: { type: "string" }, width: { type: "number" }, height: { type: "number" } },
+        required: ["sceneId"],
+      },
+    },
+    {
+      name: TOOLS.sceneRender,
+      displayName: "Creative: renderizar cena",
+      description:
+        "Renderiza uma cena (sceneId ou scene inline) em PNG/JPEG/WebP/SVG com fontes licenciadas embarcadas, registra artefato versionado no Artifact Manager e, por padrão (review=true), executa a Revisão Visual (rubrica 0–100, limiar 85, sem falhas críticas) com evidências, causas e sugestões. Bloqueia renderização com erros críticos de layout salvo allowLayoutErrors=true.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          sceneId: { type: "string" }, scene: { type: "object" },
+          format: { type: "string", enum: ["png", "jpeg", "webp", "svg"] }, quality: { type: "number" },
+          review: { type: "boolean", description: "Executa Revisão Visual após renderizar (padrão true)." },
+          threshold: { type: "number" }, allowLayoutErrors: { type: "boolean" },
+          expectedText: { type: "array", items: { type: "string" } }, mandatoryElements: { type: "array", items: { type: "string" } },
+          forbiddenElements: { type: "array", items: { type: "string" } },
+          brief: { type: ["object", "string"] },
+          artDirectionId: { type: "string" }, visionProvider: { type: "string" }, authorizeSpend: { type: "boolean" },
+          slug: { type: "string" },
+          ...commonOutputProps,
+        },
+      },
+    },
+    {
+      name: TOOLS.generateAsset,
+      displayName: "Creative: gerar asset isolado",
+      description:
+        "Media Generation Engine: gera um ASSET isolado (fotografia/cena/fundo/ilustração), separado da composição final — sem texto, logo ou layout. Usa provedor externo configurado (OpenAI-compatível ou ComfyUI local/remoto), aceitando imagens reais do produto como referência para preservar características; provider=local gera fundo/padrão procedural gráfico (não fotorrealista). O asset é registrado no Artifact Manager para uso como camada de imagem em creative_scene_save/render.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          provider: { type: "string", description: "local (procedural) ou id do provedor configurado (openai/comfyui/...)." },
+          purpose: { type: "string", enum: ["hero", "background", "pattern", "texture", "backdrop", "product", "illustration", "supporting"] },
+          prompt: { type: "string" }, subject: { type: "string" }, product: { type: "string" }, offer: { type: "string" }, audience: { type: "string" },
+          channel: { type: "string" }, aspect: { type: "string" }, negativePrompt: { type: "string" },
+          artDirectionId: { type: "string" }, brief: { type: ["object", "string"] }, segment: { type: "string" }, tone: { type: "string" },
+          width: { type: "number" }, height: { type: "number" }, format: { type: "string", enum: ["png", "jpeg", "webp"] }, quality: { type: "number" },
+          productImages: { type: "array", items: sourceSchema, description: "Fotos reais do produto para preservar características." },
+          referenceImages: { type: "array", items: sourceSchema, description: "Referências visuais (moodboard/produto)." },
+          preserveProduct: { type: "boolean" }, procedural: { type: "boolean" },
+          authorizeSpend: { type: "boolean" },
+          slug: { type: "string" },
+          ...commonOutputProps,
+        },
+      },
+    },
+    {
+      name: TOOLS.editAsset,
+      displayName: "Creative: editar asset",
+      description:
+        "Edita um asset isolado: remove-background (local em fundo uniforme; provedor com IA para fundos complexos), replace-background (cor/gradiente/imagem ou provedor), inpaint (provedor + máscara + prompt), outpaint (extensão local ou provedor) e upscale (local Lanczos3; generativo quando suportado pelo provedor). Registra novo artefato versionado.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          source: sourceSchema, attachmentId: { type: "string" }, artifactId: { type: "string" }, filePath: { type: "string" },
+          operation: { type: "string", enum: ["remove-background", "replace-background", "inpaint", "outpaint", "upscale"] },
+          provider: { type: "string" }, prompt: { type: "string" },
+          mask: sourceSchema, width: { type: "number" }, height: { type: "number" },
+          background: {
+            type: "object",
+            properties: { mode: { type: "string", enum: ["solid", "gradient", "image"] }, color: { type: "string" }, colors: { type: "array", items: { type: "string" } }, image: sourceSchema },
+          },
+          backgroundImage: sourceSchema, color: { type: "string" }, tolerance: { type: "number" },
+          factor: { type: "number" }, sharpen: { type: "boolean" }, margins: { type: "object" },
+          top: { type: "number" }, right: { type: "number" }, bottom: { type: "number" }, left: { type: "number" },
+          blurFill: { type: "boolean" },
+          format: { type: "string", enum: ["png", "jpeg", "webp"] }, quality: { type: "number" },
+          authorizeSpend: { type: "boolean" }, slug: { type: "string" },
+          ...commonOutputProps,
+        },
+      },
+    },
+    {
+      name: TOOLS.visualReview,
+      displayName: "Creative: revisão de qualidade visual",
+      description:
+        "Visual Quality Engine: analisa o artefato RENDERIZADO (imagem/SVG/vídeo) e pontua 0–100: composição 25, elementos visuais 20, tipografia 15, marca 15, briefing 15, técnico 10. Aprovação em 85/100 sem falhas críticas (texto cortado/sobreposto/ilegível, imagem em branco, texto/elemento obrigatório ausente, distorção). Usa verificações determinísticas + scene graph, OCR e modelo multimodal somente quando um provedor de visão estiver configurado (declarado em methods). Retorna evidências, causas, sugestões de refinamento e persiste a revisão.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          source: sourceSchema, attachmentId: { type: "string" }, artifactId: { type: "string" }, filePath: { type: "string" },
+          sceneId: { type: "string" }, artDirectionId: { type: "string" },
+          brief: { type: ["object", "string"] },
+          expectedText: { type: "array", items: { type: "string" } }, forbiddenText: { type: "array", items: { type: "string" } },
+          mandatoryElements: { type: "array", items: { type: "string" } }, forbiddenElements: { type: "array", items: { type: "string" } },
+          expectedWidth: { type: "number" }, expectedHeight: { type: "number" }, expectedAspectRatio: { type: "number" },
+          threshold: { type: "number" }, visionProvider: { type: "string" }, authorizeSpend: { type: "boolean" },
+          format: { type: "string" }, segment: { type: "string" },
+        },
+      },
+    },
+    {
+      name: TOOLS.videoStoryboard,
+      displayName: "Creative: storyboard de vídeo",
+      description:
+        "Monta um storyboard cinematográfico estruturado (squadia.storyboard.v1) a partir de roteiro/briefing e direção de arte: beats (hook, contexto, solução, prova, CTA), textos em tela, narração sincronizada, durações, plano de câmera/enquadramento, transições, motion e legendas. Salva como timeline versionada para creative_render_video_timeline.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          artDirectionId: { type: "string" }, brief: { type: ["object", "string"] },
+          title: { type: "string" }, subtitle: { type: "string" }, cta: { type: "string" }, eyebrow: { type: "string" },
+          script: { type: "string" }, narrationScript: { type: "string" }, scenes: { type: "array", items: { type: "object" } },
+          width: { type: "number" }, height: { type: "number" }, fps: { type: "number" }, aspect: { type: "string" },
+          subtitles: { type: "boolean" }, voiceVolume: { type: "number" }, musicVolume: { type: "number" },
+          name: { type: "string" }, sceneKey: { type: "string" }, save: { type: "boolean" },
+          ...commonOutputProps,
+        },
+      },
+    },
+    {
+      name: TOOLS.renderVideoTimeline,
+      displayName: "Creative: renderizar vídeo em timeline",
+      description:
+        "Renderiza o storyboard/timeline em MP4/WebM usando o Scene Graph por frame (composição multicamadas, keyframes/easing, transições, motion), sincroniza narração/trilha (mix com ducking leve) e legendas (queimadas quando há cues + filtro subtitles, e sidecars SRT/VTT), registra artefatos e executa revisão visual de frames representativos (review=true por padrão). Informe storyboardId (salvo) ou storyboard inline ou briefing para gerar storyboard.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          storyboardId: { type: "string" }, storyboard: { type: "object" },
+          artDirectionId: { type: "string" }, brief: { type: ["object", "string"] }, script: { type: "string" }, narrationScript: { type: "string" },
+          title: { type: "string" }, subtitle: { type: "string" }, cta: { type: "string" }, eyebrow: { type: "string" },
+          width: { type: "number" }, height: { type: "number" }, fps: { type: "number" }, aspect: { type: "string" },
+          format: { type: "string", enum: ["mp4", "webm"] }, quality: { type: "string", enum: ["draft", "standard", "high"] },
+          videoCodec: { type: "string", enum: ["auto", "h264", "hevc", "vp9", "av1"] }, hardwareAcceleration: { type: "string", enum: ["auto", "none"] },
+          narration: sourceSchema, voiceover: sourceSchema, music: sourceSchema, musicSource: sourceSchema,
+          subtitles: { type: "boolean" }, review: { type: "boolean" }, threshold: { type: "number" },
+          expectedText: { type: "array", items: { type: "string" } }, forbiddenText: { type: "array", items: { type: "string" } },
+          visionProvider: { type: "string" }, authorizeSpend: { type: "boolean" },
+          slug: { type: "string" },
+          ...commonOutputProps,
         },
       },
     },

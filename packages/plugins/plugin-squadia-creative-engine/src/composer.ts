@@ -2,7 +2,10 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import sharp from "sharp";
 import { PDFDocument } from "pdf-lib";
+import type { ArtDirectionPlan } from "./art-direction.js";
 import { CreativeError } from "./errors.js";
+import { buildStarterScene } from "./scene-builder.js";
+import { prepareScene, renderSceneToImage, type SceneImageSource } from "./scene-graph.js";
 import {
   colorDistance,
   contrastRatio,
@@ -38,6 +41,8 @@ export interface ComposeImageInput {
   slideTotal?: number;
   seed?: string | number;
   quality?: number;
+  /** When provided, composes via the Art Direction + Scene Graph pipeline (2.0) instead of the legacy template compositor. */
+  artDirection?: ArtDirectionPlan | null;
 }
 
 export interface ComposedImage {
@@ -59,6 +64,11 @@ export interface ComposedImage {
     hasLogo: boolean;
     dominantHint: string;
     seed: string;
+    engine?: string;
+    artDirectionId?: string | null;
+    segment?: string;
+    conceptName?: string;
+    layoutAuditOk?: boolean;
   };
 }
 
@@ -191,6 +201,81 @@ export async function composeLocalImage(input: ComposeImageInput): Promise<Compo
   const format = (input.format ?? "png").toLowerCase() as ImageOutputFormat;
   if (!["png", "jpeg", "webp", "svg"].includes(format)) {
     throw new CreativeError("unsupported_image_format", `Formato de imagem não suportado: ${format}. Use png, jpeg, webp ou svg.`);
+  }
+  if (input.artDirection) {
+    const plan = input.artDirection;
+    const backgroundSource: SceneImageSource | undefined = input.backgroundImagePath ? { filePath: input.backgroundImagePath } : undefined;
+    const built = await buildStarterScene({
+      plan,
+      brand: input.brand,
+      width,
+      height,
+      name: plan.name,
+      content: {
+        title: input.title ?? undefined,
+        subtitle: input.subtitle ?? undefined,
+        body: input.body ?? undefined,
+        eyebrow: input.eyebrow ?? undefined,
+        badge: input.badge ?? undefined,
+        cta: input.cta ?? undefined,
+        footer: input.footer ?? undefined,
+        slideIndex: input.slideIndex,
+        slideTotal: input.slideTotal,
+        backgroundImage: backgroundSource,
+      },
+    });
+    const prep = await prepareScene(built.scene, {
+      theme: built.scene.theme,
+      resolveImage: async (source) => {
+        try {
+          if (source && typeof source === "object" && !Array.isArray(source)) {
+            const record = source as SceneImageSource;
+            if (record.filePath) {
+              const buffer = await readFile(record.filePath);
+              return { buffer };
+            }
+            if (record.dataBase64) return { buffer: Buffer.from(record.dataBase64, "base64") };
+          }
+          if (typeof source === "string") {
+            if (source.startsWith("data:")) return { buffer: Buffer.from(source.split(",")[1] ?? "", "base64") };
+            if (source.trim()) return { buffer: await readFile(source.trim()) };
+          }
+        } catch {
+          return null;
+        }
+        return null;
+      },
+    });
+    if (!prep.audit.ok) {
+      throw new CreativeError("scene_layout_invalid", `A composição art-directed tem problemas críticos de layout: ${prep.audit.issues.filter((i) => i.severity === "error").map((i) => i.message).slice(0, 3).join("; ")}`, { issues: prep.audit.issues.slice(0, 8) as unknown as Record<string, unknown>[] });
+    }
+    const rendered = await renderSceneToImage(prep, format, clampInt(input.quality, 30, 100, 90));
+    return {
+      buffer: rendered.buffer,
+      svg: rendered.svg,
+      format,
+      contentType: rendered.contentType,
+      width,
+      height,
+      layout: String(prep.scene.metadata?.layoutStyle ?? plan.composition.layoutStyle),
+      metadata: {
+        layout: String(prep.scene.metadata?.layoutStyle ?? plan.composition.layoutStyle),
+        templateSlug: input.template?.slug ?? null,
+        format,
+        width,
+        height,
+        paletteUsed: [plan.color.palette.primary, plan.color.palette.secondary, plan.color.palette.accent, plan.color.palette.background].filter((c) => normalizeHexColor(c)),
+        hasBackgroundImage: Boolean(input.backgroundImagePath),
+        hasLogo: Boolean(input.brand.logos.length),
+        dominantHint: plan.color.palette.primary,
+        seed: built.scene.metadata?.generatedBy ? String(input.seed ?? plan.seed) : plan.seed,
+        engine: "scene-graph-v1",
+        artDirectionId: plan.id ?? null,
+        segment: plan.segment,
+        conceptName: plan.conceptName,
+        layoutAuditOk: prep.audit.ok,
+      },
+    };
   }
   const layout = resolveLayout(input);
   const palette = input.brand.palette;
