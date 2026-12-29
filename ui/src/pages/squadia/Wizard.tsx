@@ -10,8 +10,10 @@ import {
 import { Button } from "@/components/ui/button";
 import { INPUT_CLS, LABEL_CLS } from "./constants";
 import type { SquadiaController } from "./useSquadia";
+import { useSquadiaText } from "@/i18n/squadia-text";
 
 export function Wizard({ squadia }: { squadia: SquadiaController }) {
+  const tr = useSquadiaText();
   const {
     wizardStep,
     setWizardStep,
@@ -41,14 +43,14 @@ export function Wizard({ squadia }: { squadia: SquadiaController }) {
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
         <div>
           <h2 className="text-lg font-semibold text-foreground">
-            Assistente Inicial da sua Agência (3 passos simples)
+            {tr("Assistente Inicial da sua Agência (3 passos simples)")}
           </h2>
           <p className="text-xs text-muted-foreground">
-            Sem jargão técnico. Você pode pular qualquer etapa opcional e voltar depois.
+            {tr("Sem jargão técnico. Você pode pular qualquer etapa opcional e voltar depois.")}
           </p>
         </div>
         <Button variant="ghost" size="sm" onClick={() => setWizardOpen(false)}>
-          Fechar wizard
+          {tr("Fechar wizard")}
         </Button>
       </div>
 
@@ -72,7 +74,7 @@ export function Wizard({ squadia }: { squadia: SquadiaController }) {
               }`}
             >
               <Icon className="size-4 shrink-0" />
-              <span>{item.label}</span>
+              <span>{tr(item.label)}</span>
             </button>
           );
         })}
@@ -82,85 +84,85 @@ export function Wizard({ squadia }: { squadia: SquadiaController }) {
         <form onSubmit={(e) => void handleSaveContext(e, true)} className="space-y-4">
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div>
-              <label className={LABEL_CLS}>Nome do negócio *</label>
+              <label className={LABEL_CLS}>{tr("Nome do negócio *")}</label>
               <input
                 className={INPUT_CLS}
                 required
                 value={bizForm.businessName}
                 onChange={(e) => setBizForm({ ...bizForm, businessName: e.target.value })}
-                placeholder="Ex: Clínica Sorriso"
+                placeholder={tr("Ex: Clínica Sorriso")}
               />
             </div>
             <div>
-              <label className={LABEL_CLS}>Segmento / o que vocês fazem</label>
+              <label className={LABEL_CLS}>{tr("Segmento / o que vocês fazem")}</label>
               <input
                 className={INPUT_CLS}
                 value={bizForm.segment}
                 onChange={(e) => setBizForm({ ...bizForm, segment: e.target.value })}
-                placeholder="Ex: Odontologia estética em São Paulo"
+                placeholder={tr("Ex: Odontologia estética em São Paulo")}
               />
             </div>
             <div>
-              <label className={LABEL_CLS}>Qual é o seu maior diferencial?</label>
+              <label className={LABEL_CLS}>{tr("Qual é o seu maior diferencial?")}</label>
               <input
                 className={INPUT_CLS}
                 value={bizForm.differential}
                 onChange={(e) => setBizForm({ ...bizForm, differential: e.target.value })}
-                placeholder="Ex: Avaliação 3D sem compromisso"
+                placeholder={tr("Ex: Avaliação 3D sem compromisso")}
               />
             </div>
             <div>
-              <label className={LABEL_CLS}>Tom de voz e meta de 90 dias</label>
+              <label className={LABEL_CLS}>{tr("Tom de voz e meta de 90 dias")}</label>
               <input
                 className={INPUT_CLS}
                 value={bizForm.goal90Days}
                 onChange={(e) => setBizForm({ ...bizForm, goal90Days: e.target.value })}
-                placeholder="Ex: Dobrar agendamentos pelo WhatsApp"
+                placeholder={tr("Ex: Dobrar agendamentos pelo WhatsApp")}
               />
             </div>
             <div>
-              <label className={LABEL_CLS}>Quem é o cliente ideal?</label>
+              <label className={LABEL_CLS}>{tr("Quem é o cliente ideal?")}</label>
               <input
                 className={INPUT_CLS}
                 value={bizForm.idealCustomer}
                 onChange={(e) => setBizForm({ ...bizForm, idealCustomer: e.target.value })}
-                placeholder="Ex: Adultos 28-55 anos que buscam implantes"
+                placeholder={tr("Ex: Adultos 28-55 anos que buscam implantes")}
               />
             </div>
             <div>
-              <label className={LABEL_CLS}>Principais dores (separe por ;)</label>
+              <label className={LABEL_CLS}>{tr("Principais dores (separe por ;)")}</label>
               <input
                 className={INPUT_CLS}
                 value={bizForm.painPoints}
                 onChange={(e) => setBizForm({ ...bizForm, painPoints: e.target.value })}
-                placeholder="Ex: Medo de dor; Pouco tempo; Preço confuso"
+                placeholder={tr("Ex: Medo de dor; Pouco tempo; Preço confuso")}
               />
             </div>
             <div>
-              <label className={LABEL_CLS}>Nome da oferta principal</label>
+              <label className={LABEL_CLS}>{tr("Nome da oferta principal")}</label>
               <input
                 className={INPUT_CLS}
                 value={bizForm.mainOfferName}
                 onChange={(e) => setBizForm({ ...bizForm, mainOfferName: e.target.value })}
-                placeholder="Ex: Avaliação Sorriso 3D"
+                placeholder={tr("Ex: Avaliação Sorriso 3D")}
               />
             </div>
             <div>
-              <label className={LABEL_CLS}>Preço / faixa de investimento</label>
+              <label className={LABEL_CLS}>{tr("Preço / faixa de investimento")}</label>
               <input
                 className={INPUT_CLS}
                 value={bizForm.mainOfferPrice}
                 onChange={(e) => setBizForm({ ...bizForm, mainOfferPrice: e.target.value })}
-                placeholder="Ex: R$ 190 abatível no tratamento"
+                placeholder={tr("Ex: R$ 190 abatível no tratamento")}
               />
             </div>
           </div>
           <div className="flex flex-wrap justify-end gap-2">
             <Button type="button" variant="outline" onClick={() => setWizardStep(2)}>
-              Pular por enquanto
+              {tr("Pular por enquanto")}
             </Button>
             <Button type="submit" disabled={savingContext}>
-              {savingContext ? "Salvando..." : "Salvar e continuar"}
+              {savingContext ? tr("Salvando...") : tr("Salvar e continuar")}
               <ArrowRight className="ml-1.5 size-4" />
             </Button>
           </div>
@@ -172,21 +174,21 @@ export function Wizard({ squadia }: { squadia: SquadiaController }) {
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div className="space-y-3 rounded-xl border border-border p-4">
               <div className="flex items-center justify-between">
-                <h3 className="text-sm font-semibold">Meta Ads &amp; Instagram</h3>
+                <h3 className="text-sm font-semibold">{tr("Meta Ads & Instagram")}</h3>
                 <span className="text-xs text-muted-foreground">
-                  {st?.metaConfigured ? "Conectado" : "Opcional"}
+                  {st?.metaConfigured ? tr("Conectado") : tr("Opcional")}
                 </span>
               </div>
               <input
                 className={INPUT_CLS}
                 type="password"
-                placeholder="Token de acesso Meta (EAA...)"
+                placeholder={tr("Token de acesso Meta (EAA...)")}
                 value={metaFields.accessToken}
                 onChange={(e) => setMetaFields({ ...metaFields, accessToken: e.target.value })}
               />
               <input
                 className={INPUT_CLS}
-                placeholder="ID da Conta de Anúncios (act_123...)"
+                placeholder={tr("ID da Conta de Anúncios (act_123...)")}
                 value={metaFields.adAccountId}
                 onChange={(e) => setMetaFields({ ...metaFields, adAccountId: e.target.value })}
               />
@@ -197,7 +199,7 @@ export function Wizard({ squadia }: { squadia: SquadiaController }) {
                   disabled={savingProvider === "meta"}
                   onClick={() => void handleSaveProvider("meta", metaFields)}
                 >
-                  {savingProvider === "meta" ? "Salvando..." : "Salvar"}
+                  {savingProvider === "meta" ? tr("Salvando...") : tr("Salvar")}
                 </Button>
                 <Button
                   type="button"
@@ -215,7 +217,7 @@ export function Wizard({ squadia }: { squadia: SquadiaController }) {
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-semibold">WhatsApp Business</h3>
                 <span className="text-xs text-muted-foreground">
-                  {st?.whatsappConfigured ? "Conectado" : "Opcional"}
+                  {st?.whatsappConfigured ? tr("Conectado") : tr("Opcional")}
                 </span>
               </div>
               <select
@@ -223,21 +225,21 @@ export function Wizard({ squadia }: { squadia: SquadiaController }) {
                 value={waProvider}
                 onChange={(e) => setWaProvider(e.target.value as "cloud_api" | "evolution")}
               >
-                <option value="cloud_api">Meta WhatsApp Cloud API</option>
-                <option value="evolution">Evolution API (QR Code)</option>
+                <option value="cloud_api">{tr("Meta WhatsApp Cloud API")}</option>
+                <option value="evolution">{tr("Evolution API (QR Code)")}</option>
               </select>
               {waProvider === "cloud_api" ? (
                 <>
                   <input
                     className={INPUT_CLS}
                     type="password"
-                    placeholder="Token WhatsApp Cloud API"
+                    placeholder={tr("Token WhatsApp Cloud API")}
                     value={waFields.accessToken}
                     onChange={(e) => setWaFields({ ...waFields, accessToken: e.target.value })}
                   />
                   <input
                     className={INPUT_CLS}
-                    placeholder="Phone Number ID"
+                    placeholder={tr("Phone Number ID")}
                     value={waFields.phoneNumberId}
                     onChange={(e) => setWaFields({ ...waFields, phoneNumberId: e.target.value })}
                   />
@@ -246,13 +248,13 @@ export function Wizard({ squadia }: { squadia: SquadiaController }) {
                 <>
                   <input
                     className={INPUT_CLS}
-                    placeholder="URL Evolution API"
+                    placeholder={tr("URL Evolution API")}
                     value={waFields.evolutionUrl}
                     onChange={(e) => setWaFields({ ...waFields, evolutionUrl: e.target.value })}
                   />
                   <input
                     className={INPUT_CLS}
-                    placeholder="Instância"
+                    placeholder={tr("Instância")}
                     value={waFields.evolutionInstance}
                     onChange={(e) =>
                       setWaFields({ ...waFields, evolutionInstance: e.target.value })
@@ -261,7 +263,7 @@ export function Wizard({ squadia }: { squadia: SquadiaController }) {
                   <input
                     className={INPUT_CLS}
                     type="password"
-                    placeholder="API Key Evolution"
+                    placeholder={tr("API Key Evolution")}
                     value={waFields.evolutionApiKey}
                     onChange={(e) =>
                       setWaFields({ ...waFields, evolutionApiKey: e.target.value })
@@ -278,7 +280,7 @@ export function Wizard({ squadia }: { squadia: SquadiaController }) {
                     void handleSaveProvider("whatsapp", { provider: waProvider, ...waFields })
                   }
                 >
-                  {savingProvider === "whatsapp" ? "Salvando..." : "Salvar"}
+                  {savingProvider === "whatsapp" ? tr("Salvando...") : tr("Salvar")}
                 </Button>
                 <Button
                   type="button"
@@ -294,10 +296,10 @@ export function Wizard({ squadia }: { squadia: SquadiaController }) {
           </div>
           <div className="flex justify-between">
             <Button type="button" variant="outline" onClick={() => setWizardStep(1)}>
-              Voltar
+              {tr("Voltar")}
             </Button>
             <Button type="button" onClick={() => setWizardStep(3)}>
-              Continuar
+              {tr("Continuar")}
               <ArrowRight className="ml-1.5 size-4" />
             </Button>
           </div>
@@ -316,9 +318,9 @@ export function Wizard({ squadia }: { squadia: SquadiaController }) {
               className="squadia-quick-card rounded-xl border bg-background p-4 text-left"
             >
               <Megaphone className="mb-2 size-5 text-[color:var(--squadia-cyan)]" />
-              <div className="text-sm font-semibold">Criar primeira campanha</div>
+              <div className="text-sm font-semibold">{tr("Criar primeira campanha")}</div>
               <p className="mt-1 text-xs text-muted-foreground">
-                Sempre criada em PAUSADO na Meta Ads para sua aprovação.
+                {tr("Sempre criada em PAUSADO na Meta Ads para sua aprovação.")}
               </p>
             </button>
             <button
@@ -327,9 +329,9 @@ export function Wizard({ squadia }: { squadia: SquadiaController }) {
               className="squadia-quick-card rounded-xl border bg-background p-4 text-left"
             >
               <MessageCircle className="mb-2 size-5 text-[color:var(--squadia-blue)]" />
-              <div className="text-sm font-semibold">Conversar com o CEO</div>
+              <div className="text-sm font-semibold">{tr("Conversar com o CEO")}</div>
               <p className="mt-1 text-xs text-muted-foreground">
-                Use o chat nativo da SquadIA com todos os 6 especialistas.
+                {tr("Use o chat nativo da SquadIA com todos os 6 especialistas.")}
               </p>
             </button>
             <button
@@ -338,19 +340,19 @@ export function Wizard({ squadia }: { squadia: SquadiaController }) {
               className="squadia-quick-card rounded-xl border bg-background p-4 text-left"
             >
               <Plug className="mb-2 size-5 text-[color:var(--squadia-violet)]" />
-              <div className="text-sm font-semibold">Explorar plugins e integrações</div>
+              <div className="text-sm font-semibold">{tr("Explorar plugins e integrações")}</div>
               <p className="mt-1 text-xs text-muted-foreground">
-                Adicione Slack, HubSpot, Notion, Google Sheets e +100 integrações.
+                {tr("Adicione Slack, HubSpot, Notion, Google Sheets e +100 integrações.")}
               </p>
             </button>
           </div>
           <div className="flex justify-between">
             <Button type="button" variant="outline" onClick={() => setWizardStep(2)}>
-              Voltar
+              {tr("Voltar")}
             </Button>
             <Button type="button" onClick={() => setWizardOpen(false)}>
               <CheckCircle2 className="mr-1.5 size-4" />
-              Abrir minha Agência
+              {tr("Abrir minha Agência")}
             </Button>
           </div>
         </div>

@@ -2,6 +2,7 @@ import type { LeadStatus } from "@/api/squadia";
 import { Button } from "@/components/ui/button";
 import { CARD_CLS, INPUT_CLS, LABEL_CLS } from "./constants";
 import type { SquadiaController } from "./useSquadia";
+import { useSquadiaText } from "@/i18n/squadia-text";
 
 const LEAD_STATUS_OPTIONS: Array<{ value: LeadStatus; label: string }> = [
   { value: "novo", label: "Novo" },
@@ -12,6 +13,7 @@ const LEAD_STATUS_OPTIONS: Array<{ value: LeadStatus; label: string }> = [
 ];
 
 export function WhatsAppTab({ squadia }: { squadia: SquadiaController }) {
+  const tr = useSquadiaText();
   const {
     waTo,
     setWaTo,
@@ -35,9 +37,9 @@ export function WhatsAppTab({ squadia }: { squadia: SquadiaController }) {
     <div className="space-y-6">
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <form onSubmit={(e) => void handleSendWhatsApp(e)} className={`${CARD_CLS} space-y-3`}>
-          <h2 className="text-base font-semibold">Enviar Mensagem no WhatsApp</h2>
+          <h2 className="text-base font-semibold">{tr("Enviar Mensagem no WhatsApp")}</h2>
           <div>
-            <label className={LABEL_CLS}>Número com DDD</label>
+            <label className={LABEL_CLS}>{tr("Número com DDD")}</label>
             <input
               className={INPUT_CLS}
               required
@@ -54,22 +56,22 @@ export function WhatsAppTab({ squadia }: { squadia: SquadiaController }) {
                 onClick={() => applyWhatsAppPreset(key)}
                 className="squadia-brand-pill rounded-full px-2.5 py-1 text-xs font-medium"
               >
-                {key === "boas-vindas" ? "Boas-vindas" : `Follow-up ${key.toUpperCase()}`}
+                {key === "boas-vindas" ? tr("Boas-vindas") : `Follow-up ${key.toUpperCase()}`}
               </button>
             ))}
           </div>
           <div>
-            <label className={LABEL_CLS}>Mensagem</label>
+            <label className={LABEL_CLS}>{tr("Mensagem")}</label>
             <textarea
               className={INPUT_CLS}
               rows={4}
               value={waMessage}
               onChange={(e) => setWaMessage(e.target.value)}
-              placeholder="Digite sua mensagem..."
+              placeholder={tr("Digite sua mensagem...")}
             />
           </div>
           <div>
-            <label className={LABEL_CLS}>Template aprovado Meta (opcional)</label>
+            <label className={LABEL_CLS}>{tr("Template aprovado Meta (opcional)")}</label>
             <input
               className={INPUT_CLS}
               placeholder="hello_world"
@@ -77,19 +79,19 @@ export function WhatsAppTab({ squadia }: { squadia: SquadiaController }) {
               onChange={(e) => setWaTemplate(e.target.value)}
             />
           </div>
-          <Button type="submit">Enviar pelo WhatsApp</Button>
+          <Button type="submit">{tr("Enviar pelo WhatsApp")}</Button>
         </form>
 
         <div className={`${CARD_CLS} space-y-3`}>
           <div className="flex items-center justify-between">
-            <h2 className="text-base font-semibold">Templates Aprovados (Cloud API)</h2>
+            <h2 className="text-base font-semibold">{tr("Templates Aprovados (Cloud API)")}</h2>
             <Button variant="outline" size="sm" onClick={() => void handleLoadTemplates()}>
-              Carregar
+              {tr("Carregar")}
             </Button>
           </div>
           {waTemplates.length === 0 ? (
             <p className="text-xs text-muted-foreground">
-              Configure o WABA ID em Conexões para listar os templates aprovados da Meta.
+              {tr("Configure o WABA ID em Conexões para listar os templates aprovados da Meta.")}
             </p>
           ) : (
             <ul className="space-y-2 text-xs">
@@ -108,23 +110,23 @@ export function WhatsAppTab({ squadia }: { squadia: SquadiaController }) {
 
       <div className={CARD_CLS}>
         <div className="mb-3">
-          <h2 className="text-base font-semibold">Leads &amp; CRM</h2>
+          <h2 className="text-base font-semibold">{tr("Leads & CRM")}</h2>
           <p className="text-xs text-muted-foreground">
-            Adicione leads manualmente ou receba automaticamente pelo webhook configurado em Conexões &amp; Negócio.
+            {tr("Adicione leads manualmente ou receba automaticamente pelo webhook configurado em Conexões & Negócio.")}
           </p>
         </div>
         <form onSubmit={(e) => void handleCreateLead(e)} className="mb-4 grid grid-cols-1 gap-2 md:grid-cols-5 md:items-end">
           <div>
-            <label className={LABEL_CLS}>Nome</label>
+            <label className={LABEL_CLS}>{tr("Nome")}</label>
             <input
               className={INPUT_CLS}
-              placeholder="Nome do lead"
+              placeholder={tr("Nome do lead")}
               value={leadForm.name}
               onChange={(e) => setLeadForm({ ...leadForm, name: e.target.value })}
             />
           </div>
           <div>
-            <label className={LABEL_CLS}>WhatsApp</label>
+            <label className={LABEL_CLS}>{tr("WhatsApp")}</label>
             <input
               className={INPUT_CLS}
               placeholder="(11) 99999-8888"
@@ -133,7 +135,7 @@ export function WhatsAppTab({ squadia }: { squadia: SquadiaController }) {
             />
           </div>
           <div>
-            <label className={LABEL_CLS}>E-mail</label>
+            <label className={LABEL_CLS}>{tr("E-mail")}</label>
             <input
               className={INPUT_CLS}
               type="email"
@@ -143,31 +145,31 @@ export function WhatsAppTab({ squadia }: { squadia: SquadiaController }) {
             />
           </div>
           <div>
-            <label className={LABEL_CLS}>Mensagem / interesse</label>
+            <label className={LABEL_CLS}>{tr("Mensagem / interesse")}</label>
             <input
               className={INPUT_CLS}
-              placeholder="Quer saber sobre..."
+              placeholder={tr("Quer saber sobre...")}
               value={leadForm.message}
               onChange={(e) => setLeadForm({ ...leadForm, message: e.target.value })}
             />
           </div>
           <Button type="submit" disabled={savingLead}>
-            {savingLead ? "Salvando..." : "Adicionar lead"}
+            {savingLead ? tr("Salvando...") : tr("Adicionar lead")}
           </Button>
         </form>
 
         {leads.length === 0 ? (
-          <p className="text-xs text-muted-foreground">Nenhum lead cadastrado ainda.</p>
+          <p className="text-xs text-muted-foreground">{tr("Nenhum lead cadastrado ainda.")}</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead className="border-b border-border text-xs text-muted-foreground">
                 <tr>
-                  <th className="py-2 pr-3">Lead</th>
-                  <th className="py-2 pr-3">Contato</th>
-                  <th className="py-2 pr-3">Origem</th>
-                  <th className="py-2 pr-3">Recebido</th>
-                  <th className="py-2">Status</th>
+                  <th className="py-2 pr-3">{tr("Lead")}</th>
+                  <th className="py-2 pr-3">{tr("Contato")}</th>
+                  <th className="py-2 pr-3">{tr("Origem")}</th>
+                  <th className="py-2 pr-3">{tr("Recebido")}</th>
+                  <th className="py-2">{tr("Status")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -198,7 +200,7 @@ export function WhatsAppTab({ squadia }: { squadia: SquadiaController }) {
                       >
                         {LEAD_STATUS_OPTIONS.map((opt) => (
                           <option key={opt.value} value={opt.value}>
-                            {opt.label}
+                            {tr(opt.label)}
                           </option>
                         ))}
                       </select>

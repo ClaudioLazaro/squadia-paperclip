@@ -27,11 +27,13 @@ import { isUuidLike, type Issue } from "@paperclipai/shared";
 import { afterVisibleConversationPaint, OnboardingWelcomeContext, rememberOnboardingWelcome, seenOnboardingWelcome } from "@/lib/onboarding-chat";
 import { captureOnboardingStepFailed } from "@/lib/analytics/onboarding-analytics";
 import { Button } from "@/components/ui/button";
+import { useTranslation } from "@/i18n";
 
 const AGENT_CHAT_STALE_TIME_MS = 30_000;
 const AGENT_CHAT_BY_REF_GC_TIME_MS = 60_000;
 
 export function AgentChat() {
+  const { t } = useTranslation();
   const { agentRef = "", companyPrefix } = useParams<{ agentRef: string; companyPrefix?: string }>();
   const { selectedCompanyId, companies } = useCompany();
   const routeCompanyId = companyPrefix
@@ -350,7 +352,7 @@ export function AgentChat() {
       }).catch(error => {
         if (!cancelled) {
           captureOnboardingStepFailed({ step: "launch", reason: "greeting_failed" });
-          setGreetingError(error instanceof Error ? error.message : "The welcome could not start.");
+          setGreetingError(error instanceof Error ? error.message : t("chat.welcomeError"));
         }
       });
     });
@@ -416,7 +418,7 @@ export function AgentChat() {
     || chatView.kind === "reconnecting" || (!rosterAgent && historyView.kind === "reconnecting");
   if (!canRenderEarly && (!loaded || agents.isPending || session.isPending || (historyAgent.isFetching && !agent) || reconnecting))
     return (
-      <p className="text-sm text-muted-foreground">Loading conversation…</p>
+      <p className="text-sm text-muted-foreground">{t("chat.loadingConversation")}</p>
     );
   const failed = [agentsView, chatView, ...(rosterAgent ? [] : [historyView])].find((view) => view.kind === "error");
   if (failed)
@@ -430,16 +432,16 @@ export function AgentChat() {
       />
     );
   if (!effectiveAgent)
-    return <p className="text-sm text-destructive">Agent not found.</p>;
+    return <p className="text-sm text-destructive">{t("chat.agentNotFound")}</p>;
   if (!canRenderEarly && chat.isPending)
     return (
-      <p className="text-sm text-muted-foreground">Loading conversation…</p>
+      <p className="text-sm text-muted-foreground">{t("chat.loadingConversation")}</p>
     );
   return (
     <>
       {greetingError && <div role="alert" className="flex items-center gap-2 text-sm text-destructive">
         <span>{greetingError}</span>
-        <Button variant="outline" size="sm" onClick={() => setGreetingAttempt(attempt => attempt + 1)}>Retry welcome</Button>
+        <Button variant="outline" size="sm" onClick={() => setGreetingAttempt(attempt => attempt + 1)}>{t("chat.retryWelcome")}</Button>
       </div>}
       <OnboardingWelcomeContext.Provider value={welcomeIssueId ? {
         runId: welcomeRun?.issueId === welcomeIssueId ? welcomeRun.runId : null,

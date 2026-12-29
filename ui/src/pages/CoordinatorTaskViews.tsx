@@ -1,4 +1,5 @@
 import { lazy, startTransition, Suspense, useCallback, useEffect, useState } from "react";
+import { useTranslation } from "@/i18n";
 import { useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { PageSkeleton } from "@/components/PageSkeleton";
@@ -27,6 +28,7 @@ function loadView(key: string, userId: string | null): TaskViewKey {
 }
 
 export function CoordinatorTaskViews() {
+  const { t } = useTranslation();
   const queryClient = useQueryClient();
   const { selectedCompanyId } = useCompany();
   const { userId, loaded } = useCoordinatorWorkspaceEnabled();
@@ -67,9 +69,9 @@ export function CoordinatorTaskViews() {
       </Suspense>
     );
   }
-  return <section className="coordinator-task-list" aria-label="Tasks"><Inbox
+  return <section className="coordinator-task-list" aria-label={t("tasks.title")}><Inbox
     tab={definition.inboxTab}
-    surfaceLabel="Tasks"
-    toolbarContext={<div className="flex min-w-0 items-center gap-2">{views}<Button variant="outline" size="sm" onClick={() => openNewIssue()}><Plus className="size-4" />New Task</Button></div>}
+    surfaceLabel={t("tasks.title")}
+    toolbarContext={<div className="flex min-w-0 items-center gap-2">{views}<Button variant="outline" size="sm" onClick={() => openNewIssue()}><Plus className="size-4" />{t("tasks.newTask")}</Button></div>}
   /></section>;
 }

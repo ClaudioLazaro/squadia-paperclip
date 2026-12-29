@@ -1,4 +1,5 @@
 import { createUuid } from "@/lib/uuid";
+import { useTranslation } from "@/i18n";
 import { useCurrentAccountGuard } from "@/hooks/useAccountBoundMutation";
 import { ComposerFileDropTarget } from "./ComposerFileDropTarget";
 import { ComposerStopButton } from "./ComposerStopButton";
@@ -464,6 +465,7 @@ export function TaskChatComposer({
   onRunnerGoalCommand,
   onRunnerGoalReassign,
 }: TaskChatComposerProps) {
+  const { t } = useTranslation();
   const streamlined = useStreamlinedTaskChatPresentation();
   const submitKey = useComposerSubmitKey({ mobile });
   const stopControl = useComposerStop(onStop, stopPending, confirmedStoppedRunIds);

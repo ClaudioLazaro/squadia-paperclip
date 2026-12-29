@@ -1,6 +1,7 @@
 import { Button } from "@/components/ui/button";
 import { CARD_CLS } from "./constants";
 import type { SquadiaController } from "./useSquadia";
+import { useSquadiaText } from "@/i18n/squadia-text";
 
 function formatUptime(seconds: number): string {
   const h = Math.floor(seconds / 3600);
@@ -12,47 +13,48 @@ function formatUptime(seconds: number): string {
 }
 
 export function DiagnosticsCard({ squadia }: { squadia: SquadiaController }) {
+  const tr = useSquadiaText();
   const { diagnostics, loadingDiagnostics, loadDiagnostics } = squadia;
 
   return (
     <section className={CARD_CLS}>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-base font-semibold">Diagnóstico do Aplicativo</h2>
+          <h2 className="text-base font-semibold">{tr("Diagnóstico do Aplicativo")}</h2>
           <p className="text-xs text-muted-foreground">
-            Versão, caminhos de dados, cifragem de segredos, erros recentes e trilha de auditoria.
+            {tr("Versão, caminhos de dados, cifragem de segredos, erros recentes e trilha de auditoria.")}
           </p>
         </div>
         <Button variant="outline" size="sm" disabled={loadingDiagnostics} onClick={() => void loadDiagnostics()}>
-          {loadingDiagnostics ? "Carregando..." : "Atualizar diagnóstico"}
+          {loadingDiagnostics ? tr("Carregando...") : tr("Atualizar diagnóstico")}
         </Button>
       </div>
 
       {!diagnostics ? (
         <p className="text-xs text-muted-foreground">
-          Clique em "Atualizar diagnóstico" para carregar as informações técnicas.
+          {tr('Clique em "Atualizar diagnóstico" para carregar as informações técnicas.')}
         </p>
       ) : (
         <div className="space-y-4 text-xs">
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
             <div className="rounded-lg border border-border/60 p-3">
-              <div className="text-muted-foreground">Versão / Node</div>
+              <div className="text-muted-foreground">{tr("Versão / Node")}</div>
               <div className="mt-0.5 font-medium">
                 {diagnostics.app.version} · {diagnostics.app.node}
               </div>
             </div>
             <div className="rounded-lg border border-border/60 p-3">
-              <div className="text-muted-foreground">Tempo no ar</div>
+              <div className="text-muted-foreground">{tr("Tempo no ar")}</div>
               <div className="mt-0.5 font-medium">{formatUptime(diagnostics.app.uptimeSeconds)}</div>
             </div>
             <div className="rounded-lg border border-border/60 p-3">
-              <div className="text-muted-foreground">Segredos cifrados em disco</div>
+              <div className="text-muted-foreground">{tr("Segredos cifrados em disco")}</div>
               <div className="mt-0.5 font-medium">
                 {diagnostics.app.encryptionEnabled ? "Sim (AES-256-GCM)" : "Não (defina a chave mestra)"}
               </div>
             </div>
             <div className="rounded-lg border border-border/60 p-3">
-              <div className="text-muted-foreground">Leads · Agendamentos · Relatórios</div>
+              <div className="text-muted-foreground">{tr("Leads · Agendamentos · Relatórios")}</div>
               <div className="mt-0.5 font-medium">
                 {diagnostics.counts.leads} · {diagnostics.counts.schedules} · {diagnostics.counts.reports}
               </div>
@@ -60,16 +62,16 @@ export function DiagnosticsCard({ squadia }: { squadia: SquadiaController }) {
           </div>
 
           <div className="space-y-1">
-            <div className="text-muted-foreground">Diretório de dados</div>
+            <div className="text-muted-foreground">{tr("Diretório de dados")}</div>
             <code className="block break-all rounded-lg bg-muted px-2 py-1">{diagnostics.app.dataDir}</code>
-            <div className="text-muted-foreground">Diretório de contexto</div>
+            <div className="text-muted-foreground">{tr("Diretório de contexto")}</div>
             <code className="block break-all rounded-lg bg-muted px-2 py-1">{diagnostics.app.contextDir}</code>
           </div>
 
           <div>
-            <h3 className="mb-1 font-semibold">Erros recentes</h3>
+            <h3 className="mb-1 font-semibold">{tr("Erros recentes")}</h3>
             {diagnostics.recentErrors.length === 0 ? (
-              <p className="text-muted-foreground">Nenhum erro registrado desde o início do servidor.</p>
+              <p className="text-muted-foreground">{tr("Nenhum erro registrado desde o início do servidor.")}</p>
             ) : (
               <ul className="space-y-1">
                 {diagnostics.recentErrors.slice(-8).reverse().map((err, idx) => (
@@ -85,9 +87,9 @@ export function DiagnosticsCard({ squadia }: { squadia: SquadiaController }) {
           </div>
 
           <div>
-            <h3 className="mb-1 font-semibold">Últimas ações (auditoria)</h3>
+            <h3 className="mb-1 font-semibold">{tr("Últimas ações (auditoria)")}</h3>
             {diagnostics.recentAudit.length === 0 ? (
-              <p className="text-muted-foreground">Nenhuma ação registrada ainda.</p>
+              <p className="text-muted-foreground">{tr("Nenhuma ação registrada ainda.")}</p>
             ) : (
               <ul className="space-y-1">
                 {diagnostics.recentAudit.slice(0, 10).map((entry, idx) => (

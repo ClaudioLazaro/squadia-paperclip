@@ -6,6 +6,7 @@ import { TodayTab } from "./TodayTab";
 import { WhatsAppTab } from "./WhatsAppTab";
 import { Wizard } from "./Wizard";
 import { useSquadia } from "./useSquadia";
+import { useSquadiaText } from "@/i18n/squadia-text";
 
 const TABS = [
   { id: "hoje" as const, label: "Hoje na Agência" },
@@ -15,6 +16,7 @@ const TABS = [
 ];
 
 export function SquadiaAgency() {
+  const tr = useSquadiaText();
   const squadia = useSquadia();
   const { loading, navigate, bizForm, wizardOpen, setWizardOpen, setWizardStep, tab, setTab, notice } =
     squadia;
@@ -22,7 +24,7 @@ export function SquadiaAgency() {
   if (loading) {
     return (
       <div className="mx-auto max-w-5xl p-8 text-sm text-muted-foreground">
-        Carregando sua Agência SquadIA...
+        {tr("Carregando sua Agência SquadIA...")}
       </div>
     );
   }
@@ -33,13 +35,13 @@ export function SquadiaAgency() {
         <div>
           <div className="squadia-brand-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-semibold tracking-[0.12em]">
             <Sparkles className="size-3.5" />
-            AGÊNCIA DE INTELIGÊNCIA OPERACIONAL
+            {tr("AGÊNCIA DE INTELIGÊNCIA OPERACIONAL")}
           </div>
           <h1 className="mt-2 text-2xl font-bold tracking-tight text-foreground">
-            {bizForm.businessName ? `Agência SquadIA — ${bizForm.businessName}` : "Agência SquadIA"}
+            {bizForm.businessName ? `${tr("Agência SquadIA")} — ${bizForm.businessName}` : tr("Agência SquadIA")}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Configure seu negócio, conecte Meta Ads / WhatsApp / Stack e use todo o poder da plataforma sem complicação.
+            {tr("Configure seu negócio, conecte Meta Ads / WhatsApp / Stack e use todo o poder da plataforma sem complicação.")}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -52,15 +54,15 @@ export function SquadiaAgency() {
             }}
           >
             <Wand2 className="mr-1.5 size-4" />
-            Wizard Guiado
+            {tr("Wizard Guiado")}
           </Button>
           <Button variant="outline" size="sm" onClick={() => navigate("/apps")}>
             <Plug className="mr-1.5 size-4" />
-            Plugins e Integrações
+            {tr("Plugins e Integrações")}
           </Button>
           <Button size="sm" onClick={() => navigate("/chats")}>
             <MessageCircle className="mr-1.5 size-4" />
-            Falar com o Time
+            {tr("Falar com o Time")}
           </Button>
         </div>
       </header>
@@ -94,7 +96,7 @@ export function SquadiaAgency() {
                 : "border border-border bg-card text-muted-foreground hover:border-[color:var(--squadia-blue)] hover:text-foreground"
             }`}
           >
-            {item.label}
+            {tr(item.label)}
           </button>
         ))}
       </nav>

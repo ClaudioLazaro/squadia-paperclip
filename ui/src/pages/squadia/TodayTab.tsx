@@ -2,8 +2,10 @@ import { FileBarChart, Plug, Repeat, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CARD_CLS, QUICK_PLAYBOOKS, SPECIALISTS, formatBRL } from "./constants";
 import type { SquadiaController } from "./useSquadia";
+import { useSquadiaText } from "@/i18n/squadia-text";
 
 export function TodayTab({ squadia }: { squadia: SquadiaController }) {
+  const tr = useSquadiaText();
   const {
     navigate,
     state,
@@ -20,41 +22,41 @@ export function TodayTab({ squadia }: { squadia: SquadiaController }) {
     <div className="space-y-6">
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className={CARD_CLS}>
-          <div className="text-xs text-muted-foreground">Gasto Meta Ads ({metaPeriod})</div>
+          <div className="text-xs text-muted-foreground">{tr("Gasto Meta Ads")} ({metaPeriod})</div>
           <div className="squadia-metric-cyan mt-1 text-2xl font-bold">
             {metaInsights ? formatBRL(metaInsights.spend) : "—"}
           </div>
           <div className="text-xs text-muted-foreground">
-            {metaInsights ? `${metaInsights.impressions} impressões` : "Conecte a Meta"}
+            {metaInsights ? tr("{count} impressões", { count: metaInsights.impressions }) : tr("Conecte a Meta")}
           </div>
         </div>
         <div className={CARD_CLS}>
-          <div className="text-xs text-muted-foreground">Cliques &amp; CTR</div>
+          <div className="text-xs text-muted-foreground">{tr("Cliques & CTR")}</div>
           <div className="squadia-metric-blue mt-1 text-2xl font-bold">{metaInsights ? metaInsights.clicks : "—"}</div>
           <div className="text-xs text-muted-foreground">
-            {metaInsights ? `CTR ${metaInsights.ctr.toFixed(2)}%` : "Métrica ao vivo"}
+            {metaInsights ? `CTR ${metaInsights.ctr.toFixed(2)}%` : tr("Métrica ao vivo")}
           </div>
         </div>
         <div className={CARD_CLS}>
-          <div className="text-xs text-muted-foreground">Leads / Conversas</div>
+          <div className="text-xs text-muted-foreground">{tr("Leads / Conversas")}</div>
           <div className="squadia-metric-violet mt-1 text-2xl font-bold">{metaInsights ? metaInsights.leads : "—"}</div>
           <div className="text-xs text-muted-foreground">
             {metaInsights && metaInsights.leads > 0
               ? `CPL ${formatBRL(metaInsights.cpl)}`
-              : "Custo por lead"}
+              : tr("Custo por lead")}
           </div>
         </div>
         <div className={CARD_CLS}>
-          <div className="text-xs text-muted-foreground">Canais Conectados</div>
+          <div className="text-xs text-muted-foreground">{tr("Canais Conectados")}</div>
           <div className="squadia-metric-cyan mt-1 text-2xl font-bold">
             {st ? `${st.connectedCount} / ${st.totalCount}` : "0 / 5"}
           </div>
-          <div className="text-xs text-muted-foreground">Meta, WhatsApp, Ads, GA4 e CRM</div>
+          <div className="text-xs text-muted-foreground">{tr("Meta, WhatsApp, Ads, GA4 e CRM")}</div>
         </div>
       </div>
 
       <section className="space-y-3">
-        <h2 className="text-base font-semibold">Seu Time de Especialistas</h2>
+        <h2 className="text-base font-semibold">{tr("Seu Time de Especialistas")}</h2>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {SPECIALISTS.map((sp) => (
             <article key={sp.slug} className={`${CARD_CLS} flex flex-col justify-between gap-3`}>
@@ -64,11 +66,11 @@ export function TodayTab({ squadia }: { squadia: SquadiaController }) {
                     <img src={sp.icon} alt="" />
                   </div>
                   <div className="min-w-0">
-                    <div className="truncate text-sm font-semibold">{sp.name}</div>
-                    <div className="text-xs text-muted-foreground">{sp.subtitle}</div>
+                    <div className="truncate text-sm font-semibold">{tr(sp.name)}</div>
+                    <div className="text-xs text-muted-foreground">{tr(sp.subtitle)}</div>
                   </div>
                 </div>
-                <p className="text-xs text-muted-foreground">{sp.desc}</p>
+                <p className="text-xs text-muted-foreground">{tr(sp.desc)}</p>
               </div>
               <div className="flex gap-2">
                 <Button
@@ -77,7 +79,7 @@ export function TodayTab({ squadia }: { squadia: SquadiaController }) {
                   className="flex-1"
                   onClick={() => navigate("/chats")}
                 >
-                  Chat
+                  {tr("Chat")}
                 </Button>
                 <Button
                   size="sm"
@@ -90,7 +92,7 @@ export function TodayTab({ squadia }: { squadia: SquadiaController }) {
                     )
                   }
                 >
-                  Pedir
+                  {tr("Pedir")}
                 </Button>
               </div>
             </article>
@@ -100,7 +102,7 @@ export function TodayTab({ squadia }: { squadia: SquadiaController }) {
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <div className={`${CARD_CLS} lg:col-span-2`}>
-          <h2 className="mb-3 text-base font-semibold">Ações Rápidas de 1 Clique</h2>
+          <h2 className="mb-3 text-base font-semibold">{tr("Ações Rápidas de 1 Clique")}</h2>
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             {QUICK_PLAYBOOKS.map((pb) => (
               <button
@@ -109,8 +111,8 @@ export function TodayTab({ squadia }: { squadia: SquadiaController }) {
                 onClick={() => void handleDispatchPlaybook(pb.title, pb.desc, pb.agentRole)}
                 className="squadia-quick-card rounded-xl border bg-card p-3.5 text-left"
               >
-                <div className="text-sm font-semibold">{pb.title}</div>
-                <div className="text-xs text-muted-foreground">{pb.subtitle}</div>
+                <div className="text-sm font-semibold">{tr(pb.title)}</div>
+                <div className="text-xs text-muted-foreground">{tr(pb.subtitle)}</div>
               </button>
             ))}
           </div>
@@ -118,23 +120,23 @@ export function TodayTab({ squadia }: { squadia: SquadiaController }) {
 
         <div className={`${CARD_CLS} flex flex-col justify-between gap-4`}>
           <div className="space-y-2">
-            <h2 className="text-base font-semibold">Todo o poder da plataforma</h2>
+            <h2 className="text-base font-semibold">{tr("Todo o poder da plataforma")}</h2>
             <p className="text-xs text-muted-foreground">
-              Sua jornada guiada vive aqui, e todos os recursos avançados da SquadIA estão a 1 clique:
+              {tr("Sua jornada guiada vive aqui, e todos os recursos avançados da SquadIA estão a 1 clique:")}
             </p>
           </div>
           <div className="flex flex-col gap-2">
             <Button variant="outline" size="sm" onClick={() => navigate("/apps")}>
               <Plug className="mr-1.5 size-4" />
-              Catálogo de Plugins
+              {tr("Catálogo de Plugins")}
             </Button>
             <Button variant="outline" size="sm" onClick={() => navigate("/routines")}>
               <Repeat className="mr-1.5 size-4" />
-              Rotinas Automáticas
+              {tr("Rotinas Automáticas")}
             </Button>
             <Button variant="outline" size="sm" onClick={() => navigate("/skills")}>
               <Sparkles className="mr-1.5 size-4" />
-              Skills Instaladas
+              {tr("Skills Instaladas")}
             </Button>
           </div>
         </div>
@@ -143,19 +145,19 @@ export function TodayTab({ squadia }: { squadia: SquadiaController }) {
       <section className={CARD_CLS}>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-base font-semibold">Relatórios de Resultados</h2>
+            <h2 className="text-base font-semibold">{tr("Relatórios de Resultados")}</h2>
             <p className="text-xs text-muted-foreground">
-              Gera um resumo com Meta Ads e GA4 (quando conectados) e guarda um snapshot no histórico.
+              {tr("Gera um resumo com Meta Ads e GA4 (quando conectados) e guarda um snapshot no histórico.")}
             </p>
           </div>
           <Button size="sm" disabled={generatingReport} onClick={() => void handleGenerateReport()}>
             <FileBarChart className="mr-1.5 size-4" />
-            {generatingReport ? "Gerando..." : "Gerar relatório agora"}
+            {generatingReport ? tr("Gerando...") : tr("Gerar relatório agora")}
           </Button>
         </div>
         {reports.length === 0 ? (
           <p className="text-xs text-muted-foreground">
-            Nenhum relatório gerado ainda. Conecte Meta Ads ou GA4 e clique em "Gerar relatório agora".
+            {tr('Nenhum relatório gerado ainda. Conecte Meta Ads ou GA4 e clique em "Gerar relatório agora".')}
           </p>
         ) : (
           <ul className="space-y-3">

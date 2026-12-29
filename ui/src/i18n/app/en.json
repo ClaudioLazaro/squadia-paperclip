@@ -1,0 +1,183 @@
+{
+  "nav": {
+    "newTask": "New task",
+    "agency": "SquadIA Agency",
+    "chat": "Chat",
+    "tasks": "Tasks",
+    "inbox": "Inbox",
+    "search": "Search",
+    "dashboard": "Dashboard",
+    "projects": "Projects",
+    "routines": "Routines",
+    "artifacts": "Artifacts",
+    "databases": "Databases",
+    "agents": "Agents",
+    "skills": "Skills",
+    "plugins": "Plugins",
+    "audit": "Audit",
+    "settings": "Settings",
+    "recents": "Recents",
+    "showMore": "Show more",
+    "globalSearch": "Global search",
+    "globalSearchHint": "Search tasks, agents, projects",
+    "workspacePages": "Workspace pages",
+    "connectApps": "Connect apps",
+    "sidebarNav": "Workspace navigation",
+    "sidebarScrollRegion": "Sidebar shortcuts and recents",
+    "pin": "Pin {{label}}",
+    "pinTooltip": "Pin {{label}} to sidebar",
+    "unpin": "Unpin {{label}}",
+    "unpinTooltip": "Unpin {{label}} from sidebar",
+    "reorderPinned": "Reorder pinned {{label}}",
+    "newProject": "New project"
+  },
+  "account": {
+    "openMenu": "Open account menu",
+    "account": "Account",
+    "viewProfile": "View profile",
+    "settings": "Settings",
+    "invite": "Invite",
+    "documentation": "Documentation",
+    "appearance": "Appearance",
+    "language": "Language",
+    "signOut": "Sign out",
+    "signingOut": "Signing out...",
+    "shareFeedback": "Share feedback",
+    "organizations": "Organizations",
+    "noOrganizations": "No organizations",
+    "organizationsLoadError": "Couldn't load organizations",
+    "createOrganization": "Create organization",
+    "organizationSwitcher": "Open {{name}} organization switcher",
+    "chooseOrganization": "Open organization switcher"
+  },
+  "theme": {
+    "light": "Light mode",
+    "dark": "Dark mode",
+    "system": "System",
+    "switchToLight": "Switch to light mode",
+    "switchToDark": "Switch to dark mode"
+  },
+  "common": {
+    "retry": "Try again",
+    "tryAgain": "Try again",
+    "close": "Close",
+    "back": "Back",
+    "cancel": "Cancel",
+    "save": "Save",
+    "loading": "Loading…"
+  },
+  "chat": {
+    "searchChats": "Search chats",
+    "createNewAgent": "Create a new agent",
+    "browseChats": "Browse chats",
+    "browseAllAgents": "Browse all agents",
+    "chooseAgent": "Choose an agent",
+    "switchAgent": "Switch agent. Currently {{name}}",
+    "noChatsYet": "No chats yet",
+    "noChatsDesc": "Choose an agent to start a conversation.",
+    "noAgentsFound": "No agents found",
+    "noAgentsDesc": "Try another name or role.",
+    "clearSearch": "Clear search",
+    "loadingAgents": "Loading agents",
+    "loadingChatHistory": "Loading chat history…",
+    "historyError": "Some chat history couldn’t load.",
+    "retryHistory": "Retry chat history",
+    "terminated": "Terminated",
+    "openChatWith": "Open chat with {{name}}",
+    "configureAgent": "Configure {{name}}",
+    "viewAgentTasks": "View {{name}}'s Tasks",
+    "moreActionsFor": "More actions for {{name}}",
+    "unreadFrom": "Unread messages from {{name}}",
+    "loadingChat": "Loading chat…",
+    "selectCompany": "Select a company to start a conversation.",
+    "openingChat": "Opening chat…",
+    "whoToTalkTo": "Who would you like to talk to?",
+    "whoToTalkToDesc": "Ask a question, think through an idea, or plan the next step with your team.",
+    "loadingAgentsList": "Loading agents…",
+    "couldNotOpenChat": "Couldn’t open chat. Try again.",
+    "addAgentToStart": "Add an agent to start a conversation.",
+    "loadingConversation": "Loading conversation…",
+    "agentNotFound": "Agent not found.",
+    "retryWelcome": "Retry welcome",
+    "welcomeError": "The welcome could not start.",
+    "sendMessage": "Send a message",
+    "noMessagesYet": "No messages yet.",
+    "workingFor": "Working for {{duration}}",
+    "thinking": "Thinking",
+    "chatTitle": "Chat",
+    "replySent": "Reply sent. Send a message to continue.",
+    "loadingTaskHistory": "Loading task history…"
+  },
+  "tasks": {
+    "title": "Tasks",
+    "searchPlaceholder": "Search tasks...",
+    "searchAria": "Search tasks",
+    "markAllAsRead": "Mark all as read",
+    "noProject": "No project",
+    "assignee": "Assignee",
+    "originating": "Originating",
+    "live": "Live",
+    "mine": "Mine",
+    "all": "All",
+    "agentTasks": "{{name}}'s Tasks",
+    "searchPlaceholderEllipsis": "Search tasks…",
+    "listControls": "Task list controls",
+    "taskLayout": "Task layout",
+    "listView": "List view",
+    "boardView": "Board view",
+    "expandAll": "Expand all tasks",
+    "collapseAll": "Collapse all tasks",
+    "viewAria": "Change view — currently {{label}}",
+    "viewGroups": {
+      "myWork": "My work",
+      "organization": "Organization"
+    },
+    "views": {
+      "mine": {
+        "label": "Mine",
+        "hint": "Assigned to you or waiting on you"
+      },
+      "unread": {
+        "label": "Unread",
+        "hint": "Tasks you touched with new activity"
+      },
+      "blocked": {
+        "label": "Blocked",
+        "hint": "Blocked tasks, grouped by blocker"
+      },
+      "recent": {
+        "label": "Recent",
+        "hint": "Everything you touched lately"
+      },
+      "everything": {
+        "label": "Everything",
+        "hint": "Tasks, approvals, failed runs and join requests"
+      },
+      "archived": {
+        "label": "Archived",
+        "hint": "Tasks archived for you"
+      },
+      "needs_attention": {
+        "label": "Needs attention",
+        "hint": "Tasks with pending decisions"
+      },
+      "all": {
+        "label": "All tasks",
+        "hint": "Every task in the organization"
+      },
+      "active": {
+        "label": "Active",
+        "hint": "Open tasks, running or not"
+      },
+      "backlog": {
+        "label": "Backlog",
+        "hint": "Not started yet"
+      },
+      "done": {
+        "label": "Done",
+        "hint": "Completed and cancelled"
+      }
+    },
+    "newTask": "New Task"
+  }
+}

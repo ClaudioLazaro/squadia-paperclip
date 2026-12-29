@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef } from "react";
+import { useTranslation } from "@/i18n";
 import { Check, ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -59,7 +60,9 @@ export function TaskViewsMenu({
   badgeCount?: number;
   coordinator?: boolean;
 }) {
+  const { t } = useTranslation();
   const active = taskView(value);
+  const activeLabel = t(`tasks.views.${active.key}.label`);
   const onPrefetchViewRef = useRef(onPrefetchView);
   onPrefetchViewRef.current = onPrefetchView;
   const hoverPrefetcher = useMemo(
@@ -78,9 +81,9 @@ export function TaskViewsMenu({
           size="sm"
           variant="outline"
           className="h-8 gap-1.5"
-          aria-label={`Change view — currently ${active.label}`}
+          aria-label={t("tasks.viewAria", { label: activeLabel })}
         >
-          <span className="max-w-(--sz-160px) truncate font-medium">{active.label}</span>
+          <span className="max-w-(--sz-160px) truncate font-medium">{activeLabel}</span>
           <ChevronDown aria-hidden="true" className="h-3.5 w-3.5 text-muted-foreground" />
         </Button>
       </DropdownMenuTrigger>
@@ -89,7 +92,7 @@ export function TaskViewsMenu({
           <div key={group.label}>
             {groupIndex > 0 ? <DropdownMenuSeparator /> : null}
             <DropdownMenuLabel className="flex items-center justify-between gap-2">
-              <span>{group.label}</span>
+              <span>{t(group.label === "My work" ? "tasks.viewGroups.myWork" : "tasks.viewGroups.organization")}</span>
               {groupIndex === 0 && badgeCount != null && badgeCount > 0 ? (
                 <span className="count-badge count-unread rounded-full bg-primary px-1.5 text-(length:--text-nano) leading-tight text-primary-foreground">
                   {badgeCount > 99 ? "99+" : badgeCount}
@@ -115,8 +118,8 @@ export function TaskViewsMenu({
                     className={cn("mt-0.5 size-3.5 shrink-0", selected ? "opacity-100" : "opacity-0")}
                   />
                   <span className="min-w-0">
-                    <span className={cn("block truncate", selected && "font-medium")}>{view.label}</span>
-                    <span className="block text-(length:--text-nano) text-muted-foreground">{view.hint}</span>
+                    <span className={cn("block truncate", selected && "font-medium")}>{t(`tasks.views.${view.key}.label`)}</span>
+                    <span className="block text-(length:--text-nano) text-muted-foreground">{t(`tasks.views.${view.key}.hint`)}</span>
                   </span>
                 </DropdownMenuItem>
               );

@@ -1,4 +1,5 @@
 import { PERSONAL_ARCHIVE_QUERY_KEY } from "@/lib/inboxArchiveCache";
+import { useTranslation } from "@/i18n";
 import { companyProjectsQuery } from "@/lib/company-projects-query";
 import { readTaskListSortParams, taskListOrderToIssueSort, type TaskListSort } from "@/lib/task-list";
 import { useDeferredValue, useEffect, useRef, useState, type ReactNode } from "react";
@@ -56,6 +57,7 @@ function loadTaskLayout(key: string | null): TaskLayout {
 /** Coordinator's existing IA and attention feed, rendered with the production
  * components reviewed in Design proposals / Pages / Tasks. */
 export function CoordinatorTasks({ viewControl }: { viewControl?: ReactNode } = {}) {
+  const { t } = useTranslation();
   const { selectedCompanyId: companyId } = useCompany();
   const { userId, loaded: identitySettled } = useCoordinatorWorkspaceEnabled();
   const { openNewIssue } = useDialogActions();
@@ -243,7 +245,7 @@ export function CoordinatorTasks({ viewControl }: { viewControl?: ReactNode } = 
     initialFilters: { labels: params.getAll("label").filter(Boolean), assignees: params.getAll("assignee"), participantAgentId: participantAgentId ?? null, statuses: initialStatuses, routineTasksOnly, ...urlUpdatedFilter },
   });
   const filteredAgent = resolveFilteredTaskAgent(agents.data, collection.filters.participantAgentId, collection.filters.assignees);
-  const pageTitle = filteredAgent ? `${filteredAgent.name}'s Tasks` : "Tasks";
+  const pageTitle = filteredAgent ? t("tasks.agentTasks", { name: filteredAgent.name }) : t("tasks.title");
   const filteredAgentLeadingKey = filteredAgent
     ? JSON.stringify([filteredAgent.id, filteredAgent.avatarUrl ?? null, filteredAgent.appearance ?? null])
     : undefined;
@@ -251,11 +253,11 @@ export function CoordinatorTasks({ viewControl }: { viewControl?: ReactNode } = 
     setBreadcrumbs([
       filteredAgent
         ? {
-            label: `${filteredAgent.name}'s Tasks`,
+            label: t("tasks.agentTasks", { name: filteredAgent.name }),
             leading: <AgentAvatar agent={filteredAgent} size={uiRefresh ? 32 : 24} />,
             leadingKey: `agent-tasks:${filteredAgentLeadingKey}`,
           }
-        : { label: "Tasks" },
+        : { label: t("tasks.title") },
     ]);
   }, [setBreadcrumbs, filteredAgent?.id, filteredAgent?.name, filteredAgentLeadingKey]);
   useEffect(() => {

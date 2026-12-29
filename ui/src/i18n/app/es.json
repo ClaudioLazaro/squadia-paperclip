@@ -1,0 +1,183 @@
+{
+  "nav": {
+    "newTask": "Nueva tarea",
+    "agency": "Agencia SquadIA",
+    "chat": "Chat",
+    "tasks": "Tareas",
+    "inbox": "Bandeja de entrada",
+    "search": "Buscar",
+    "dashboard": "Panel",
+    "projects": "Proyectos",
+    "routines": "Rutinas",
+    "artifacts": "Artefactos",
+    "databases": "Bases de datos",
+    "agents": "Agentes",
+    "skills": "Habilidades",
+    "plugins": "Plugins",
+    "audit": "Auditoría",
+    "settings": "Configuración",
+    "recents": "Recientes",
+    "showMore": "Mostrar más",
+    "globalSearch": "Búsqueda global",
+    "globalSearchHint": "Buscar tareas, agentes y proyectos",
+    "workspacePages": "Páginas del espacio de trabajo",
+    "connectApps": "Conectar apps",
+    "sidebarNav": "Navegación del espacio de trabajo",
+    "sidebarScrollRegion": "Accesos directos y recientes de la barra lateral",
+    "pin": "Fijar {{label}}",
+    "pinTooltip": "Fijar {{label}} en la barra lateral",
+    "unpin": "Desfijar {{label}}",
+    "unpinTooltip": "Desfijar {{label}} de la barra lateral",
+    "reorderPinned": "Reordenar {{label}} fijado",
+    "newProject": "Nuevo proyecto"
+  },
+  "account": {
+    "openMenu": "Abrir menú de la cuenta",
+    "account": "Cuenta",
+    "viewProfile": "Ver perfil",
+    "settings": "Configuración",
+    "invite": "Invitar",
+    "documentation": "Documentación",
+    "appearance": "Apariencia",
+    "language": "Idioma",
+    "signOut": "Cerrar sesión",
+    "signingOut": "Cerrando sesión...",
+    "shareFeedback": "Enviar comentarios",
+    "organizations": "Organizaciones",
+    "noOrganizations": "Sin organizaciones",
+    "organizationsLoadError": "No se pudieron cargar las organizaciones",
+    "createOrganization": "Crear organización",
+    "organizationSwitcher": "Abrir selector de la organización {{name}}",
+    "chooseOrganization": "Abrir selector de organización"
+  },
+  "theme": {
+    "light": "Modo claro",
+    "dark": "Modo oscuro",
+    "system": "Sistema",
+    "switchToLight": "Cambiar a modo claro",
+    "switchToDark": "Cambiar a modo oscuro"
+  },
+  "common": {
+    "retry": "Reintentar",
+    "tryAgain": "Reintentar",
+    "close": "Cerrar",
+    "back": "Volver",
+    "cancel": "Cancelar",
+    "save": "Guardar",
+    "loading": "Cargando…"
+  },
+  "chat": {
+    "searchChats": "Buscar chats",
+    "createNewAgent": "Crear nuevo agente",
+    "browseChats": "Ver chats",
+    "browseAllAgents": "Ver todos los agentes",
+    "chooseAgent": "Elige un agente",
+    "switchAgent": "Cambiar de agente. Actual: {{name}}",
+    "noChatsYet": "Aún no hay chats",
+    "noChatsDesc": "Elige un agente para iniciar una conversación.",
+    "noAgentsFound": "No se encontraron agentes",
+    "noAgentsDesc": "Prueba con otro nombre o rol.",
+    "clearSearch": "Limpiar búsqueda",
+    "loadingAgents": "Cargando agentes",
+    "loadingChatHistory": "Cargando historial de chats…",
+    "historyError": "No se pudo cargar parte del historial.",
+    "retryHistory": "Reintentar historial",
+    "terminated": "Finalizado",
+    "openChatWith": "Abrir chat con {{name}}",
+    "configureAgent": "Configurar {{name}}",
+    "viewAgentTasks": "Ver tareas de {{name}}",
+    "moreActionsFor": "Más acciones para {{name}}",
+    "unreadFrom": "Mensajes sin leer de {{name}}",
+    "loadingChat": "Cargando chat…",
+    "selectCompany": "Selecciona una empresa para iniciar una conversación.",
+    "openingChat": "Abriendo chat…",
+    "whoToTalkTo": "¿Con quién te gustaría hablar?",
+    "whoToTalkToDesc": "Haz una pregunta, madura una idea o planifica el siguiente paso con tu equipo.",
+    "loadingAgentsList": "Cargando agentes…",
+    "couldNotOpenChat": "No se pudo abrir el chat. Inténtalo de nuevo.",
+    "addAgentToStart": "Agrega un agente para iniciar una conversación.",
+    "loadingConversation": "Cargando conversación…",
+    "agentNotFound": "Agente no encontrado.",
+    "retryWelcome": "Reintentar bienvenida",
+    "welcomeError": "No se pudo iniciar la bienvenida.",
+    "sendMessage": "Envía un mensaje",
+    "noMessagesYet": "Aún no hay mensajes.",
+    "workingFor": "Trabajando desde hace {{duration}}",
+    "thinking": "Pensando",
+    "chatTitle": "Chat",
+    "replySent": "Respuesta enviada. Envía un mensaje para continuar.",
+    "loadingTaskHistory": "Cargando historial de la tarea…"
+  },
+  "tasks": {
+    "title": "Tareas",
+    "searchPlaceholder": "Buscar tareas...",
+    "searchAria": "Buscar tareas",
+    "markAllAsRead": "Marcar todo como leído",
+    "noProject": "Sin proyecto",
+    "assignee": "Responsable",
+    "originating": "Origen",
+    "live": "En vivo",
+    "mine": "Mías",
+    "all": "Todas",
+    "agentTasks": "Tareas de {{name}}",
+    "searchPlaceholderEllipsis": "Buscar tareas…",
+    "listControls": "Controles de la lista de tareas",
+    "taskLayout": "Diseño de la lista",
+    "listView": "Vista de lista",
+    "boardView": "Vista de tablero",
+    "expandAll": "Expandir todas las tareas",
+    "collapseAll": "Contraer todas las tareas",
+    "viewAria": "Cambiar vista — actual: {{label}}",
+    "viewGroups": {
+      "myWork": "Mi trabajo",
+      "organization": "Organización"
+    },
+    "views": {
+      "mine": {
+        "label": "Mías",
+        "hint": "Asignadas a ti o en espera de ti"
+      },
+      "unread": {
+        "label": "Sin leer",
+        "hint": "Tareas en las que participaste con nueva actividad"
+      },
+      "blocked": {
+        "label": "Bloqueadas",
+        "hint": "Tareas bloqueadas, agrupadas por bloqueo"
+      },
+      "recent": {
+        "label": "Recientes",
+        "hint": "Todo lo que tocaste recientemente"
+      },
+      "everything": {
+        "label": "Todo",
+        "hint": "Tareas, aprobaciones, ejecuciones fallidas y solicitudes"
+      },
+      "archived": {
+        "label": "Archivadas",
+        "hint": "Tareas archivadas para ti"
+      },
+      "needs_attention": {
+        "label": "Necesita atención",
+        "hint": "Tareas con decisiones pendientes"
+      },
+      "all": {
+        "label": "Todas las tareas",
+        "hint": "Todas las tareas de la organización"
+      },
+      "active": {
+        "label": "Activas",
+        "hint": "Tareas abiertas, en ejecución o no"
+      },
+      "backlog": {
+        "label": "Backlog",
+        "hint": "Aún no iniciadas"
+      },
+      "done": {
+        "label": "Completadas",
+        "hint": "Completadas y canceladas"
+      }
+    },
+    "newTask": "Nueva tarea"
+  }
+}

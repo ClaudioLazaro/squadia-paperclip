@@ -1,4 +1,5 @@
 import { isReplyResult } from "@/lib/reply-result";
+import { useTranslation } from "@/i18n";
 import { compactWorkLabel } from "./task-chat/TaskChatRunnerTimeline";
 import {
   hasIndexedVisibleRunAnswer,
@@ -736,6 +737,7 @@ function buildPendingQueueItems(
  * folded row. flag-OFF remains byte-for-byte IssueChatThread.
  */
 export function TaskChatThread(props: TaskChatThreadProps) {
+  const { t } = useTranslation();
   const coordinatorEnabled = useCoordinatorPresentation();
   const { status: connectionStatus } = useConnectivity();
   const { enabled: streamlinedPreference } = useStreamlinedUiEnabled();
@@ -768,7 +770,7 @@ export function TaskChatThread(props: TaskChatThreadProps) {
     showComposer = true,
     composerPause,
     composerDisabledReason,
-    emptyMessage = "No messages yet.",
+    emptyMessage,
     companyId,
     linkedRuns: savedLinkedRuns,
     liveRuns: reportedLiveRuns,
@@ -4204,7 +4206,7 @@ export function TaskChatThread(props: TaskChatThreadProps) {
                           </div>
                         ) : null}
                         <div role={historyPending ? "status" : undefined} className="px-3 py-10 text-center text-sm text-muted-foreground">
-                          {historyPending ? "Loading task history…" : emptyMessage}
+                          {historyPending ? t("chat.loadingTaskHistory") : (emptyMessage ?? t("chat.noMessagesYet"))}
                         </div>
                         {bottomBlockerLinks ? (
                           <div

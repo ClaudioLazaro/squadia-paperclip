@@ -2,8 +2,10 @@ import { useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { CARD_CLS, INPUT_CLS, LABEL_CLS, formatBRL } from "./constants";
 import type { SquadiaController } from "./useSquadia";
+import { useSquadiaText } from "@/i18n/squadia-text";
 
 function ScheduleStatusBadge({ status }: { status: string }) {
+  const tr = useSquadiaText();
   const styles: Record<string, string> = {
     pendente: "squadia-badge-pending",
     publicado: "squadia-badge-published",
@@ -24,6 +26,7 @@ function ScheduleStatusBadge({ status }: { status: string }) {
 }
 
 export function CampaignsTab({ squadia }: { squadia: SquadiaController }) {
+  const tr = useSquadiaText();
   const {
     metaPeriod,
     setMetaPeriod,
@@ -72,24 +75,24 @@ export function CampaignsTab({ squadia }: { squadia: SquadiaController }) {
     <div className="space-y-6">
       <div className={CARD_CLS}>
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-semibold">Criar Campanha na Meta Ads</h2>
+          <h2 className="text-base font-semibold">{tr("Criar Campanha na Meta Ads")}</h2>
           <span className="squadia-badge-published rounded-full px-2.5 py-1 text-xs font-medium">
-            Criada sempre em PAUSADO por segurança
+            {tr("Criada sempre em PAUSADO por segurança")}
           </span>
         </div>
         <form onSubmit={(e) => void handleCreateCampaign(e)} className="grid grid-cols-1 gap-3 md:grid-cols-4 md:items-end">
           <div>
-            <label className={LABEL_CLS}>Objetivo</label>
+            <label className={LABEL_CLS}>{tr("Objetivo")}</label>
             <select className={INPUT_CLS} value={campObjective} onChange={(e) => setCampObjective(e.target.value)}>
-              <option value="whatsapp">WhatsApp / Leads</option>
-              <option value="traffic">Tráfego para site</option>
-              <option value="sales">Vendas diretas</option>
-              <option value="engagement">Engajamento</option>
-              <option value="awareness">Reconhecimento</option>
+              <option value="whatsapp">{tr("WhatsApp / Leads")}</option>
+              <option value="traffic">{tr("Tráfego para site")}</option>
+              <option value="sales">{tr("Vendas diretas")}</option>
+              <option value="engagement">{tr("Engajamento")}</option>
+              <option value="awareness">{tr("Reconhecimento")}</option>
             </select>
           </div>
           <div>
-            <label className={LABEL_CLS}>Nome da campanha</label>
+            <label className={LABEL_CLS}>{tr("Nome da campanha")}</label>
             <input
               className={INPUT_CLS}
               required
@@ -99,7 +102,7 @@ export function CampaignsTab({ squadia }: { squadia: SquadiaController }) {
             />
           </div>
           <div>
-            <label className={LABEL_CLS}>Orçamento diário (R$)</label>
+            <label className={LABEL_CLS}>{tr("Orçamento diário (R$)")}</label>
             <input
               className={INPUT_CLS}
               type="number"
@@ -108,25 +111,25 @@ export function CampaignsTab({ squadia }: { squadia: SquadiaController }) {
               onChange={(e) => setCampBudget(e.target.value)}
             />
           </div>
-          <Button type="submit">Criar em Pausado</Button>
+          <Button type="submit">{tr("Criar em Pausado")}</Button>
         </form>
       </div>
 
       <div className={CARD_CLS}>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-semibold">Campanhas Meta Ads</h2>
+          <h2 className="text-base font-semibold">{tr("Campanhas Meta Ads")}</h2>
           <div className="flex items-center gap-2">
             <select
               className="rounded-lg border border-input bg-background px-2.5 py-1.5 text-xs"
               value={metaPeriod}
               onChange={(e) => setMetaPeriod(e.target.value)}
             >
-              <option value="last_7d">Últimos 7 dias</option>
-              <option value="last_30d">Últimos 30 dias</option>
-              <option value="this_month">Este mês</option>
+              <option value="last_7d">{tr("Últimos 7 dias")}</option>
+              <option value="last_30d">{tr("Últimos 30 dias")}</option>
+              <option value="this_month">{tr("Este mês")}</option>
             </select>
             <Button variant="outline" size="sm" onClick={() => void loadMeta(metaPeriod, false)}>
-              Atualizar
+              {tr("Atualizar")}
             </Button>
           </div>
         </div>
@@ -134,18 +137,18 @@ export function CampaignsTab({ squadia }: { squadia: SquadiaController }) {
           <table className="w-full text-left text-sm">
             <thead className="border-b border-border text-xs text-muted-foreground">
               <tr>
-                <th className="py-2 pr-3">Campanha</th>
+                <th className="py-2 pr-3">{tr("Campanha")}</th>
                 <th className="py-2 pr-3">Objetivo</th>
-                <th className="py-2 pr-3">Status</th>
-                <th className="py-2 pr-3">Orçamento/dia</th>
-                <th className="py-2">Ações</th>
+                <th className="py-2 pr-3">{tr("Status")}</th>
+                <th className="py-2 pr-3">{tr("Orçamento/dia")}</th>
+                <th className="py-2">{tr("Ações")}</th>
               </tr>
             </thead>
             <tbody>
               {metaCampaigns.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="py-6 text-center text-xs text-muted-foreground">
-                    Conecte a Meta Ads em Conexões &amp; Negócio para gerenciar suas campanhas reais.
+                    {tr("Conecte a Meta Ads em Conexões & Negócio para gerenciar suas campanhas reais.")}
                   </td>
                 </tr>
               ) : (
@@ -161,7 +164,7 @@ export function CampaignsTab({ squadia }: { squadia: SquadiaController }) {
                             : "squadia-badge-pending"
                         }`}
                       >
-                        {c.status === "ACTIVE" ? "ATIVA" : "PAUSADA"}
+                        {c.status === "ACTIVE" ? tr("ATIVA") : tr("PAUSADA")}
                       </span>
                     </td>
                     <td className="py-2.5 pr-3 text-xs">
@@ -177,14 +180,14 @@ export function CampaignsTab({ squadia }: { squadia: SquadiaController }) {
                             onChange={(e) => setBudgetValue(e.target.value)}
                             autoFocus
                           />
-                          <Button type="submit" size="sm">Salvar</Button>
+                          <Button type="submit" size="sm">{tr("Salvar")}</Button>
                           <Button
                             type="button"
                             variant="ghost"
                             size="sm"
                             onClick={() => setEditingBudgetId(null)}
                           >
-                            Cancelar
+                            {tr("Cancelar")}
                           </Button>
                         </form>
                       ) : (
@@ -202,10 +205,10 @@ export function CampaignsTab({ squadia }: { squadia: SquadiaController }) {
                                 void handleToggleCampaign(c);
                               }}
                             >
-                              Confirmar ativação
+                              {tr("Confirmar ativação")}
                             </Button>
                             <Button variant="ghost" size="sm" onClick={() => setConfirmingId(null)}>
-                              Cancelar
+                              {tr("Cancelar")}
                             </Button>
                           </>
                         ) : (
@@ -231,13 +234,13 @@ export function CampaignsTab({ squadia }: { squadia: SquadiaController }) {
                               );
                             }}
                           >
-                            Orçamento
+                            {tr("Orçamento")}
                           </Button>
                         )}
                       </div>
                       {confirmingId === c.id && (
                         <p className="squadia-metric-violet mt-1 text-xs">
-                          Ativar inicia o investimento real desta campanha.
+                          {tr("Ativar inicia o investimento real desta campanha.")}
                         </p>
                       )}
                     </td>
@@ -251,10 +254,10 @@ export function CampaignsTab({ squadia }: { squadia: SquadiaController }) {
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <div className={`${CARD_CLS} space-y-4`}>
-          <h2 className="text-base font-semibold">Instagram</h2>
+          <h2 className="text-base font-semibold">{tr("Instagram")}</h2>
           <form onSubmit={(e) => void handlePublishInstagram(e)} className="space-y-3">
             <div>
-              <label className={LABEL_CLS}>URL pública da imagem</label>
+              <label className={LABEL_CLS}>{tr("URL pública da imagem")}</label>
               <input
                 className={INPUT_CLS}
                 type="url"
@@ -265,19 +268,19 @@ export function CampaignsTab({ squadia }: { squadia: SquadiaController }) {
               />
             </div>
             <div>
-              <label className={LABEL_CLS}>Legenda</label>
+              <label className={LABEL_CLS}>{tr("Legenda")}</label>
               <textarea
                 className={INPUT_CLS}
                 rows={3}
                 value={igCaption}
                 onChange={(e) => setIgCaption(e.target.value)}
-                placeholder="Legenda do post..."
+                placeholder={tr("Legenda do post...")}
               />
             </div>
             <div className="flex flex-wrap items-end gap-3">
               <div className="min-w-[200px] flex-1">
                 <label className={LABEL_CLS} htmlFor="instagram-schedule-at">
-                  Agendar para
+                  {tr("Agendar para")}
                 </label>
                 <input
                   id="instagram-schedule-at"
@@ -288,13 +291,13 @@ export function CampaignsTab({ squadia }: { squadia: SquadiaController }) {
                 />
               </div>
               <div className="flex gap-2">
-                <Button type="submit">Publicar agora</Button>
+                <Button type="submit">{tr("Publicar agora")}</Button>
                 <Button
                   type="button"
                   variant="outline"
                   onClick={() => void handleScheduleInstagram()}
                 >
-                  Agendar
+                  {tr("Agendar")}
                 </Button>
               </div>
             </div>
@@ -302,14 +305,14 @@ export function CampaignsTab({ squadia }: { squadia: SquadiaController }) {
 
           <div className="space-y-2 border-t border-border pt-3">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold">Posts agendados</h3>
+              <h3 className="text-sm font-semibold">{tr("Posts agendados")}</h3>
               <Button variant="outline" size="sm" onClick={() => void handleRunDueSchedules()}>
-                Processar vencidos
+                {tr("Processar vencidos")}
               </Button>
             </div>
             {schedules.length === 0 ? (
               <p className="text-xs text-muted-foreground">
-                Nenhum post agendado. O SquadIA publica automaticamente no horário marcado enquanto estiver aberto.
+                {tr("Nenhum post agendado. O SquadIA publica automaticamente no horário marcado enquanto estiver aberto.")}
               </p>
             ) : (
               <ul className="space-y-2 text-xs">
@@ -330,7 +333,7 @@ export function CampaignsTab({ squadia }: { squadia: SquadiaController }) {
                           size="sm"
                           onClick={() => void handleCancelSchedule(post.id)}
                         >
-                          Cancelar
+                          {tr("Cancelar")}
                         </Button>
                       )}
                     </div>
@@ -343,14 +346,14 @@ export function CampaignsTab({ squadia }: { squadia: SquadiaController }) {
 
         <div className={`${CARD_CLS} space-y-3`}>
           <div className="flex items-center justify-between">
-            <h2 className="text-base font-semibold">Google Ads</h2>
+            <h2 className="text-base font-semibold">{tr("Google Ads")}</h2>
             <Button variant="outline" size="sm" onClick={() => void handleLoadGoogleCampaigns()}>
-              Carregar
+              {tr("Carregar")}
             </Button>
           </div>
           {googleCampaigns.length === 0 ? (
             <p className="text-xs text-muted-foreground">
-              Conecte o Google Ads em Conexões &amp; Negócio para acompanhar suas campanhas.
+              {tr("Conecte o Google Ads em Conexões & Negócio para acompanhar suas campanhas.")}
             </p>
           ) : (
             <ul className="space-y-2 text-xs">
