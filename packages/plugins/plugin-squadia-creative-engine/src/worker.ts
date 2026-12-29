@@ -211,6 +211,20 @@ export async function dispatchTool(
       return engine.productionList(runCtx.companyId, params);
     case TOOLS.recommendEngine:
       return engine.recommendEngine(runCtx.companyId, params);
+    case TOOLS.orchestrate:
+      return engine.orchestrateTool(params, runCtx);
+    case TOOLS.memorySave:
+      return engine.memorySaveTool(params, runCtx);
+    case TOOLS.memoryList:
+      return engine.memoryListTool(runCtx.companyId, params);
+    case TOOLS.memoryGet:
+      return engine.memoryGetTool(runCtx.companyId, params);
+    case TOOLS.memoryUpdate:
+      return engine.memoryUpdateTool(params, runCtx);
+    case TOOLS.incrementalEdit:
+      return engine.incrementalEditTool(params, runCtx);
+    case TOOLS.providerUsage:
+      return engine.providerUsageTool(runCtx.companyId, params);
     default:
       return { error: `Ferramenta desconhecida: ${name}` };
   }

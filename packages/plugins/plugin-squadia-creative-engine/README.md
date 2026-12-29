@@ -4,6 +4,18 @@ Plugin nativo do Paperclip que evolui o Creative Engine 2.0 para um **estúdio d
 
 > Documento arquitetural completo, matriz de decisão tecnológica e detalhes de segurança: [`docs/CREATIVE_STUDIO.md`](../../../../docs/CREATIVE_STUDIO.md) no repositório raiz.
 
+## Novidades 3.2 — Evolução do Creative Engine (fb28)
+
+- **Creative Orchestration Engine** (`src/orchestrator.ts`, `creative_orchestrate`): plano criativo estruturado `squadia.creative-plan.v1` (conceito, big idea, direção de arte/fotografia/cinematografia, copy, storyboard multicenas com continuidade, tarefas decompostas, motor/operação/custo/fallback por tarefa, orçamento, critérios de revisão, riscos/limitações). Planejamento por LLM quando há provedor de texto autorizado e fallback determinístico declarado.
+- **Creative Memory** (`src/creative-memory.ts`, `creative_memory_save/list/get/update`, tabela `creative_memory_items`): referências persistentes com escopo empresa/cliente/campanha, compartilhamento explícito, bloqueio cross-client/cross-campaign sem autorização; paleta, tipografia, `brandName`, tokens, continuidade, logo e produto aprovados são efetivamente aplicados à composição, ao planejamento, ao storyboard e à revisão.
+- **Operações reais no pipeline**: referências visuais reais (`inputImages`) encaminhadas ao gateway; negociação de `text_to_image`, `image_to_image`, `inpainting`, `outpainting`, `upscaling`, `segmentation` e operações de vídeo; distinção explícita entre vídeo generativo e animação programática; falha explícita quando a operação exigida não é suportada, sem substituição silenciosa.
+- **Vídeo multicenas profissional**: vídeo programático com cenas compostas, produto/logo aprovados, motion/transições, trilha original procedural (`synthesizeProceduralMusicBed`), narração Piper/TTS quando disponível (limitação explícita quando ausente), legendas queimadas + sidecars SRT/VTT; vídeo generativo por cenas (clipes + keyframes); montagem final via `assembleVideoClips` ou `renderStoryboardFrames`; regeneração individual de cena via edição incremental.
+- **Creative Quality Engine**: revisão híbrida com dimensões 0–100 (estética, composição, hierarquia, legibilidade, brief, marca, realismo, artefatos, consistência visual, continuidade temporal, técnico-audiovisual); modo `premium` exige revisão multimodal e fica `needs_revision` sem artefato se não houver provedor de visão; nunca aprova só por validade técnica.
+- **Edição incremental e versionamento** (`src/incremental-edit.ts`, `creative_incremental_edit`): operações estruturadas PT/EN (título, corpo, CTA, texto, camada, produto, logo, fundo, paleta, iluminação, cenas, narração, formato, estilo) preservando camadas não envolvidas, com `changedLayers`/`preservedLayers`, `editHistory`, lineage e nova versão; `POST /api/squadia/creative/projects/:id/restore` para rollback.
+- **Governança do gateway**: provedor `kind: "text"` + `generateText`, `models` por operação, `fallbackProviderIds`/fallback automático transitório, `estimateOperationCost`, uso agregado por empresa (`creative_provider_usage`), filtros de parâmetros oficiais OpenAI/Gemini. `creative_provider_usage` expõe chamadas, custo, operações, modelos e provedores.
+- **Studio UI/API**: upload/seleção de referências, memórias, orçamento/autorização de gasto, provedor/modelo, modo de vídeo, storyboard com regeneração de cena, dimensões/sidecars, export/import de projeto editável, histórico/restauração de versões; rotas novas `POST /creative/assets`, `GET/POST/PATCH /creative/memories`, `POST /creative/projects/:id/restore` e `POST /creative/produce` estendido.
+- **Skills e agente**: `producao-multimidia`, `identidade-visual`, `criativos-anuncios`, `artefatos-entregaveis` e `agents/diretor-criativo/AGENTS.md` com papéis (Creative Director, Art Director, Graphic Designer, Motion Designer, Video Producer, 3D Artist, Brand Guardian, Visual Quality Reviewer), uso coordenado das ferramentas, restrições e critérios de qualidade.
+
 ## Novidades 3.0 (fb28)
 
 - **Creative Studio em camadas** (`squadia.studio.v1`): imagem/banner/anúncio/carrossel/vídeo/story/thumbnail com camadas `rect/ellipse/line/polygon/star/text/image/video/vector/group/audio`, gradientes, sombras/filtros, máscaras (rect/elipse/path/alpha), keyframes com easing, transições, tipografia com fontes OFL, crop/fit e timeline com áudio/marcadores. Render server-side em **Skia** (`@napi-rs/canvas`) e export de vídeo com **FFmpeg**; edição e preview em tempo real na UI com **Konva** (`react-konva`). Projetos editáveis, versionados (snapshot + hash + restore) e reutilizáveis.
@@ -17,7 +29,7 @@ Plugin nativo do Paperclip que evolui o Creative Engine 2.0 para um **estúdio d
 - **Hardware e capacidades** (`src/hardware.ts`, `creative_system_info`): perfil de hardware multiplataforma, relatório de capacidades com indisponibilidades/fallbacks por SO/arquitetura/GPU e status dos componentes gerenciados.
 - **UI Creative Studio** (`/studio`), **AI-first para usuários leigos**: a aba padrão “Criar com IA” recebe um pedido em linguagem natural, deriva título/apoio/CTA e formato, usa marca/ativos aprovados, executa o pipeline autônomo em tempo real (briefing → direção de arte → composição → render → revisão → entrega), mostra preview/download e aceita “Pedir ajuste à IA” conversacional. “Minhas criações” lista entregas/revisões; “Biblioteca” aprova/arquiva ativos; “Avançado” mantém o editor manual Konva (timeline/keyframes/render/OTIO) como opção secundária para designers.
 
-Lista completa de ferramentas: `src/manifest.ts` (**63 tools**, prefixo `squadia.creative-engine:` no catálogo de agentes).
+Lista completa de ferramentas: `src/manifest.ts` (**70 tools**, prefixo `squadia.creative-engine:` no catálogo de agentes).
 
 ## Funcionalidades preservadas (2.0 e 1.0)
 
@@ -41,7 +53,10 @@ src/
   asset-library.ts              Biblioteca de ativos, segregação, versões, proveniência/licença
   provider-gateway.ts           Gateway multimodal (adaptadores por tipo, capacidades, custos)
   blender.ts                    Blender headless isolado (spec estruturada + script Python + execução)
-  pipeline.ts                   Pipeline de produção (briefing → ... → revisão → refinamento → entrega)
+  pipeline.ts                   Pipeline de produção (briefing → orquestração → ... → revisão → refinamento → entrega)
+  orchestrator.ts               Creative Orchestration Engine (plano criativo, storyboard, tarefas, LLM/rules)
+  creative-memory.ts            Memória criativa persistente, isolamento e resolução de referências
+  incremental-edit.ts           Edição incremental estruturada, preservação de camadas e lineage
   hardware.ts                   Detecção de hardware/capacidades/fallbacks multiplataforma
   components.ts / archive.ts    Catálogo, download HTTPS, SHA-256, extração zip/tar.gz/tar.xz/dmg, runtime ComfyUI
   process-runner.ts             Execução allowlisted sem shell, timeout/abort, ambiente mínimo, saída limitada
@@ -53,6 +68,7 @@ src/
 migrations/001_creative_engine.sql
 migrations/002_creative_engine_v2.sql
 migrations/003_creative_studio.sql     Studio projects/versions, assets/versions, production runs/steps
+migrations/004_creative_evolution.sql  Creative Memory + índice de uso por empresa
 assets/fonts/                           Fontes OFL + licenças (copiadas para dist/fonts)
 tests/                                  Testes reais (studio/render/OTIO, assets, gateway mock HTTP, Blender mock, pipeline, SQL, manifest, regressão visual)
 ```
@@ -66,6 +82,7 @@ Namespace `plugin_squadia_creative_55108a1ae6` (slug `squadia_creative` + hash d
 - `creative_studio_projects`, `creative_studio_versions`
 - `creative_assets`, `creative_asset_versions`
 - `creative_production_runs`, `creative_production_steps`
+- `creative_memory_items` (migração 004; memória criativa com escopo e compartilhamento explícito)
 
 O plugin usa `ctx.db.query/execute` (validado pelo host) e lê `public.heartbeat_runs` (core read table) para resolver a issue da run atual. A fila faz poll a cada ~2 s (`SQUADIA_CREATIVE_QUEUE_POLL_MS`) para permitir render enfileirado pela UI.
 
@@ -94,8 +111,8 @@ Dependências npm do runtime: `sharp` (Apache-2.0 / libvips LGPL), `@resvg/resvg
 Configuração por empresa (`instanceConfigSchema`):
 
 - Flags: `externalProvidersEnabled`, `allowPaidProviders`, `maxExternalCallsPerJob`, `maxCostCentsPerJob`.
-- Shorthands: `openaiBaseUrl`, `openaiApiKey` (secret-ref), `openaiImageModel/TtsModel/TtsVoice/SttModel/VisionModel`; `comfyuiUrl`, `comfyuiApiKey`, `comfyuiWorkflow`, `comfyuiCheckpoint`.
-- `providers[]`: `{ id, kind: image|video|tts|stt|vision|design|multimodal, type: openai|comfyui|gemini|google|fal|replicate|runway|canva|penpot, baseUrl, secretRef, secretRefSecondary, model, voice, workflow, checkpoint, enabled, costPerCallCents, timeoutMs, capabilities, formats, limits, pricingNote, extra }`.
+- Shorthands: `openaiBaseUrl`, `openaiApiKey` (secret-ref), `openaiImageModel/TtsModel/TtsVoice/SttModel/VisionModel/TextModel`; `comfyuiUrl`, `comfyuiApiKey`, `comfyuiWorkflow`, `comfyuiCheckpoint`.
+- `providers[]`: `{ id, kind: image|video|tts|stt|vision|design|multimodal|text, type: openai|comfyui|gemini|google|fal|replicate|runway|canva|penpot, baseUrl, secretRef, secretRefSecondary, model, models (mapa operação→modelo), fallbackProviderIds, voice, workflow, checkpoint, enabled, costPerCallCents, timeoutMs, capabilities, formats, limits, pricingNote, extra }`. Provedores `text` (OpenAI-compatível `/chat/completions` ou Gemini `generateContent`) alimentam o planejador criativo quando autorizados; chamadas e custos são registrados em `creative_provider_usage` (ferramenta `creative_provider_usage` agrega por empresa/operação/modelo).
 - Segredos resolvidos em tempo de chamada via `ctx.secrets.resolve`; nunca logados/gravados. Provedores pagos exigem `allowPaidProviders`, teto configurado e `authorizeSpend: true`; uso em `creative_provider_usage`.
 - Sem provedor de visão (`kind: vision`/`multimodal` compatível com `/chat/completions` ou provedor Google via gateway), a revisão declara `methods.multimodal/ocr = "unavailable"`.
 

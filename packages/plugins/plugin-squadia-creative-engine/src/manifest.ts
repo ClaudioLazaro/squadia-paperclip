@@ -65,6 +65,7 @@ const manifest: PaperclipPluginManifestV1 = {
       openaiBaseUrl: { type: "string", title: "Base URL OpenAI-compatível" },
       openaiApiKey: { type: "string", format: "secret-ref", title: "Segredo da API OpenAI-compatível" },
       openaiImageModel: { type: "string", title: "Modelo de imagem" },
+      openaiTextModel: { type: "string", title: "Modelo de texto/planejamento criativo", description: "Modelo de texto OpenAI-compatível para planejamento criativo (conceito, direção de arte, copy, storyboard). Sem ele, o orquestrador usa planejamento determinístico por regras." },
       openaiTtsModel: { type: "string", title: "Modelo de TTS" },
       openaiTtsVoice: { type: "string", title: "Voz de TTS" },
       openaiSttModel: { type: "string", title: "Modelo de transcrição" },
@@ -80,12 +81,14 @@ const manifest: PaperclipPluginManifestV1 = {
           type: "object",
           properties: {
             id: { type: "string" },
-            kind: { type: "string", enum: ["image", "video", "tts", "stt", "vision", "design", "multimodal"] },
+            kind: { type: "string", enum: ["image", "video", "tts", "stt", "vision", "text", "design", "multimodal"] },
             type: { type: "string", enum: ["openai", "comfyui", "gemini", "google", "fal", "replicate", "runway", "canva", "penpot"] },
             baseUrl: { type: "string" },
             secretRef: { type: "string", format: "secret-ref" },
             secretRefSecondary: { type: "string", format: "secret-ref" },
             model: { type: "string" },
+            models: { type: "object", title: "Modelo por operação", description: "Mapa operação → modelo (ex.: text_to_image, image_to_image, text_to_video, image_to_video, text_generation).", additionalProperties: { type: "string" } },
+            fallbackProviderIds: { type: "array", title: "Fallback de provedores", items: { type: "string" }, description: "IDs de provedores alternativos tentados em erro transitório, na ordem." },
             voice: { type: "string" },
             workflow: { type: "object" },
             checkpoint: { type: "string" },
@@ -1189,6 +1192,111 @@ const manifest: PaperclipPluginManifestV1 = {
           preserveProduct: { type: "boolean" }, preserveLogo: { type: "boolean" },
           references: { type: "array", items: { type: "string" } }, referenceAssetIds: { type: "array", items: { type: "string" } },
           budgetCents: { type: "number" }, allowPaid: { type: "boolean" },
+        },
+      },
+    },
+    {
+      name: TOOLS.orchestrate,
+      displayName: "Orquestração: planejar produção criativa",
+      description:
+        "Creative Orchestration Engine: interpreta briefing em linguagem natural e produz plano estruturado squadia.creative-plan.v1 com conceito, direção de arte, fotografia/cinematografia, copy, storyboard multicenas, decomposição de tarefas, seleção dinâmica de motor/operação (Skia, FFmpeg, Blender, ComfyUI, provedores externos), orçamento estimado, riscos e critérios de revisão. Usa LLM de planejamento quando configurado/autorizado e fallback determinístico honesto. Com execute=true também executa o pipeline de produção com o plano.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          name: { type: "string" },
+          brief: { type: "object", description: "Briefing criativo (objective obrigatório, product, offer, audience, channel, format, segment, tone, mood, headline, body, callToAction, mandatoryText, forbiddenText, references, script, narrationScript, requiresPhotorealism)." },
+          spec: { type: "object", description: "Especificação: kind, width, height, fps, durationMs, quality (draft/standard/high/premium), videoMode (auto/generative/programmatic/hybrid), threshold, maxAttempts, timeoutMs, maxCostCents, clientId, campaignId, providerId, allowLocalFallback, authorizeSpend." },
+          execute: { type: "boolean", description: "Executa creative_production_run com o plano após orquestrar." },
+          persist: { type: "boolean" }, issueId: { type: "string" }, waitMs: commonOutputProps.waitMs,
+        },
+        required: ["brief"],
+      },
+    },
+    {
+      name: TOOLS.memorySave,
+      displayName: "Memória criativa: salvar referência persistente",
+      description:
+        "Salva referência visual persistente (identidade visual, logo, tipografia, personagem, produto/embalagem, cenário, estilo fotográfico, paleta, continuidade de cenas, campanha ou estilo) com conteúdo estruturado (promptSuffix, styleTokens, lighting, camera, seed, palette etc.) e ativos aprovados. Escopo company/client/campaign; isolamento rígido por cliente/campanha e compartilhamento apenas explícito via sharedWith (client:<id>/campaign:<id>).",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          kind: { type: "string", description: "brand-identity|logo|typography|character|product|packaging|scenery|photo-style|palette|scene-continuity|campaign|style-reference|negative|other" },
+          name: { type: "string" }, description: { type: "string" }, tags: { type: "array", items: { type: "string" } },
+          scope: { type: "string", enum: ["company", "client", "campaign"] },
+          clientId: { type: "string" }, campaignId: { type: "string" },
+          sharedWith: { type: "array", items: { type: "string" } },
+          assetId: { type: "string", description: "Ativo principal da biblioteca (opcional)." },
+          referenceAssetIds: { type: "array", items: { type: "string" }, description: "Ativos de referência adicionais." },
+          content: { type: "object", description: "Conteúdo estruturado: promptSuffix, styleTokens, keywords, lighting, camera, seed, model, parameters, palette, fonts, notes." },
+          shareExistingAsset: { type: "boolean", description: "Autorização explícita para referenciar ativo de outro cliente." },
+          approved: { type: "boolean" },
+        },
+        required: ["kind", "name"],
+      },
+    },
+    {
+      name: TOOLS.memoryList,
+      displayName: "Memória criativa: listar referências visíveis",
+      description: "Lista referências persistentes visíveis no escopo informado (company/client/campaign). Referências de outros clientes/campanhas nunca são retornadas sem compartilhamento explícito.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          clientId: { type: "string" }, campaignId: { type: "string" },
+          kind: { type: "string" }, kinds: { type: "array", items: { type: "string" } },
+          tags: { type: "array", items: { type: "string" } }, includeArchived: { type: "boolean" }, limit: { type: "number" },
+        },
+      },
+    },
+    {
+      name: TOOLS.memoryGet,
+      displayName: "Memória criativa: obter referência",
+      description: "Retorna uma referência persistente da memória criativa respeitando isolamento por cliente/campanha (inclui conteúdo estruturado, ativos e metadados).",
+      parametersSchema: {
+        type: "object",
+        properties: { memoryId: { type: "string" }, id: { type: "string" }, clientId: { type: "string" }, campaignId: { type: "string" } },
+      },
+    },
+    {
+      name: TOOLS.memoryUpdate,
+      displayName: "Memória criativa: atualizar referência",
+      description: "Atualiza metadados, escopo, compartilhamento explícito, ativos ou conteúdo de uma referência persistente da memória criativa, mantendo isolamento e validação de ativos da empresa.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          memoryId: { type: "string" }, id: { type: "string" },
+          name: { type: "string" }, description: { type: "string" }, kind: { type: "string" }, scope: { type: "string", enum: ["company", "client", "campaign"] },
+          tags: { type: "array", items: { type: "string" } }, sharedWith: { type: "array", items: { type: "string" } },
+          assetId: { type: "string" }, referenceAssetIds: { type: "array", items: { type: "string" } },
+          content: { type: "object" }, status: { type: "string", enum: ["active", "archived"] }, approved: { type: "boolean" },
+        },
+      },
+    },
+    {
+      name: TOOLS.incrementalEdit,
+      displayName: "Edição incremental: ajustar preservando camadas aprovadas",
+      description:
+        "Aplica ajustes incrementais em uma criação existente (run/project/artifact) preservando elementos não envolvidos: alterar headline/body/CTA, substituir produto/logo por assetId, mudar fundo, corrigir iluminação, regenerar cena específica, alterar narração, adaptar formato (1:1/9:16/16:9/1080x1920) ou aplicar estilo. Gera nova versão do projeto com lineage de artefato derivado, renderiza, revisa e entrega somente se aprovado; pós-processa por linguagem natural (LLM quando configurado/autorizado, parser determinístico como fallback).",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          runId: { type: "string" }, sourceRunId: { type: "string" }, projectId: { type: "string" }, artifactId: { type: "string" },
+          instruction: { type: "string", description: "Pedido de ajuste em linguagem natural (ex.: alterar apenas a headline para \"X\", trocar produto pelo assetId..., regenerar cena 2, adaptar para 9:16)." },
+          prompt: { type: "string" }, objective: { type: "string" }, adjustment: { type: "string" },
+          operations: { type: "array", items: { type: "object" }, description: "Operações estruturadas opcionais (set_headline, set_body, set_cta, set_text, update_layer, replace_layer_source, remove_layer, add_layer, set_background, adjust_lighting, regenerate_background, regenerate_scene, replace_narration, adapt_format, apply_style)." },
+          brief: { type: "object" }, spec: { type: "object", description: "Sobrescritas de especificação (quality, threshold, maxAttempts, maxCostCents, authorizeSpend, videoMode, providerId, model etc.)." },
+          name: { type: "string" }, issueId: { type: "string" }, waitMs: commonOutputProps.waitMs,
+        },
+      },
+    },
+    {
+      name: TOOLS.providerUsage,
+      displayName: "Governança: consumo de provedores",
+      description: "Observabilidade de consumo dos provedores externos/locais: chamadas por provedor/modelo/operação/status, custo em centavos, falhas e filtros por job/provider/status/período. Base para controle orçamentário e auditoria BYOK.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          jobId: { type: "string" }, providerId: { type: "string" }, status: { type: "string" },
+          since: { type: "string", description: "ISO date/time mínimo" }, limit: { type: "number" },
         },
       },
     },

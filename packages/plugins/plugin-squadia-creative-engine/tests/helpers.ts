@@ -27,6 +27,9 @@ import type {
   CreativeAssetRow,
   CreativeAssetFilter,
   CreativeAssetVersionRow,
+  CreativeMemoryFilter,
+  CreativeMemoryRow,
+  ProviderUsageFilter,
   ProductionRunRow,
   ProductionRunFilter,
   ProductionRunPatch,
@@ -51,6 +54,7 @@ export class MemoryCreativeDb implements CreativeDb {
   assetVersions: CreativeAssetVersionRow[] = [];
   productionRuns = new Map<string, ProductionRunRow>();
   productionSteps: ProductionStepRow[] = [];
+  memoryItems = new Map<string, CreativeMemoryRow>();
 
   async getBrandKit(companyId: string): Promise<BrandKit | null> {
     return this.brands.get(companyId) ?? null;
@@ -300,6 +304,36 @@ export class MemoryCreativeDb implements CreativeDb {
       .filter((row) => row.runId === runId && row.companyId === companyId)
       .slice(0, limit)
       .map((row) => ({ ...row }));
+  }
+  async insertMemoryItem(row: CreativeMemoryRow): Promise<void> {
+    this.memoryItems.set(row.id, { ...row });
+  }
+  async updateMemoryItem(id: string, patch: Partial<CreativeMemoryRow>): Promise<boolean> {
+    const row = this.memoryItems.get(id);
+    if (!row) return false;
+    Object.assign(row, patch);
+    return true;
+  }
+  async getMemoryItem(id: string): Promise<CreativeMemoryRow | null> {
+    const row = this.memoryItems.get(id);
+    return row ? { ...row } : null;
+  }
+  async listMemoryItems(filter: CreativeMemoryFilter): Promise<CreativeMemoryRow[]> {
+    let rows = [...this.memoryItems.values()].filter((row) => row.companyId === filter.companyId);
+    if (filter.kinds && filter.kinds.length > 0) rows = rows.filter((row) => filter.kinds!.includes(row.kind));
+    if (filter.activeOnly !== false) rows = rows.filter((row) => row.status === "active");
+    if (filter.tags && filter.tags.length > 0) rows = rows.filter((row) => filter.tags!.some((tag) => row.tags.includes(tag)));
+    rows.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return rows.slice(0, filter.limit ?? 200).map((row) => ({ ...row }));
+  }
+  async listProviderUsageByCompany(filter: ProviderUsageFilter): Promise<ProviderUsageRow[]> {
+    let rows = this.usage.filter((row) => row.companyId === filter.companyId);
+    if (filter.jobId) rows = rows.filter((row) => row.jobId === filter.jobId);
+    if (filter.providerId) rows = rows.filter((row) => row.providerId === filter.providerId);
+    if (filter.status) rows = rows.filter((row) => row.status === filter.status);
+    if (filter.since) rows = rows.filter((row) => row.createdAt >= filter.since!);
+    rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return rows.slice(0, filter.limit ?? 500).map((row) => ({ ...row }));
   }
 }
 

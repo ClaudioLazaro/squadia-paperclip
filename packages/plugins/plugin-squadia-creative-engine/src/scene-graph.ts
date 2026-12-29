@@ -57,6 +57,8 @@ export interface SceneLayout {
 }
 
 export interface SceneImageSource {
+  /** Creative library asset referenced directly (resolved against the company scope). */
+  assetId?: string;
   artifactId?: string;
   attachmentId?: string;
   filePath?: string;

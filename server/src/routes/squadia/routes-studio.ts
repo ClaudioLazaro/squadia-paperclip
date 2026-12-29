@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
-import { stat } from "node:fs/promises";
+import { mkdir, stat, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
+import sharp from "sharp";
 import { sql, type SQL } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import type { Request, Response, Router } from "express";
@@ -19,6 +21,7 @@ const T = {
   artifacts: `${NAMESPACE}.creative_artifacts`,
   brands: `${NAMESPACE}.creative_brand_kits`,
   visualReviews: `${NAMESPACE}.creative_visual_reviews`,
+  memories: `${NAMESPACE}.creative_memory_items`,
 };
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -303,6 +306,65 @@ function mapAsset(row: Record<string, unknown>): Record<string, unknown> {
   };
 }
 
+function resolveCreativeDataDir(): string {
+  const custom = process.env.SQUADIA_CREATIVE_DATA_DIR?.trim();
+  if (custom) return path.resolve(custom);
+  if (process.platform === "win32") {
+    const base = process.env.LOCALAPPDATA || process.env.APPDATA || path.join(os.homedir(), "AppData", "Local");
+    return path.join(base, "com.squadia.desktop", "creative-engine");
+  }
+  if (process.platform === "darwin") {
+    return path.join(os.homedir(), "Library", "Application Support", "com.squadia.desktop", "creative-engine");
+  }
+  const xdg = process.env.XDG_DATA_HOME?.trim() ? process.env.XDG_DATA_HOME.trim() : path.join(os.homedir(), ".local", "share");
+  return path.join(xdg, "com.squadia.desktop", "creative-engine");
+}
+
+function safePathSegment(value: string, fallback: string): string {
+  const cleaned = String(value ?? "").normalize("NFKD").replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80);
+  return cleaned || fallback;
+}
+
+function mapMemory(row: Record<string, unknown>): Record<string, unknown> {
+  const scopeRaw = String(row.scope ?? "campaign");
+  const scope = scopeRaw === "company" || scopeRaw === "client" ? scopeRaw : "campaign";
+  const tags = Array.isArray(row.tags) ? row.tags : [];
+  const sharedWith = Array.isArray(row.shared_with) ? row.shared_with : [];
+  const referenceAssetIds = Array.isArray(row.reference_asset_ids) ? row.reference_asset_ids : [];
+  return {
+    id: String(row.id),
+    companyId: String(row.company_id),
+    clientId: row.client_id ?? null,
+    campaignId: row.campaign_id ?? null,
+    kind: String(row.kind ?? "other"),
+    name: String(row.name ?? ""),
+    description: row.description ?? null,
+    tags,
+    scope,
+    sharedWith,
+    assetId: row.asset_id ?? null,
+    referenceAssetIds,
+    content: row.content ?? {},
+    status: String(row.status ?? "active"),
+    approved: row.approved !== false,
+    createdBy: row.created_by ?? null,
+    createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
+    updatedAt: row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at),
+  };
+}
+
+function memoryVisible(row: Record<string, unknown>, clientId: string | null, campaignId: string | null): boolean {
+  if (String(row.status ?? "active") !== "active" || row.approved === false) return false;
+  const shared = new Set((Array.isArray(row.shared_with) ? row.shared_with : []).map(String));
+  if (clientId && (shared.has(clientId) || shared.has(`client:${clientId}`))) return true;
+  if (campaignId && shared.has(`campaign:${campaignId}`)) return true;
+  const scope = String(row.scope ?? "campaign");
+  if (scope === "company") return true;
+  if (!clientId || String(row.client_id ?? "") !== clientId) return false;
+  if (scope === "client") return true;
+  return Boolean(campaignId) && String(row.campaign_id ?? "") === campaignId;
+}
+
 function mapRun(row: Record<string, unknown>): Record<string, unknown> {
   return {
     id: String(row.id),
@@ -484,6 +546,9 @@ export function registerStudioRoutes(router: Router, db?: Db): void {
       if (body.forbiddenElements !== undefined) merged.forbiddenElements = stringArrayFrom(body.forbiddenElements);
       if (body.keywords !== undefined) merged.keywords = stringArrayFrom(body.keywords);
       if (body.requiresPhotorealism !== undefined) merged.requiresPhotorealism = body.requiresPhotorealism === true;
+      if (body.script !== undefined) merged.script = asString(body.script).slice(0, 6000) || undefined;
+      if (body.narrationScript !== undefined) merged.narrationScript = asString(body.narrationScript).slice(0, 6000) || undefined;
+      if (body.references !== undefined) merged.references = stringArrayFrom(body.references);
       merged.objective = objective;
 
       const allowedKinds = ["image", "banner", "ad", "carousel", "video", "story", "thumbnail"];
@@ -494,12 +559,28 @@ export function registerStudioRoutes(router: Router, db?: Db): void {
         : adjustmentOfRunId && allowedKinds.includes(priorKind)
           ? priorKind
           : inferCreativeKind(`${objective} ${asString(merged.product)} ${asString(merged.offer)}`);
-      const dims = kindDimensions(kind, objective);
-      const quality = asString(body.quality) || "standard";
+      const priorHasDims = adjustmentOfRunId
+        && !allowedKinds.includes(requestedKind)
+        && Number.isFinite(Number(priorSpec.width))
+        && Number.isFinite(Number(priorSpec.height));
+      const dims = priorHasDims
+        ? {
+            width: Math.max(16, Math.min(8192, Math.round(Number(priorSpec.width)))),
+            height: Math.max(16, Math.min(8192, Math.round(Number(priorSpec.height)))),
+            fps: Math.max(1, Math.min(60, Math.round(Number(priorSpec.fps) || 30))),
+            durationMs: Math.max(200, Math.min(60_000, Math.round(Number(priorSpec.durationMs) || 5000))),
+          }
+        : kindDimensions(kind, objective);
+      const qualityRaw = asString(body.quality) || asString(priorSpec.quality) || "standard";
+      const quality = ["draft", "standard", "high", "premium"].includes(qualityRaw) ? qualityRaw : "standard";
       const threshold = quality === "draft" ? 85 : quality === "premium" ? 91 : quality === "high" ? 90 : 88;
       const maxAttempts = quality === "draft" ? 1 : quality === "premium" ? 3 : 2;
-      const timeoutMs = Math.max(30_000, Math.min(30 * 60_000, asNumber(body.timeoutMs) ?? 10 * 60_000));
-      const maxCostCents = Math.max(0, Math.round(asNumber(body.maxCostCents) ?? 0));
+      const timeoutMs = Math.max(30_000, Math.min(30 * 60_000, asNumber(body.timeoutMs) ?? asNumber(priorSpec.timeoutMs) ?? 10 * 60_000));
+      const maxCostCents = Math.max(0, Math.round(asNumber(body.maxCostCents) ?? asNumber(body.budgetCents) ?? asNumber(priorSpec.maxCostCents) ?? 0));
+      const referenceAssetIds = stringArrayFrom(body.referenceAssetIds ?? providedBrief.referenceAssetIds ?? priorBrief.referenceAssetIds ?? priorSpec.referenceAssetIds);
+      const memoryIds = stringArrayFrom(body.memoryIds ?? providedBrief.memoryIds ?? priorBrief.memoryIds ?? priorSpec.memoryIds);
+      const videoModeRaw = asString(body.videoMode) || asString(priorSpec.videoMode);
+      const videoMode = ["auto", "generative", "programmatic", "hybrid"].includes(videoModeRaw) ? videoModeRaw : undefined;
       const spec: Record<string, unknown> = {
         kind,
         width: dims.width,
@@ -510,12 +591,19 @@ export function registerStudioRoutes(router: Router, db?: Db): void {
         maxAttempts,
         timeoutMs,
         maxCostCents,
-        authorizeSpend: body.authorizeSpend === true,
-        allowLocalFallback: true,
-        requireVisionReview: false,
-        ...(asString(body.providerId) ? { providerId: asString(body.providerId) } : {}),
-        ...(asString(body.clientId) ? { clientId: asString(body.clientId) } : {}),
-        ...(asString(body.campaignId) ? { campaignId: asString(body.campaignId) } : {}),
+        quality,
+        authorizeSpend: body.authorizeSpend === true || (adjustmentOfRunId && priorSpec.authorizeSpend === true && body.authorizeSpend !== false),
+        allowLocalFallback: body.allowLocalFallback === false ? false : true,
+        requireVisionReview: quality === "premium",
+        ...(videoMode ? { videoMode } : {}),
+        ...(body.requireGenerative === true || priorSpec.requireGenerative === true ? { requireGenerative: true } : {}),
+        ...(referenceAssetIds.length > 0 ? { referenceAssetIds: referenceAssetIds.slice(0, 20) } : {}),
+        ...(memoryIds.length > 0 ? { memoryIds: memoryIds.slice(0, 20) } : {}),
+        ...(adjustmentOfRunId ? { editOfRunId: adjustmentOfRunId, editInstruction: promptInput.slice(0, 2000) } : {}),
+        ...(asString(body.providerId) || asString(priorSpec.providerId) ? { providerId: asString(body.providerId) || asString(priorSpec.providerId) } : {}),
+        ...(asString(body.model) ? { model: asString(body.model).slice(0, 160) } : {}),
+        ...(asString(body.clientId) || asString(priorSpec.clientId) ? { clientId: asString(body.clientId) || asString(priorSpec.clientId) } : {}),
+        ...(asString(body.campaignId) || asString(priorSpec.campaignId) ? { campaignId: asString(body.campaignId) || asString(priorSpec.campaignId) } : {}),
       };
       const rawName = asString(body.name).trim() || asString(merged.product).trim() || objective.split(/[.!?;\n]/)[0]!.trim();
       const nameWords = rawName.split(/\s+/).filter(Boolean);
@@ -753,6 +841,48 @@ export function registerStudioRoutes(router: Router, db?: Db): void {
     }, res);
   });
 
+  router.post("/creative/projects/:id/restore", async (req: Request, res: Response) => {
+    await withDb(async (database) => {
+      const body = asRecord(req.body);
+      const companyId = requireCompany(body.companyId ?? req.query.companyId);
+      const id = requireUuid(req.params.id, "projectId");
+      const targetVersion = Math.round(asNumber(body.version) ?? NaN);
+      if (!Number.isFinite(targetVersion) || targetVersion < 1) throw new SquadiaError(400, "Informe version (inteiro >= 1).");
+      const projectRows = await rowsOf(database, sql`select * from ${sql.raw(T.projects)} where id = ${id} and company_id = ${companyId} limit 1`);
+      const project = projectRows[0];
+      if (!project) throw new SquadiaError(404, "Projeto do Creative Studio não encontrado.");
+      const versionRows = await rowsOf(database, sql`
+        select * from ${sql.raw(T.versions)} where project_id = ${id} and company_id = ${companyId} and version = ${targetVersion} limit 1
+      `);
+      const target = versionRows[0];
+      if (!target) throw new SquadiaError(404, "Versão do projeto não encontrada.");
+      const document = asRecord(target.document);
+      const newVersion = Number(project.version ?? 1) + 1;
+      const now = nowIso();
+      const sha256 = createHash("sha256").update(JSON.stringify(document)).digest("hex");
+      await database.execute(sql`
+        update ${sql.raw(T.projects)} set
+          name = ${asString(document.name) || String(project.name)},
+          kind = ${asString(document.kind) || String(project.kind)},
+          width = ${Number(document.width ?? project.width)},
+          height = ${Number(document.height ?? project.height)},
+          fps = ${Number(document.fps ?? project.fps)},
+          duration_ms = ${Number(document.durationMs ?? project.duration_ms)},
+          version = ${newVersion},
+          status = ${"draft"},
+          document = ${JSON.stringify(document)}::jsonb,
+          updated_at = ${now}
+        where id = ${id} and company_id = ${companyId}
+      `);
+      await database.execute(sql`
+        insert into ${sql.raw(T.versions)} (id, project_id, company_id, version, document, sha256, summary, created_at)
+        values (${randomUUID()}, ${id}, ${companyId}, ${newVersion}, ${JSON.stringify(document)}::jsonb, ${sha256}, ${JSON.stringify({ ...documentSummary(document), note: `restore:v${targetVersion}` })}::jsonb, ${now})
+      `);
+      const rows = await rowsOf(database, sql`select * from ${sql.raw(T.projects)} where id = ${id} and company_id = ${companyId} limit 1`);
+      res.json({ project: mapProject(rows[0]!, true), restoredFromVersion: targetVersion });
+    }, res);
+  });
+
   router.post("/creative/projects/:id/render", async (req: Request, res: Response) => {
     await withDb(async (database) => {
       const body = asRecord(req.body);
@@ -829,6 +959,206 @@ export function registerStudioRoutes(router: Router, db?: Db): void {
   // -------------------------------------------------------------------------
   // Asset Library (read/approval + content streaming)
   // -------------------------------------------------------------------------
+
+  router.post("/creative/assets", async (req: Request, res: Response) => {
+    await withDb(async (database) => {
+      const body = asRecord(req.body);
+      const companyId = requireCompany(body.companyId ?? req.query.companyId);
+      const rawData = asString(body.dataBase64).replace(/^data:[^;]+;base64,/i, "").trim();
+      if (!rawData) throw new SquadiaError(400, "Envie o arquivo como dataBase64.");
+      let bytes: Buffer;
+      try {
+        bytes = Buffer.from(rawData, "base64");
+      } catch {
+        throw new SquadiaError(400, "Arquivo base64 inválido.");
+      }
+      if (bytes.length === 0) throw new SquadiaError(400, "Arquivo vazio.");
+      const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+      if (bytes.length > MAX_UPLOAD_BYTES) throw new SquadiaError(413, "Referência excede o limite de 20 MB.");
+      const originalFilename = path.basename(asString(body.filename) || "referencia.png").replace(/[^\w.\- ]+/g, "-").slice(0, 160) || "referencia.png";
+      const ext = path.extname(originalFilename).toLowerCase() || ".png";
+      const allowed = new Map<string, string>([
+        [".png", "image/png"],
+        [".jpg", "image/jpeg"],
+        [".jpeg", "image/jpeg"],
+        [".webp", "image/webp"],
+        [".gif", "image/gif"],
+        [".mp4", "video/mp4"],
+        [".webm", "video/webm"],
+      ]);
+      const contentType = allowed.get(ext) ?? "";
+      if (!contentType) throw new SquadiaError(400, "Formato não suportado para referência. Use PNG, JPEG, WebP, GIF, MP4 ou WebM.");
+      const kindRaw = asString(body.kind).trim().toLowerCase().replace(/[_\s]+/g, "-") || "reference";
+      const allowedKinds = ["brand-kit", "design-tokens", "product-photo", "character", "moodboard", "style", "3d-model", "texture", "material", "font", "logo", "icon", "graphic", "template", "editable-project", "prompt", "mask", "composition-reference", "reference", "image", "video", "audio", "document", "other"];
+      const kind = allowedKinds.includes(kindRaw) ? kindRaw : "reference";
+      const clientId = asString(body.clientId).trim() || null;
+      const campaignId = asString(body.campaignId).trim() || null;
+      const name = (asString(body.name).trim() || path.basename(originalFilename, ext)).slice(0, 180) || "Referência";
+      const description = asString(body.description).trim().slice(0, 4000) || null;
+      const tags = Array.isArray(body.tags)
+        ? [...new Set(body.tags.map((tag) => String(tag ?? "").trim().toLowerCase()).filter(Boolean).slice(0, 40))]
+        : [];
+      const requestedStatus = asString(body.status);
+      const approved = requestedStatus === "approved" || (requestedStatus !== "draft" && body.approved !== false);
+      const status = approved ? "approved" : "draft";
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      const slug = safePathSegment(name.toLowerCase(), "asset");
+      const storedName = `${slug}-${sha256.slice(0, 12)}${ext}`;
+      const dir = path.join(
+        resolveCreativeDataDir(),
+        "assets",
+        safePathSegment(companyId, "company"),
+        safePathSegment(clientId ?? "no-client", "no-client"),
+        safePathSegment(campaignId ?? "no-campaign", "no-campaign"),
+      );
+      await mkdir(dir, { recursive: true });
+      const storedPath = path.join(dir, storedName);
+      await writeFile(storedPath, bytes);
+      let width: number | null = null;
+      let height: number | null = null;
+      if (contentType.startsWith("image/")) {
+        try {
+          const meta = await sharp(bytes).metadata();
+          width = meta.width ?? null;
+          height = meta.height ?? null;
+        } catch {
+          // dimensions best effort
+        }
+      }
+      const id = randomUUID();
+      const now = nowIso();
+      const license = cleanJson(stripUnsafeKeys({
+        type: "user-upload",
+        holder: null,
+        url: null,
+        restrictions: null,
+        commercialUse: null,
+        attributionRequired: null,
+        ...(asRecord(body.license)),
+      }));
+      const metadata = cleanJson(stripUnsafeKeys({
+        uploadedFrom: "studio-ui",
+        mediaType: contentType.startsWith("video/") ? "video" : "image",
+        ...(asRecord(body.metadata)),
+      }));
+      const provenance = cleanJson(stripUnsafeKeys({
+        source: "studio-upload",
+        originalFilename,
+        sha256,
+        uploadedAt: now,
+        ...(asRecord(body.provenance)),
+      }));
+      await database.execute(sql`
+        insert into ${sql.raw(T.assets)}
+          (id, company_id, client_id, campaign_id, kind, name, description, tags, status, filename, content_type, byte_size, sha256, file_path, width, height, duration_ms, metadata, provenance, license, version, parent_id, approved, created_by, created_at, updated_at)
+        values
+          (${id}, ${companyId}, ${clientId}, ${campaignId}, ${kind}, ${name}, ${description}, ${JSON.stringify(tags)}::jsonb, ${status}, ${originalFilename}, ${contentType}, ${bytes.length}, ${sha256}, ${storedPath}, ${width}, ${height}, null, ${JSON.stringify(metadata)}::jsonb, ${JSON.stringify(provenance)}::jsonb, ${JSON.stringify(license)}::jsonb, 1, null, ${approved}, ${"studio-ui"}, ${now}, ${now})
+      `);
+      await database.execute(sql`
+        insert into ${sql.raw(T.assetVersions)} (id, asset_id, company_id, version, file_path, sha256, byte_size, provenance, license, created_at)
+        values (${randomUUID()}, ${id}, ${companyId}, 1, ${storedPath}, ${sha256}, ${bytes.length}, ${JSON.stringify(provenance)}::jsonb, ${JSON.stringify(license)}::jsonb, ${now})
+      `);
+      const rows = await rowsOf(database, sql`
+        select id, company_id, client_id, campaign_id, kind, name, description, tags, status, filename, content_type,
+               byte_size, sha256, width, height, duration_ms, metadata, provenance, license, version, approved,
+               created_by, created_at, updated_at
+        from ${sql.raw(T.assets)} where id = ${id} and company_id = ${companyId} limit 1
+      `);
+      res.status(201).json({ asset: mapAsset(rows[0]!) });
+    }, res);
+  });
+
+  router.get("/creative/memories", async (req: Request, res: Response) => {
+    await withDb(async (database) => {
+      const companyId = requireCompany(req.query.companyId);
+      const clientId = asString(req.query.clientId).trim() || null;
+      const campaignId = asString(req.query.campaignId).trim() || null;
+      const rows = await rowsOf(database, sql`
+        select * from ${sql.raw(T.memories)} where company_id = ${companyId} order by updated_at desc limit 300
+      `).catch((err) => {
+        if (isTableMissing(err)) return [];
+        throw err;
+      });
+      res.json({ memories: rows.filter((row) => memoryVisible(row, clientId, campaignId)).map(mapMemory) });
+    }, res);
+  });
+
+  router.post("/creative/memories", async (req: Request, res: Response) => {
+    await withDb(async (database) => {
+      const body = asRecord(req.body);
+      const companyId = requireCompany(body.companyId ?? req.query.companyId);
+      const clientId = asString(body.clientId).trim() || null;
+      const campaignId = asString(body.campaignId).trim() || null;
+      const name = asString(body.name).trim().slice(0, 180);
+      if (!name) throw new SquadiaError(400, "Informe um nome para a referência criativa.");
+      const kind = asString(body.kind).trim().toLowerCase().replace(/[_\s]+/g, "-") || "other";
+      const scopeRaw = asString(body.scope);
+      const scope = ["company", "client", "campaign"].includes(scopeRaw)
+        ? scopeRaw
+        : campaignId ? "campaign" : clientId ? "client" : "company";
+      if (scope === "campaign" && (!clientId || !campaignId)) throw new SquadiaError(400, "Escopo campaign exige clientId e campaignId.");
+      if (scope === "client" && !clientId) throw new SquadiaError(400, "Escopo client exige clientId.");
+      const assetId = asString(body.assetId).trim() || null;
+      const referenceAssetIds = stringArrayFrom(body.referenceAssetIds).slice(0, 30);
+      const shareExistingAsset = body.shareExistingAsset === true;
+      const verifyAsset = async (id: string) => {
+        if (!UUID_RE.test(id)) throw new SquadiaError(400, "assetId/referenceAssetIds devem ser UUIDs.");
+        const rows = await rowsOf(database, sql`
+          select id, client_id, campaign_id, status, name from ${sql.raw(T.assets)} where id = ${id} and company_id = ${companyId} limit 1
+        `);
+        if (!rows[0]) throw new SquadiaError(404, "Ativo não encontrado na biblioteca.");
+        if (rows[0].client_id && String(rows[0].client_id) !== (clientId ?? "") && !shareExistingAsset) {
+          throw new SquadiaError(403, `O ativo ${String(rows[0].name ?? id)} pertence a outro cliente; compartilhar exige autorização explícita.`);
+        }
+        if (rows[0].campaign_id && String(rows[0].campaign_id) !== (campaignId ?? "") && !shareExistingAsset) {
+          throw new SquadiaError(403, `O ativo ${String(rows[0].name ?? id)} pertence a outra campanha/escopo; compartilhar exige autorização explícita.`);
+        }
+      };
+      if (assetId) await verifyAsset(assetId);
+      for (const refId of referenceAssetIds) await verifyAsset(refId);
+      const content = cleanJson(stripUnsafeKeys(asRecord(body.content))) as Record<string, unknown>;
+      if (shareExistingAsset && assetId) content.crossClientSharing = { authorized: true, savedAt: nowIso() };
+      const id = randomUUID();
+      const now = nowIso();
+      await database.execute(sql`
+        insert into ${sql.raw(T.memories)}
+          (id, company_id, client_id, campaign_id, kind, name, description, tags, scope, shared_with, asset_id, reference_asset_ids, content, status, approved, created_by, created_at, updated_at)
+        values
+          (${id}, ${companyId}, ${clientId}, ${campaignId}, ${kind}, ${name}, ${asString(body.description).slice(0, 4000) || null}, ${JSON.stringify(stringArrayFrom(body.tags).map((tag) => tag.toLowerCase()))}::jsonb, ${scope}, ${JSON.stringify(stringArrayFrom(body.sharedWith))}::jsonb, ${assetId}, ${JSON.stringify(referenceAssetIds)}::jsonb, ${JSON.stringify(content)}::jsonb, ${"active"}, ${body.approved !== false}, ${"studio-ui"}, ${now}, ${now})
+      `);
+      const rows = await rowsOf(database, sql`select * from ${sql.raw(T.memories)} where id = ${id} and company_id = ${companyId} limit 1`);
+      res.status(201).json({ memory: mapMemory(rows[0]!) });
+    }, res);
+  });
+
+  router.patch("/creative/memories/:id", async (req: Request, res: Response) => {
+    await withDb(async (database) => {
+      const body = asRecord(req.body);
+      const companyId = requireCompany(body.companyId ?? req.query.companyId);
+      const id = requireUuid(req.params.id, "memoryId");
+      const existingRows = await rowsOf(database, sql`select * from ${sql.raw(T.memories)} where id = ${id} and company_id = ${companyId} limit 1`);
+      const existing = existingRows[0];
+      if (!existing) throw new SquadiaError(404, "Referência criativa não encontrada.");
+      const name = body.name !== undefined ? asString(body.name).slice(0, 180) || String(existing.name) : String(existing.name);
+      const description = body.description !== undefined ? asString(body.description).slice(0, 4000) || null : existing.description ?? null;
+      const tags = body.tags !== undefined ? stringArrayFrom(body.tags).map((tag) => tag.toLowerCase()) : existing.tags;
+      const sharedWith = body.sharedWith !== undefined ? stringArrayFrom(body.sharedWith) : existing.shared_with;
+      const content = body.content !== undefined ? { ...asRecord(existing.content), ...cleanJson(stripUnsafeKeys(asRecord(body.content))) as Record<string, unknown> } : existing.content;
+      const status = body.status === "archived" ? "archived" : body.status === "active" ? "active" : String(existing.status ?? "active");
+      const approved = typeof body.approved === "boolean" ? body.approved : existing.approved !== false;
+      const scope = body.scope !== undefined && ["company", "client", "campaign"].includes(asString(body.scope)) ? asString(body.scope) : String(existing.scope);
+      await database.execute(sql`
+        update ${sql.raw(T.memories)} set
+          name = ${name}, description = ${description}, tags = ${JSON.stringify(tags)}::jsonb,
+          scope = ${scope}, shared_with = ${JSON.stringify(sharedWith)}::jsonb,
+          content = ${JSON.stringify(content)}::jsonb, status = ${status}, approved = ${approved},
+          updated_at = ${nowIso()}
+        where id = ${id} and company_id = ${companyId}
+      `);
+      const rows = await rowsOf(database, sql`select * from ${sql.raw(T.memories)} where id = ${id} and company_id = ${companyId} limit 1`);
+      res.json({ memory: mapMemory(rows[0]!) });
+    }, res);
+  });
 
   router.get("/creative/assets", async (req: Request, res: Response) => {
     await withDb(async (database) => {

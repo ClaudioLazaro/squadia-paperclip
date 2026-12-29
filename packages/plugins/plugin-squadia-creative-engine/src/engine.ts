@@ -11,6 +11,8 @@ import { runBlenderOperation, encodeBlenderAnimationFrames, blenderSceneSummary,
 import { describeGatewayProviders, providerTypeCatalog, listGatewayProviders, MultimodalProviderGateway, type GatewayInputAsset, type ExecuteOperationInput } from "./provider-gateway.js";
 import { detectHardwareProfile, buildCapabilityReport } from "./hardware.js";
 import {
+  applyMemoryStyleToBrand,
+  applyMemoryStyleToPlan,
   executeProductionPipeline,
   normalizeProductionBrief,
   normalizeProductionSpec,
@@ -21,6 +23,7 @@ import {
   type PipelineReference,
   type PipelineReviewOutcome,
   type ProductionPipelineRuntime,
+  type ProductionSpec,
 } from "./pipeline.js";
 import {
   defaultStudioTemplate,
@@ -42,6 +45,21 @@ import { runProcessBuffer } from "./process-runner.js";
 import { buildArtDirection, normalizeArtDirectionPlan, artDirectionSummary, normalizeBrief, type ArtDirectionPlan } from "./art-direction.js";
 import { getBrandKit, setBrandKit } from "./brand.js";
 import { ComponentManager, probeBinaryVersion, resolvePlatformKey, type BinaryName, type ComponentCatalogEntry, type InstallProgress, type PlatformKey } from "./components.js";
+import { CreativeMemoryService, memoryPromptTokens, memoryRoleForKind } from "./creative-memory.js";
+import {
+  normalizeEditOperations,
+  planIncrementalEdits,
+  type CreativeEditOperation,
+  type EditLineage,
+  type IncrementalEditPlan,
+} from "./incremental-edit.js";
+import {
+  orchestrateCreativePlan,
+  orchestrationPlanSummary,
+  stableSeed,
+  type CreativeOrchestrationPlan,
+  type OrchestrationCapabilities,
+} from "./orchestrator.js";
 import { buildSlidesPdf, composeLocalImage, type ImageOutputFormat } from "./composer.js";
 import {
   buildAssetPrompt,
@@ -95,6 +113,8 @@ import {
   type SceneTheme,
 } from "./scene-graph.js";
 import {
+  assembleVideoClips,
+  buildCuesFromScenes,
   buildStoryboard,
   normalizeStoryboard,
   renderStoryboardFrames,
@@ -117,6 +137,7 @@ import type {
   HostBridge,
   JsonObject,
   JobRow,
+  MediaOperation,
   ProductionRunRow,
   RuntimeConfig,
   StudioProjectRow,
@@ -198,6 +219,7 @@ function parseBrandRecord(raw: Record<string, unknown>): Partial<RuntimeConfig> 
   if (raw.openaiBaseUrl !== undefined) config.openaiBaseUrl = String(raw.openaiBaseUrl);
   if (raw.openaiApiKey !== undefined) config.openaiApiKey = raw.openaiApiKey as RuntimeConfig["openaiApiKey"];
   if (raw.openaiImageModel !== undefined) config.openaiImageModel = String(raw.openaiImageModel);
+  if (raw.openaiTextModel !== undefined) config.openaiTextModel = String(raw.openaiTextModel);
   if (raw.openaiTtsModel !== undefined) config.openaiTtsModel = String(raw.openaiTtsModel);
   if (raw.openaiTtsVoice !== undefined) config.openaiTtsVoice = String(raw.openaiTtsVoice);
   if (raw.openaiSttModel !== undefined) config.openaiSttModel = String(raw.openaiSttModel);
@@ -207,7 +229,7 @@ function parseBrandRecord(raw: Record<string, unknown>): Partial<RuntimeConfig> 
   if (raw.comfyuiWorkflow && typeof raw.comfyuiWorkflow === "object") config.comfyuiWorkflow = raw.comfyuiWorkflow as JsonObject;
   if (raw.comfyuiCheckpoint !== undefined) config.comfyuiCheckpoint = String(raw.comfyuiCheckpoint);
   if (Array.isArray(raw.providers)) {
-    const kinds = ["image", "video", "tts", "stt", "vision", "design", "multimodal"];
+    const kinds = ["image", "video", "tts", "stt", "vision", "text", "design", "multimodal"];
     const types = ["openai", "comfyui", "gemini", "google", "fal", "replicate", "runway", "canva", "penpot"];
     config.providers = raw.providers
       .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === "object" && !Array.isArray(entry)))
@@ -219,6 +241,12 @@ function parseBrandRecord(raw: Record<string, unknown>): Partial<RuntimeConfig> 
         secretRef: entry.secretRef as RuntimeConfig["openaiApiKey"],
         secretRefSecondary: entry.secretRefSecondary as RuntimeConfig["openaiApiKey"],
         model: typeof entry.model === "string" ? entry.model : undefined,
+        models: entry.models && typeof entry.models === "object" && !Array.isArray(entry.models)
+          ? Object.fromEntries(Object.entries(entry.models as Record<string, unknown>).filter(([, value]) => typeof value === "string").map(([key, value]) => [key, String(value)]))
+          : undefined,
+        fallbackProviderIds: Array.isArray(entry.fallbackProviderIds)
+          ? entry.fallbackProviderIds.map((value) => String(value)).filter(Boolean)
+          : undefined,
         voice: typeof entry.voice === "string" ? entry.voice : undefined,
         workflow: entry.workflow && typeof entry.workflow === "object" ? entry.workflow as JsonObject : undefined,
         checkpoint: typeof entry.checkpoint === "string" ? entry.checkpoint : undefined,
@@ -244,6 +272,7 @@ export class CreativeEngine {
   readonly providers: ProviderService;
   readonly gateway: MultimodalProviderGateway;
   readonly assets: AssetLibraryService;
+  readonly memory: CreativeMemoryService;
   readonly artifacts: ArtifactService;
   readonly queue: JobQueue;
   readonly env: NodeJS.ProcessEnv;
@@ -280,6 +309,7 @@ export class CreativeEngine {
     this.providers = new ProviderService({ host: this.host, db: this.db, logger: this.logger });
     this.gateway = new MultimodalProviderGateway({ host: this.host, db: this.db, logger: this.logger });
     this.assets = new AssetLibraryService({ db: this.db, host: this.host, layout: this.layout, env: this.env, logger: this.logger });
+    this.memory = new CreativeMemoryService({ db: this.db, logger: this.logger });
     this.artifacts = new ArtifactService({ db: this.db, host: this.host, layout: this.layout, logger: this.logger });
     const executors = new Map<string, (job: JobRow, ctx: JobExecutionContext) => Promise<JsonObject>>();
     this.registerExecutors(executors);
@@ -480,7 +510,12 @@ export class CreativeEngine {
           return { buffer, sha256: resolved.sha256 };
         }
         if (!source || typeof source !== "object" || Array.isArray(source)) return null;
-        const record = source as SceneImageSource;
+        const record = source as SceneImageSource & { assetId?: string };
+        if (record.assetId) {
+          const resolvedAsset = await this.assets.resolveSource(companyId, { assetId: record.assetId });
+          if (!resolvedAsset?.bytes?.length) return null;
+          return { buffer: resolvedAsset.bytes, sha256: resolvedAsset.sha256 };
+        }
         let input: SourceRefInput | null = null;
         if (record.artifactId) input = { artifactId: record.artifactId };
         else if (record.attachmentId) input = { attachmentId: record.attachmentId };
@@ -614,6 +649,10 @@ export class CreativeEngine {
     expectedWidth?: number;
     expectedHeight?: number;
     expectedAspectRatio?: number;
+    expectedDurationSeconds?: number | null;
+    expectedFps?: number | null;
+    additionalSceneText?: string[];
+    paletteOverride?: Partial<Record<"background" | "surface" | "primary" | "secondary" | "accent" | "text" | "muted", string>> | null;
     artifactId?: string | null;
     sceneId?: string | null;
     authorizeSpend?: boolean;
@@ -625,6 +664,8 @@ export class CreativeEngine {
       width: input.expectedWidth,
       height: input.expectedHeight,
       aspectRatio: input.expectedAspectRatio,
+      ...(input.expectedDurationSeconds !== null && input.expectedDurationSeconds !== undefined ? { durationSeconds: input.expectedDurationSeconds } : {}),
+      ...(input.expectedFps !== null && input.expectedFps !== undefined ? { fps: input.expectedFps } : {}),
     };
     let technicalReport: ValidationReport | null = null;
     try {
@@ -658,6 +699,10 @@ export class CreativeEngine {
       expectedWidth: input.expectedWidth,
       expectedHeight: input.expectedHeight,
       expectedAspectRatio: input.expectedAspectRatio,
+      expectedDurationSeconds: input.expectedDurationSeconds,
+      expectedFps: input.expectedFps,
+      additionalSceneText: input.additionalSceneText,
+      paletteOverride: input.paletteOverride ?? undefined,
       technicalReport,
       components: this.components,
       workDir: input.workDir,
@@ -1758,6 +1803,369 @@ export class CreativeEngine {
         lastScore: typeof run.result?.score === "number" ? run.result.score : (typeof run.result?.lastScore === "number" ? run.result.lastScore : null),
         delivered: (run.result?.delivered as JsonObject | undefined) ?? null,
         outcome: run.result?.outcome ?? null,
+      })),
+      count: rows.length,
+    };
+  }
+
+  private async buildReferencesForPlanning(companyId: string, brief: ReturnType<typeof normalizeProductionBrief>, spec: ProductionSpec, brand: BrandKit, limit = 12): Promise<PipelineReference[]> {
+    const clientId = spec.clientId ?? null;
+    const campaignId = spec.campaignId ?? null;
+    const allApproved = await this.db.listAssets({ companyId, statuses: ["approved"], approved: true, limit: 400 });
+    const isolated = allApproved.filter((asset) => {
+      if (asset.clientId && asset.clientId !== clientId) return false;
+      if (asset.campaignId && campaignId && asset.campaignId !== campaignId) return false;
+      if (asset.campaignId && !campaignId) return false;
+      return true;
+    });
+    const ranked = rankReferenceAssets(isolated, brief).slice(0, limit);
+    const references: PipelineReference[] = ranked.map((asset) => ({
+      id: asset.id,
+      kind: asset.kind,
+      name: asset.name,
+      role: selectReferenceRole(asset.kind),
+      assetId: asset.id,
+      approved: asset.approved && asset.status === "approved",
+      contentType: asset.contentType,
+    }));
+    for (const pinnedId of (spec.referenceAssetIds ?? []).slice(0, 20)) {
+      if (!pinnedId || references.some((ref) => ref.assetId === pinnedId)) continue;
+      const pinned = await this.db.getAsset(pinnedId).catch(() => null);
+      if (!pinned || pinned.companyId !== companyId || pinned.status === "archived") continue;
+      if (pinned.clientId && pinned.clientId !== clientId) continue;
+      if (pinned.campaignId && campaignId && pinned.campaignId !== campaignId) continue;
+      if (pinned.campaignId && !campaignId) continue;
+      references.unshift({ id: pinned.id, kind: pinned.kind, name: pinned.name, role: selectReferenceRole(pinned.kind), assetId: pinned.id, approved: pinned.approved && pinned.status === "approved", contentType: pinned.contentType });
+    }
+    try {
+      const resolvedMemory = await this.memory.resolve({
+        companyId,
+        clientId,
+        campaignId,
+        briefText: `${brief.objective} ${brief.product ?? ""} ${brief.offer ?? ""} ${brief.audience ?? ""}`,
+        keywords: brief.keywords ?? [],
+        limit: 10,
+      });
+      for (const memoryId of (spec.memoryIds ?? []).slice(0, 20)) {
+        if (resolvedMemory.items.some((item) => item.id === memoryId)) continue;
+        const item = await this.db.getMemoryItem(memoryId).catch(() => null);
+        if (item && this.memory.isVisible(item, { companyId, clientId, campaignId })) resolvedMemory.items.push(item);
+      }
+      for (const item of resolvedMemory.items) {
+        const role = memoryRoleForKind(item.kind);
+        let asset: CreativeAssetRow | null = null;
+        if (item.assetId) {
+          asset = await this.db.getAsset(item.assetId).catch(() => null);
+          if (asset && (asset.companyId !== companyId || asset.status === "archived" || (asset.clientId && asset.clientId !== clientId) || (asset.campaignId && asset.campaignId !== campaignId))) asset = null;
+        }
+        const tokens = memoryPromptTokens(item);
+        references.push({
+          id: item.id,
+          kind: item.kind,
+          name: item.name,
+          role: role === "other" ? "other" : role,
+          ...(asset ? { assetId: asset.id, contentType: asset.contentType } : {}),
+          approved: true,
+          memoryId: item.id,
+          memoryKind: item.kind,
+          promptTokens: tokens.length > 0 ? tokens : undefined,
+          referenceAssetIds: item.referenceAssetIds.slice(0, 10),
+          memoryContent: item.content,
+        });
+      }
+    } catch (err) {
+      this.logger.warn(`Memória criativa indisponível: ${errorMessageOf(err)}`);
+    }
+    for (const logo of brand.logos.slice(0, 2)) {
+      if (logo.filePath) {
+        references.push({ id: `brand-logo-${logo.id}`, kind: "logo", name: logo.filename, role: "logo", filePath: logo.filePath, approved: true });
+      }
+    }
+    return references;
+  }
+
+  async orchestrateTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    const brief = normalizeProductionBrief(params.brief ?? params);
+    const spec = normalizeProductionSpec(params.spec ?? params);
+    await mkdir(this.layout.tmp, { recursive: true });
+    const resolved = await this.resolvePlanFor(companyId, {
+      brief: brief as unknown as Record<string, unknown>,
+      segment: brief.segment,
+      format: brief.format,
+      issueId: await this.resolveIssueId(params.issueId, runCtx).catch(() => null),
+      persist: params.persist !== false,
+      name: asString(params.name) ?? brief.product ?? brief.headline,
+    });
+    const references = await this.buildReferencesForPlanning(companyId, brief, spec, resolved.brand);
+    const plan = await this.planCreativeFor(companyId, {
+      brief,
+      spec,
+      plan: resolved.plan,
+      references,
+      brand: resolved.brand,
+    }, { jobId: null, workDir: this.layout.tmp });
+    const summary = orchestrationPlanSummary(plan);
+    if (params.execute === true) {
+      const run = await this.productionRun({
+        name: asString(params.name) ?? brief.product ?? brief.headline ?? "Produção criativa",
+        brief,
+        spec,
+        ...(params.issueId ? { issueId: params.issueId } : {}),
+        ...(params.waitMs ? { waitMs: params.waitMs } : {}),
+      }, runCtx);
+      return { plan: summary, orchestrationPlan: plan as unknown as JsonObject, run };
+    }
+    return { plan: summary, orchestrationPlan: plan as unknown as JsonObject };
+  }
+
+  async memorySaveTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const references = Array.isArray(params.referenceAssetIds)
+      ? params.referenceAssetIds.map(String)
+      : Array.isArray(params.references)
+        ? params.references.map((entry) => typeof entry === "string" ? entry : asString(asRecord(entry).assetId))
+        : [];
+    const memory = await this.memory.save({
+      companyId: runCtx.companyId,
+      clientId: asString(params.clientId) || null,
+      campaignId: asString(params.campaignId) || null,
+      kind: asString(params.kind),
+      name: asString(params.name) ?? "",
+      description: asString(params.description) ?? null,
+      tags: Array.isArray(params.tags) ? params.tags.map(String) : undefined,
+      scope: (["company", "client", "campaign"].includes(asString(params.scope) ?? "") ? asString(params.scope) : undefined) as never,
+      sharedWith: Array.isArray(params.sharedWith) ? params.sharedWith.map(String) : undefined,
+      assetId: asString(params.assetId) || null,
+      referenceAssetIds: references.filter((value): value is string => Boolean(value)),
+      content: asRecord(params.content),
+      status: asString(params.status) === "archived" ? "archived" : "active",
+      approved: params.approved !== false,
+      createdBy: runCtx.agentId ?? null,
+      shareExistingAsset: params.shareExistingAsset === true,
+    });
+    return { memory: memory as unknown as JsonObject, memoryId: memory.id };
+  }
+
+  async memoryListTool(companyId: string, params: Record<string, unknown>): Promise<JsonObject> {
+    const kinds = Array.isArray(params.kinds) ? params.kinds.map(String) : asString(params.kind) ? [asString(params.kind)!] : undefined;
+    const tags = Array.isArray(params.tags) ? params.tags.map(String) : undefined;
+    const rows = await this.memory.list(companyId, {
+      clientId: asString(params.clientId) || null,
+      campaignId: asString(params.campaignId) || null,
+      kinds,
+      tags,
+      activeOnly: params.includeArchived !== true ? true : false,
+      limit: asNumber(params.limit) ?? 100,
+      enforceIsolation: true,
+    });
+    return { memories: rows as unknown as JsonObject[], count: rows.length, isolation: { applied: true, clientId: asString(params.clientId) || null, campaignId: asString(params.campaignId) || null } };
+  }
+
+  async memoryGetTool(companyId: string, params: Record<string, unknown>): Promise<JsonObject> {
+    const id = asString(params.memoryId) ?? asString(params.id);
+    if (!id) throw new CreativeError("memory_id_required", "Informe memoryId.");
+    const item = await this.memory.get(companyId, id);
+    if (!this.memory.isVisible(item, { companyId, clientId: asString(params.clientId) || null, campaignId: asString(params.campaignId) || null })) {
+      throw new CreativeError("memory_forbidden", "Referência criativa não visível neste escopo de cliente/campanha.", { memoryId: id });
+    }
+    return { memory: item as unknown as JsonObject };
+  }
+
+  async memoryUpdateTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const id = asString(params.memoryId) ?? asString(params.id);
+    if (!id) throw new CreativeError("memory_id_required", "Informe memoryId.");
+    const patch: Record<string, unknown> = {};
+    for (const key of ["name", "description", "kind", "scope", "status"]) {
+      if (params[key] !== undefined) patch[key] = params[key];
+    }
+    for (const key of ["tags", "sharedWith", "referenceAssetIds"]) {
+      if (Array.isArray(params[key])) patch[key] = (params[key] as unknown[]).map(String);
+    }
+    if (params.assetId !== undefined) patch.assetId = asString(params.assetId) || null;
+    if (params.content && typeof params.content === "object") patch.content = params.content;
+    if (params.approved !== undefined) patch.approved = params.approved === true;
+    const memory = await this.memory.update(runCtx.companyId, id, patch as never);
+    return { memory: memory as unknown as JsonObject, memoryId: memory.id };
+  }
+
+  async incrementalEditTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    const runIdInput = asString(params.runId) ?? asString(params.sourceRunId);
+    let projectId = asString(params.projectId) ?? null;
+    let artifactId = asString(params.artifactId) ?? null;
+    let baseRun: ProductionRunRow | null = null;
+    if (runIdInput) {
+      baseRun = await this.db.getProductionRun(runIdInput);
+      if (!baseRun || baseRun.companyId !== companyId) throw new CreativeError("production_run_not_found", `Execução base não encontrada: ${runIdInput}`);
+      projectId = projectId ?? baseRun.projectId ?? null;
+      artifactId = artifactId ?? (asString(asRecord(baseRun.result?.delivered).artifactId) || null);
+    }
+    let artifactRow: ArtifactRow | null = null;
+    if (artifactId) {
+      artifactRow = await this.db.getArtifact(artifactId);
+      if (artifactRow && artifactRow.companyId !== companyId) artifactRow = null;
+      if (artifactRow && !projectId) projectId = asString(artifactRow.metadata.studioProjectId) || null;
+      if (!projectId && artifactRow) projectId = asString(artifactRow.metadata.studioProjectId) || null;
+    }
+    let project: StudioProjectRow | null = projectId ? await this.db.getStudioProject(projectId) : null;
+    if (!project && projectId) throw new CreativeError("studio_project_not_found", `Projeto base não encontrado: ${projectId}`);
+    if (!project) {
+      throw new CreativeError("edit_source_required", "Informe runId, projectId ou artifactId de uma criação com projeto do Studio vinculado para edição incremental.", { runId: runIdInput, projectId, artifactId });
+    }
+    if (project.companyId !== companyId) throw new CreativeError("studio_project_not_found", `Projeto base não encontrado: ${project.id}`);
+    if (!baseRun) {
+      const runs = await this.db.listProductionRuns({ companyId, limit: 200 });
+      baseRun = runs.find((run) => run.projectId === project!.id) ?? null;
+    }
+    const projectMetadata = asRecord(asRecord(project.document).metadata);
+    const projectPipelineMeta = asRecord(projectMetadata.pipeline);
+    const briefBase = baseRun ? normalizeProductionBrief(baseRun.brief) : normalizeProductionBrief({
+      objective: asString(projectPipelineMeta.objective) || project.name,
+      product: asString(project.name),
+      ...(asRecord(artifactRow?.metadata?.brief)),
+    });
+    const brief = normalizeProductionBrief({
+      ...briefBase,
+      ...(params.brief && typeof params.brief === "object" ? params.brief : {}),
+      ...(asString(params.objective) ? { objective: asString(params.objective) } : {}),
+    });
+    const instruction = asString(params.instruction) ?? asString(params.prompt) ?? asString(params.adjustment) ?? asString(params.objective) ?? "Ajuste incremental";
+    const operationsInput = Array.isArray(params.operations) ? params.operations.filter((entry) => entry && typeof entry === "object" && !Array.isArray(entry)) : undefined;
+    if (!operationsInput && instruction.trim().length < 2) throw new CreativeError("edit_instruction_required", "Informe instruction (linguagem natural) ou operations (edição estruturada).");
+    const inheritedSpecRaw: Record<string, unknown> = baseRun
+      ? { ...asRecord(baseRun.spec) }
+      : { kind: project.kind, width: project.width, height: project.height, fps: project.fps, durationMs: project.durationMs, allowLocalFallback: true };
+    const spec = normalizeProductionSpec({
+      ...inheritedSpecRaw,
+      ...(params.spec && typeof params.spec === "object" ? params.spec : {}),
+      editOfRunId: baseRun?.id ?? runIdInput ?? null,
+      editInstruction: instruction,
+      ...(operationsInput ? { editOperations: operationsInput } : {}),
+    });
+    // Need a persisted base run for runtime editBase lookup; create a synthetic one if source was a standalone project.
+    if (!baseRun && spec.editOfRunId) {
+      const now = nowIso();
+      const synthetic: ProductionRunRow = {
+        id: spec.editOfRunId,
+        companyId,
+        clientId: spec.clientId ?? null,
+        campaignId: spec.campaignId ?? null,
+        issueId: null,
+        projectId: project.id,
+        name: project.name,
+        brief: briefBase as unknown as JsonObject,
+        spec: inheritedSpecRaw,
+        status: "succeeded",
+        currentStage: "delivery",
+        attempts: 1,
+        maxAttempts: 1,
+        costCents: 0,
+        maxCostCents: 0,
+        deadlineAt: null,
+        result: { outcome: "delivered", studioProjectId: project.id },
+        createdAt: now,
+        updatedAt: now,
+        startedAt: now,
+        finishedAt: now,
+      };
+      await this.db.insertProductionRun(synthetic);
+      baseRun = synthetic;
+    }
+    const issueId = await this.resolveIssueId(params.issueId, runCtx);
+    const runId = newId();
+    const now = nowIso();
+    const timeoutMs = spec.timeoutMs ?? 600_000;
+    const maxCost = spec.maxCostCents ?? (await this.loadConfig(companyId)).maxCostCentsPerJob ?? 0;
+    const name = asString(params.name) ?? `${project.name} — ajuste`.slice(0, 120);
+    await this.db.insertProductionRun({
+      id: runId,
+      companyId,
+      clientId: spec.clientId ?? baseRun?.clientId ?? null,
+      campaignId: spec.campaignId ?? baseRun?.campaignId ?? null,
+      issueId,
+      projectId: project.id,
+      name,
+      brief: brief as unknown as JsonObject,
+      spec: spec as unknown as JsonObject,
+      status: "queued",
+      currentStage: "briefing",
+      attempts: 0,
+      maxAttempts: spec.maxAttempts ?? 3,
+      costCents: 0,
+      maxCostCents: maxCost,
+      deadlineAt: new Date(Date.now() + timeoutMs).toISOString(),
+      result: null,
+      createdAt: now,
+      updatedAt: now,
+      startedAt: null,
+      finishedAt: null,
+    });
+    const payload = await this.enqueueAndWait(
+      "production.run",
+      TOOLS.incrementalEdit,
+      { name, brief, spec, runId, editOfRunId: spec.editOfRunId, editInstruction: instruction, ...(operationsInput ? { editOperations: operationsInput } : {}), waitMs: params.waitMs },
+      runCtx,
+      { timeoutMs: Math.min(30 * 60_000, timeoutMs + 30_000), maxAttempts: 1, issueId },
+    );
+    return payload;
+  }
+
+  async providerUsageTool(companyId: string, params: Record<string, unknown>): Promise<JsonObject> {
+    const rows = await this.db.listProviderUsageByCompany({
+      companyId,
+      jobId: asString(params.jobId) || null,
+      providerId: asString(params.providerId) || null,
+      status: asString(params.status) || null,
+      since: asString(params.since) || null,
+      limit: asNumber(params.limit) ?? 500,
+    });
+    const byProvider = new Map<string, { providerId: string; calls: number; succeeded: number; failed: number; costCents: number; operations: Record<string, number>; models: Record<string, number> }>();
+    const byOperation: Record<string, { calls: number; costCents: number }> = {};
+    let totalCalls = 0;
+    let totalSucceeded = 0;
+    let totalFailed = 0;
+    let totalCostCents = 0;
+    for (const row of rows) {
+      const meta = asRecord(row.metadata);
+      const operation = asString(meta.operation) || row.kind || "unknown";
+      const model = asString(meta.model) || "unknown";
+      const entry = byProvider.get(row.providerId) ?? { providerId: row.providerId, calls: 0, succeeded: 0, failed: 0, costCents: 0, operations: {}, models: {} };
+      entry.calls += 1;
+      if (row.status === "succeeded") entry.succeeded += 1;
+      else entry.failed += 1;
+      entry.costCents += row.costCents ?? 0;
+      entry.operations[operation] = (entry.operations[operation] ?? 0) + 1;
+      entry.models[model] = (entry.models[model] ?? 0) + 1;
+      byProvider.set(row.providerId, entry);
+      const opEntry = byOperation[operation] ?? { calls: 0, costCents: 0 };
+      opEntry.calls += 1;
+      opEntry.costCents += row.costCents ?? 0;
+      byOperation[operation] = opEntry;
+      totalCalls += 1;
+      if (row.status === "succeeded") totalSucceeded += 1;
+      else totalFailed += 1;
+      totalCostCents += row.costCents ?? 0;
+    }
+    return {
+      filters: { companyId, jobId: asString(params.jobId) || null, providerId: asString(params.providerId) || null, status: asString(params.status) || null, since: asString(params.since) || null },
+      summary: {
+        totalCalls,
+        totalSucceeded,
+        totalFailed,
+        totalCostCents,
+        byProvider: [...byProvider.values()],
+        byOperation,
+      },
+      usage: rows.map((row) => ({
+        id: row.id,
+        jobId: row.jobId,
+        providerId: row.providerId,
+        kind: row.kind,
+        costCents: row.costCents,
+        status: row.status,
+        operation: asString(asRecord(row.metadata).operation) || row.kind,
+        model: asString(asRecord(row.metadata).model) || null,
+        createdAt: row.createdAt,
       })),
       count: rows.length,
     };
@@ -3612,6 +4020,315 @@ export class CreativeEngine {
     };
   }
 
+  private async buildOrchestrationCapabilities(config: RuntimeConfig): Promise<OrchestrationCapabilities> {
+    const [hardware, ffmpegBinary, blenderBinary, piperBinary, componentStatuses] = await Promise.all([
+      detectHardwareProfile(this.env),
+      this.components.resolveBinary("ffmpeg"),
+      this.components.resolveBinary("blender"),
+      this.components.resolveBinary("piper"),
+      this.components.status().catch(() => []),
+    ]);
+    const gatewayProviders = describeGatewayProviders(config);
+    const providers = gatewayProviders.map((provider) => ({
+      id: provider.id,
+      type: provider.type,
+      title: provider.title,
+      kind: provider.kind,
+      available: provider.available,
+      operations: provider.operations,
+      supportsVisualReference: provider.supportsVisualReference,
+      costPerCallCents: provider.cost.perCallCents,
+      model: provider.model,
+      models: provider.models,
+    }));
+    const textProviders = this.gateway.listTextProviders(config).map((provider) => {
+      const textModel = provider.models?.text_generation
+        || (["text", "multimodal", "vision"].includes(String(provider.kind)) ? provider.model || undefined : undefined)
+        || (provider.type === "openai" ? (config.openaiTextModel || config.openaiVisionModel || "gpt-4o-mini") : "gemini-2.5-flash");
+      return { id: provider.id, type: provider.type, model: textModel || null };
+    });
+    const comfyInstalled = componentStatuses.some((component) => component.id === "comfyui" && component.installed);
+    return {
+      hardware: {
+        tier: hardware.tier,
+        gpuDetected: hardware.gpu.detected,
+        summary: hardware.notes.join(" ") || hardware.tier,
+      },
+      engines: {
+        studio: true,
+        ffmpeg: Boolean(ffmpegBinary),
+        blender: Boolean(blenderBinary),
+        comfyui: comfyInstalled || gatewayProviders.some((provider) => provider.type === "comfyui" && provider.available),
+        piper: Boolean(piperBinary),
+        whisper: Boolean(await this.components.resolveBinary("whisper-cli")),
+      },
+      providers,
+      externalProvidersEnabled: config.externalProvidersEnabled === true,
+      allowPaidProviders: config.allowPaidProviders === true,
+      textProviders,
+    };
+  }
+
+  private textProviderAllowed(config: RuntimeConfig, providerId: string, authorizeSpend: boolean): { allowed: boolean; reason?: string } {
+    if (config.externalProvidersEnabled !== true) return { allowed: false, reason: "externalProvidersEnabled não está ativo." };
+    const provider = this.gateway.listTextProviders(config).find((entry) => entry.id === providerId);
+    if (!provider) return { allowed: false, reason: "Provedor de texto não configurado." };
+    const cost = provider.costPerCallCents ?? 0;
+    if (cost <= 0) return { allowed: true };
+    if (config.allowPaidProviders !== true || !authorizeSpend) return { allowed: false, reason: "Provedor de texto pago exige allowPaidProviders=true e authorizeSpend=true." };
+    const maxCost = config.maxCostCentsPerJob ?? 0;
+    if (maxCost <= 0) return { allowed: false, reason: "Defina maxCostCentsPerJob para usar planejamento por LLM pago." };
+    if (cost > maxCost) return { allowed: false, reason: `Custo do planejamento (${cost}c) excede o orçamento por job (${maxCost}c).` };
+    return { allowed: true };
+  }
+
+  private async planCreativeFor(
+    companyId: string,
+    input: {
+      brief: unknown;
+      spec: unknown;
+      plan: ArtDirectionPlan;
+      references: PipelineReference[];
+      brand?: BrandKit;
+      config?: RuntimeConfig;
+    },
+    ctx: { jobId: string | null; workDir: string; signal?: AbortSignal },
+  ): Promise<CreativeOrchestrationPlan> {
+    const spec = normalizeProductionSpec(input.spec);
+    const brief = normalizeProductionBrief(input.brief);
+    const baseBrand = input.brand ?? await getBrandKit(this.db, companyId);
+    const brand = applyMemoryStyleToBrand(baseBrand, input.references);
+    const effectiveArtDirection = applyMemoryStyleToPlan(input.plan, input.references);
+    const config = input.config ?? await this.configWithManagedComfy(await this.loadConfig(companyId));
+    const capabilities = await this.buildOrchestrationCapabilities(config);
+    let llm: import("./orchestrator.js").CreativeLlmPlanner | null = null;
+    let blockedTextReason: string | null = null;
+    const textProvider = capabilities.textProviders?.[0];
+    if (textProvider) {
+      const allowed = this.textProviderAllowed(config, textProvider.id, spec.authorizeSpend === true);
+      if (allowed.allowed) {
+        llm = {
+          providerId: textProvider.id,
+          model: spec.model ?? textProvider.model ?? undefined,
+          generate: async ({ prompt, systemPrompt, maxTokens }) => {
+            const response = await this.gateway.generateText(config, {
+              prompt,
+              systemPrompt,
+              providerId: textProvider.id,
+              model: spec.model ?? textProvider.model ?? undefined,
+              maxTokens,
+              authorizeSpend: spec.authorizeSpend === true,
+            }, {
+              companyId,
+              jobId: ctx.jobId,
+              workDir: ctx.workDir,
+              signal: ctx.signal,
+              authorizeSpend: spec.authorizeSpend === true,
+            });
+            return { text: response.text, providerId: response.providerId, model: response.model };
+          },
+        };
+      } else {
+        blockedTextReason = allowed.reason ?? null;
+      }
+    }
+    const memoryTokens = [...new Set(input.references.flatMap((ref) => ref.promptTokens ?? []))];
+    const referenceAssetIds = [...new Set(input.references.flatMap((ref) => [ref.assetId, ...(ref.referenceAssetIds ?? [])].filter((value): value is string => Boolean(value))))];
+    const plan = await orchestrateCreativePlan({
+      companyId,
+      brief: brief as never,
+      spec: spec as never,
+      brand,
+      artDirection: effectiveArtDirection,
+      capabilities,
+      memory: {
+        styleTokens: memoryTokens,
+        negativeTokens: [],
+        referenceAssetIds,
+        items: input.references.filter((ref) => ref.memoryId).map((ref) => ({
+          id: ref.memoryId,
+          kind: ref.memoryKind ?? ref.kind,
+          name: ref.name,
+          assetId: ref.assetId ?? null,
+          referenceAssetIds: ref.referenceAssetIds ?? [],
+          promptTokens: ref.promptTokens ?? [],
+          role: ref.role,
+        })),
+      },
+      llm,
+    });
+    if (blockedTextReason && plan.planning.method !== "llm") {
+      plan.limitations = [...new Set([...plan.limitations, `Planejamento por LLM não utilizado: ${blockedTextReason} Planejamento determinístico por regras aplicado.`])];
+    }
+    if (memoryTokens.length > 0 && !plan.limitations.some((entry) => entry.includes("memória"))) {
+      // memory tokens are embedded in prompts; keep explicit count for observability
+    }
+    return plan;
+  }
+
+  private parseJsonRecord(text: string): Record<string, unknown> | null {
+    const cleaned = text.trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/i, "");
+    const first = cleaned.indexOf("{");
+    const last = cleaned.lastIndexOf("}");
+    const candidates = [cleaned];
+    if (first >= 0 && last > first) candidates.push(cleaned.slice(first, last + 1));
+    for (const candidate of candidates) {
+      try {
+        const parsed = JSON.parse(candidate);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+      } catch {
+        // try next
+      }
+    }
+    return null;
+  }
+
+  private async resolveEditPlanFor(
+    companyId: string,
+    input: {
+      instruction: string;
+      document: StudioDocument;
+      brief: unknown;
+      references: PipelineReference[];
+      lineage: EditLineage;
+      spec: ProductionSpec;
+      config?: RuntimeConfig;
+    },
+    ctx: { jobId: string | null; workDir: string; signal?: AbortSignal },
+  ): Promise<IncrementalEditPlan> {
+    const brief = normalizeProductionBrief(input.brief);
+    const basePlan = planIncrementalEdits({
+      instruction: input.instruction,
+      document: input.document,
+      brief,
+      references: input.references.map((ref) => ({ id: ref.id, name: ref.name, role: ref.role, assetId: ref.assetId, kind: ref.kind })),
+      lineage: input.lineage,
+    });
+    const config = input.config ?? await this.loadConfig(companyId);
+    const capabilities = await this.buildOrchestrationCapabilities(config);
+    const textProvider = capabilities.textProviders?.[0];
+    if (!textProvider) return basePlan;
+    const allowed = this.textProviderAllowed(config, textProvider.id, input.spec.authorizeSpend === true);
+    if (!allowed.allowed) {
+      return { ...basePlan, warnings: [...basePlan.warnings, `Edição incremental por LLM não utilizada: ${allowed.reason} Parser determinístico aplicado.`] };
+    }
+    try {
+      const layerSummary = input.document.layers.map((layer) => ({
+        id: layer.id,
+        type: layer.type,
+        name: layer.name,
+        text: layer.type === "text" ? layer.text?.slice(0, 160) : undefined,
+      }));
+      const prompt = [
+        "Converta o pedido de ajuste do usuário em operações ESTRUTURAIS incrementais sobre o documento squadia.studio.v1.",
+        "Preserve todas as camadas não envolvidas. Nunca recrie a composição inteira.",
+        "Retorne SOMENTE JSON: {\"operations\":[{...}]}.",
+        "Tipos permitidos: set_headline {text}; set_body {text}; set_cta {text}; set_text {target,text}; update_layer {target,patch}; replace_layer_source {target,assetId?}; remove_layer {target}; set_background {value:#RRGGBB}; set_palette {value:[\"#...\"]}; adjust_lighting {value:darker|brighter|warmer|cooler|balance}; regenerate_background {}; regenerate_scene {sceneId} (para vídeo); replace_narration {text}; adapt_format {format:{kind,width,height}}; apply_style {value:vibrant|minimal|contrast}; add_layer {layer:{...}}.",
+        `Pedido: ${input.instruction}`,
+        `Camadas atuais: ${JSON.stringify(layerSummary)}`,
+        `Briefing atual: ${JSON.stringify({ headline: brief.headline, body: brief.body, callToAction: brief.callToAction, product: brief.product })}`,
+        `Referências aprovadas: ${JSON.stringify(input.references.filter((ref) => ref.assetId).map((ref) => ({ id: ref.id, name: ref.name, role: ref.role, assetId: ref.assetId })).slice(0, 12))}`,
+        `Dimensões: ${input.document.width}x${input.document.height}; kind=${input.document.kind}; duração=${input.document.durationMs}ms.`,
+      ].join("\n");
+      const response = await this.gateway.generateText(config, {
+        prompt,
+        systemPrompt: "Você é um editor de arte sênior que aplica ajustes incrementais precisos. Responda somente JSON válido.",
+        providerId: textProvider.id,
+        model: input.spec.model ?? textProvider.model ?? undefined,
+        maxTokens: 1600,
+        authorizeSpend: input.spec.authorizeSpend === true,
+      }, { companyId, jobId: ctx.jobId, workDir: ctx.workDir, signal: ctx.signal, authorizeSpend: input.spec.authorizeSpend === true });
+      const parsed = this.parseJsonRecord(response.text);
+      const normalized = normalizeEditOperations(parsed?.operations, input.document);
+      if (!parsed || normalized.operations.length === 0) {
+        return { ...basePlan, warnings: [...basePlan.warnings, "LLM não retornou operações válidas; parser determinístico aplicado.", ...normalized.warnings] };
+      }
+      // Merge LLM ops with deterministic ops that target different aspects; LLM first.
+      const merged: CreativeEditOperation[] = [...normalized.operations];
+      for (const op of basePlan.operations) {
+        const duplicate = merged.some((existing) => existing.type === op.type && (existing.target ?? "") === (op.target ?? "") && (existing.sceneId ?? "") === (op.sceneId ?? ""));
+        if (!duplicate) merged.push(op);
+      }
+      const requiresRegen = merged.some((op) => op.type === "regenerate_background" || op.type === "regenerate_scene");
+      const regenerateSceneIds = merged.filter((op) => op.type === "regenerate_scene").map((op) => op.sceneId || "all");
+      const preWarnings = [...basePlan.warnings, ...normalized.warnings];
+      return {
+        ...basePlan,
+        operations: merged,
+        requiresAssetRegeneration: requiresRegen,
+        regenerateBackground: merged.some((op) => op.type === "regenerate_background"),
+        regenerateSceneIds,
+        warnings: preWarnings,
+        ambiguities: basePlan.ambiguities.filter((entry) => !entry.includes("Não foi possível converter")),
+        method: "llm",
+      };
+    } catch (err) {
+      return { ...basePlan, warnings: [...basePlan.warnings, `LLM de edição incremental indisponível (${errorMessageOf(err).slice(0, 160)}); parser determinístico aplicado.`] };
+    }
+  }
+
+  private async resolveReferenceInputImages(
+    companyId: string,
+    references: PipelineReference[],
+    options: { clientId?: string | null; campaignId?: string | null; limit?: number } = {},
+  ): Promise<{ inputs: GatewayInputAsset[]; metadata: JsonObject[] }> {
+    const inputs: GatewayInputAsset[] = [];
+    const metadata: JsonObject[] = [];
+    const seenAssets = new Set<string>();
+    const limit = options.limit ?? 6;
+    const addAsset = async (assetId: string, role: string): Promise<void> => {
+      if (inputs.length >= limit || seenAssets.has(assetId)) return;
+      seenAssets.add(assetId);
+      const asset = await this.db.getAsset(assetId).catch(() => null);
+      if (!asset || asset.companyId !== companyId || asset.status === "archived") return;
+      // Defense in depth: never forward references from another client/campaign unless explicitly shared at company scope.
+      if (asset.clientId && asset.clientId !== (options.clientId ?? null)) return;
+      if (asset.campaignId && asset.campaignId !== (options.campaignId ?? null)) return;
+      if (!asset.contentType.startsWith("image/")) return;
+      try {
+        const resolved = await this.assets.resolveSource(companyId, { assetId });
+        if (!resolved?.bytes?.length) return;
+        inputs.push({ bytes: resolved.bytes, filename: asset.filename, contentType: asset.contentType });
+        metadata.push({
+          assetId: asset.id,
+          name: asset.name,
+          role,
+          kind: asset.kind,
+          version: asset.version,
+          sha256: asset.sha256,
+          clientId: asset.clientId,
+          campaignId: asset.campaignId,
+          approved: asset.approved,
+        });
+      } catch {
+        // unreadable reference: skip without blocking generation
+      }
+    };
+    // Product/character/style references first for continuity conditioning.
+    const prioritized = [...references].sort((a, b) => {
+      const rank = (role: string) => role === "product-photo" || role === "packaging" ? 0 : role === "character" ? 1 : role === "style" || role === "photo-style" || role === "scene-continuity" ? 2 : 3;
+      return rank(a.role) - rank(b.role);
+    });
+    for (const ref of prioritized) {
+      if (ref.assetId) await addAsset(ref.assetId, ref.role);
+      for (const id of ref.referenceAssetIds ?? []) await addAsset(id, ref.role);
+      if (ref.filePath && inputs.length < limit) {
+        try {
+          const resolved = await resolveSource({ filePath: ref.filePath }, { db: this.db, host: this.host, layout: this.layout, env: this.env }, { companyId, workDir: this.layout.tmp });
+          if (resolved.contentType.startsWith("image/")) {
+            const bytes = await readFile(resolved.filePath);
+            inputs.push({ bytes, filename: resolved.filename, contentType: resolved.contentType });
+            metadata.push({ assetId: null, name: ref.name, role: ref.role, version: null, sha256: resolved.sha256, source: "filePath" });
+          }
+        } catch {
+          // ignore unreadable brand logo path
+        }
+      }
+      if (inputs.length >= limit) break;
+    }
+    return { inputs, metadata };
+  }
+
   private async execProductionRun(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
     const params = this.jobParams(job);
     const companyId = job.companyId;
@@ -3619,11 +4336,46 @@ export class CreativeEngine {
     const config = await this.configWithManagedComfy(await this.loadConfig(companyId));
     const brand = await getBrandKit(this.db, companyId);
     const brief = normalizeProductionBrief(params.brief ?? params);
-    const spec = normalizeProductionSpec(params.spec ?? params);
+    const spec = normalizeProductionSpec({
+      ...(asRecord(params.spec)),
+      ...(asString(params.editOfRunId) ? { editOfRunId: asString(params.editOfRunId) } : {}),
+      ...(asString(params.editInstruction) ? { editInstruction: asString(params.editInstruction) } : {}),
+    });
     const runId = asString(params.runId) ?? job.id;
     const projectId = asString(params.projectId) ?? null;
     const name = asString(params.name) ?? brief.product ?? brief.headline ?? "Produção criativa";
     const studioResolver = this.studioSourceResolverFor(companyId, workDir, ctx.signal);
+    let editBase: {
+      runId: string | null;
+      projectId: string | null;
+      artifactId: string | null;
+      version: number | null;
+      document: StudioDocument;
+      brief: Record<string, unknown>;
+      spec: Record<string, unknown>;
+    } | null = null;
+    if (spec.editOfRunId) {
+      const priorRun = await this.db.getProductionRun(spec.editOfRunId);
+      if (priorRun && priorRun.companyId === companyId) {
+        const priorProject = priorRun.projectId ? await this.db.getStudioProject(priorRun.projectId) : null;
+        if (priorProject && priorProject.companyId === companyId) {
+          const priorDocument = normalizeStudioDocument(priorProject.document);
+          const delivered = asRecord(priorRun.result?.delivered);
+          editBase = {
+            runId: priorRun.id,
+            projectId: priorProject.id,
+            artifactId: asString(delivered.artifactId) || null,
+            version: priorProject.version,
+            document: priorDocument,
+            brief: priorRun.brief ?? {},
+            spec: priorRun.spec ?? {},
+          };
+        }
+      }
+      if (!editBase) {
+        this.logger.warn("Edição incremental solicitada, mas execução/projeto base não foi encontrado; produção recomeçará do briefing.", { runId: spec.editOfRunId });
+      }
+    }
 
     const runtime: ProductionPipelineRuntime = {
       companyId,
@@ -3648,19 +4400,18 @@ export class CreativeEngine {
         return { plan: resolved.plan, rowId: resolved.row?.id ?? null, summary: artDirectionSummary(resolved.plan) };
       },
       selectReferences: async (input) => {
-        const baseFilter = {
-          companyId,
-          clientId: spec.clientId ?? null,
-          campaignId: spec.campaignId ?? null,
-          statuses: ["approved"],
-          approved: true as const,
-          limit: 200,
-        };
-        let rows = await this.db.listAssets(baseFilter);
-        if (rows.length === 0) {
-          rows = await this.db.listAssets({ companyId, statuses: ["approved"], approved: true, limit: 200 });
-        }
-        const ranked = rankReferenceAssets(rows, input.brief).slice(0, input.limit ?? 12);
+        const clientId = spec.clientId ?? null;
+        const campaignId = spec.campaignId ?? null;
+        const allApproved = await this.db.listAssets({ companyId, statuses: ["approved"], approved: true, limit: 400 });
+        // Strict isolation: company-shared assets (clientId null) or assets of this client;
+        // campaign-specific assets only for the same campaign.
+        const isolated = allApproved.filter((asset) => {
+          if (asset.clientId && asset.clientId !== clientId) return false;
+          if (asset.campaignId && campaignId && asset.campaignId !== campaignId) return false;
+          if (asset.campaignId && !campaignId) return false;
+          return true;
+        });
+        const ranked = rankReferenceAssets(isolated, input.brief).slice(0, input.limit ?? 12);
         const references: PipelineReference[] = ranked.map((asset) => ({
           id: asset.id,
           kind: asset.kind,
@@ -3668,7 +4419,71 @@ export class CreativeEngine {
           role: selectReferenceRole(asset.kind),
           assetId: asset.id,
           approved: asset.approved && asset.status === "approved",
+          contentType: asset.contentType,
         }));
+        // User-selected references pinned from the Studio UI (validated for company/client/campaign isolation).
+        for (const pinnedId of (spec.referenceAssetIds ?? []).slice(0, 20)) {
+          if (!pinnedId || references.some((ref) => ref.assetId === pinnedId)) continue;
+          const pinned = await this.db.getAsset(pinnedId).catch(() => null);
+          if (!pinned || pinned.companyId !== companyId || pinned.status === "archived") continue;
+          if (pinned.clientId && pinned.clientId !== clientId) continue;
+          if (pinned.campaignId && campaignId && pinned.campaignId !== campaignId) continue;
+          if (pinned.campaignId && !campaignId) continue;
+          references.unshift({
+            id: pinned.id,
+            kind: pinned.kind,
+            name: pinned.name,
+            role: selectReferenceRole(pinned.kind),
+            assetId: pinned.id,
+            approved: pinned.approved && pinned.status === "approved",
+            contentType: pinned.contentType,
+          });
+        }
+        // Persistent creative memory (client/campaign/company scoped, explicit sharing only).
+        try {
+          const resolvedMemory = await this.memory.resolve({
+            companyId,
+            clientId,
+            campaignId,
+            briefText: `${input.brief.objective} ${input.brief.product ?? ""} ${input.brief.offer ?? ""} ${input.brief.audience ?? ""}`,
+            keywords: input.brief.keywords ?? [],
+            limit: 10,
+          });
+          const explicitMemoryIds = (spec.memoryIds ?? []).slice(0, 20);
+          for (const memoryId of explicitMemoryIds) {
+            if (resolvedMemory.items.some((item) => item.id === memoryId)) continue;
+            const item = await this.db.getMemoryItem(memoryId).catch(() => null);
+            if (item && this.memory.isVisible(item, { companyId, clientId, campaignId })) resolvedMemory.items.push(item);
+          }
+          for (const item of resolvedMemory.items) {
+            const role = memoryRoleForKind(item.kind);
+            let asset: CreativeAssetRow | null = null;
+            if (item.assetId) {
+              asset = await this.db.getAsset(item.assetId).catch(() => null);
+              if (asset && (asset.companyId !== companyId || asset.status === "archived" || (asset.clientId && asset.clientId !== clientId) || (asset.campaignId && asset.campaignId !== campaignId))) {
+                asset = null;
+              }
+            }
+            const tokens = memoryPromptTokens(item);
+            // Never forward another client's asset implicitly.
+            const safeReferenceIds = (item.referenceAssetIds ?? []).slice(0, 10);
+            references.push({
+              id: item.id,
+              kind: item.kind,
+              name: item.name,
+              role: role === "other" ? "other" : role,
+              ...(asset ? { assetId: asset.id, contentType: asset.contentType } : {}),
+              approved: true,
+              memoryId: item.id,
+              memoryKind: item.kind,
+              promptTokens: tokens.length > 0 ? tokens : undefined,
+              referenceAssetIds: safeReferenceIds.length > 0 ? safeReferenceIds : undefined,
+              memoryContent: item.content,
+            });
+          }
+        } catch (err) {
+          this.logger.warn(`Memória criativa indisponível na seleção de referências: ${errorMessageOf(err)}`);
+        }
         for (const logo of brand.logos.slice(0, 2)) {
           if (logo.filePath) {
             references.push({
@@ -3681,46 +4496,131 @@ export class CreativeEngine {
             });
           }
         }
-        return references;
+        return references.slice(0, Math.max(input.limit ?? 12, 12) + 10);
       },
+      buildOrchestrationPlan: async (input) => this.planCreativeFor(companyId, {
+        brief: input.brief,
+        spec: input.spec,
+        plan: input.plan,
+        references: input.references,
+        brand,
+        config,
+      }, { jobId: job.id, workDir, signal: ctx.signal }),
+      resolveEditPlan: async (input) => this.resolveEditPlanFor(companyId, {
+        instruction: input.instruction,
+        document: input.document,
+        brief: input.brief,
+        references: input.references,
+        lineage: input.lineage,
+        spec,
+        config,
+      }, { jobId: job.id, workDir, signal: ctx.signal }),
       generateVisual: async (input) => {
-        if (config.externalProvidersEnabled !== true) return [];
-        const available = describeGatewayProviders(config).filter((provider) =>
-          provider.available
-          && provider.operations.includes("text_to_image")
-          && (!input.providerId || provider.id === input.providerId));
-        if (available.length === 0) return [];
-        const provider = available[0]!;
-        const basePrompt = input.plan.imagery?.assetPrompts?.[0]?.prompt
-          ?? `${input.plan.creativeConcept}. ${input.plan.photography.subject}, ${input.plan.photography.lighting}, ${input.plan.photography.framing}, ${input.plan.photography.lens}.`;
+        if (config.externalProvidersEnabled !== true) {
+          throw new CreativeError("external_providers_disabled", "Provedores externos estão desativados; geração por IA indisponível.");
+        }
+        const descriptors = describeGatewayProviders(config);
+        const pick = (operation: MediaOperation) => descriptors
+          .filter((provider) => provider.available && provider.operations.includes(operation) && (!input.providerId || provider.id === input.providerId))
+          .sort((a, b) => a.cost.perCallCents - b.cost.perCallCents)[0] ?? null;
+        const referenceImageInputs = await this.resolveReferenceInputImages(companyId, input.references, {
+          clientId: spec.clientId ?? null,
+          campaignId: spec.campaignId ?? null,
+          limit: 6,
+        });
+        const hasImages = referenceImageInputs.inputs.length > 0;
+        const requestedOperation = input.operation && input.operation !== "local_compose" ? input.operation as MediaOperation : null;
+        let operation: MediaOperation | null = null;
+        let provider: ReturnType<typeof pick> | null = null;
+        if (requestedOperation) {
+          provider = pick(requestedOperation);
+          if (provider) operation = requestedOperation;
+        }
+        if (!operation || !provider) {
+          const candidates: MediaOperation[] = [];
+          if (hasImages) candidates.push("image_to_image", "text_to_image");
+          else candidates.push("text_to_image", "image_to_image");
+          candidates.push("inpainting", "outpainting", "upscaling", "segmentation");
+          for (const candidate of candidates) {
+            const found = pick(candidate);
+            if (found) { operation = candidate; provider = found; break; }
+          }
+        }
+        if (!operation || !provider) {
+          const requested = requestedOperation ?? "text_to_image";
+          throw new CreativeError("provider_not_configured", `Nenhum provedor disponível para a operação ${requested}.`, { operation: requested, providerId: input.providerId ?? null });
+        }
+        if (operation === "image_to_image" && !hasImages) {
+          const fallback = pick("text_to_image");
+          if (fallback) { operation = "text_to_image"; provider = fallback; }
+        }
+        if (["inpainting", "outpainting", "upscaling", "segmentation"].includes(operation) && !hasImages) {
+          throw new CreativeError("provider_input_required", `A operação ${operation} requer ao menos uma imagem de referência/ativo aprovado.`, { operation });
+        }
+        const basePrompt = input.scene?.imagePrompt
+          || input.plan.imagery?.assetPrompts?.[0]?.prompt
+          || `${input.plan.creativeConcept}. ${input.plan.photography.subject}, ${input.plan.photography.lighting}, ${input.plan.photography.framing}, ${input.plan.photography.lens}.`;
+        const styleTokens = [...new Set(input.references.flatMap((ref) => ref.promptTokens ?? []))];
+        const negativeTokens = [...new Set(input.references.filter((ref) => ref.memoryKind === "negative").flatMap((ref) => ref.promptTokens ?? []))];
         const contextParts = [
           input.brief.objective,
           input.brief.product ? `Contexto do produto (sem redesenhar embalagem/logotipo/texto): ${input.brief.product}` : "",
           input.brief.mood ? `Atmosfera: ${input.brief.mood}` : "",
           input.brief.audience ? `Público: ${input.brief.audience}` : "",
+          input.scene ? `Cena: ${input.scene.title}. ${input.scene.shot ?? ""} ${input.scene.camera ? `Câmera: ${input.scene.camera}` : ""} ${input.scene.lighting ? `Luz: ${input.scene.lighting}` : ""}` : "",
+          styleTokens.length ? `Memória criativa (manter consistência): ${styleTokens.slice(0, 6).join(". ")}` : "",
+          input.target === "background" ? "Gerar apenas fundo/cena visual sem textos, sem letras, sem logotipo, preservando espaço para tipografia." : "",
         ].filter(Boolean);
-        let prompt = `${basePrompt} ${contextParts.join(". ")}`;
+        let prompt = `${basePrompt} ${contextParts.join(". ")}`.slice(0, 5000);
         if (input.feedback && input.feedback.suggestions.length > 0) {
           prompt += `\nAjustes solicitados pela revisão visual anterior (tentativa ${input.feedback.attempt}, score ${input.feedback.score}): ${input.feedback.suggestions.slice(0, 5).join("; ")}`;
         }
         const negativePrompt = [
+          input.scene?.negativePrompt,
           input.plan.imagery?.assetPrompts?.[0]?.negativePrompt,
           input.brief.negativePrompt,
+          ...negativeTokens,
           "texto, letras, tipografia renderizada, logotipo inventado, marca d'água, assinatura",
-        ].filter(Boolean).join(", ");
-        const width = spec.width ?? (spec.kind === "story" ? 1080 : 1080);
-        const height = spec.height ?? (spec.kind === "story" ? 1920 : 1080);
+        ].filter(Boolean).join(", ").slice(0, 2000);
+        const width = spec.width ?? (spec.kind === "story" ? 1080 : spec.kind === "banner" ? 1200 : spec.kind === "thumbnail" ? 1280 : spec.kind === "video" ? 1920 : 1080);
+        const height = spec.height ?? (spec.kind === "story" ? 1920 : spec.kind === "banner" ? 628 : spec.kind === "thumbnail" || spec.kind === "video" ? 1080 : 1080);
+        const aspectRatio = width < height ? "9:16" : width === height ? "1:1" : "16:9";
+        const continuityRaw = asRecord(asRecord(asRecord(input.orchestrationPlan).video).continuity);
+        const seedBase = typeof continuityRaw.seedBase === "number"
+          ? continuityRaw.seedBase
+          : stableSeed(`${runId}|${input.scene?.id ?? input.target ?? "hero"}`);
+        const sceneNumber = Number(/scene-(\d+)/.exec(input.scene?.id ?? "")?.[1] ?? 0);
+        const seed = (Number.isFinite(sceneNumber) && sceneNumber > 0
+          ? seedBase + sceneNumber - 1
+          : seedBase + input.attempt - 1 + (input.target === "background" ? 100003 : 0)) % 2_147_483_647;
+        const model = spec.model ?? provider.models?.[operation] ?? provider.model ?? undefined;
+        let mask: GatewayInputAsset | undefined;
+        for (const ref of input.references) {
+          if (ref.role !== "mask" || !ref.assetId) continue;
+          try {
+            const resolvedMask = await this.assets.resolveSource(companyId, { assetId: ref.assetId });
+            if (resolvedMask?.bytes?.length) {
+              mask = { bytes: resolvedMask.bytes, filename: ref.name || "mask.png", contentType: resolvedMask.contentType };
+              break;
+            }
+          } catch {
+            // ignore unreadable mask
+          }
+        }
         const result = await this.gateway.executeOperation(
           config,
           {
-            operation: "text_to_image",
+            operation,
             providerId: provider.id,
             prompt,
             negativePrompt,
             width: Math.round(width),
             height: Math.round(height),
-            model: spec.model ?? undefined,
-            seed: Math.floor(Math.random() * 2_147_483_647),
+            model,
+            seed,
+            aspectRatio,
+            inputImages: referenceImageInputs.inputs.length > 0 ? referenceImageInputs.inputs : undefined,
+            mask,
           },
           {
             companyId,
@@ -3731,28 +4631,208 @@ export class CreativeEngine {
           },
         );
         if (!result.bytes) return [];
-        const ext = /jpe?g/i.test(result.contentType) ? "jpg" : /webp/i.test(result.contentType) ? "webp" : "png";
-        const filename = `pipeline-${provider.id}-${newId().slice(0, 6)}.${ext}`;
+        const isVideoResult = result.contentType.startsWith("video/");
+        const ext = isVideoResult ? "mp4" : /jpe?g/i.test(result.contentType) ? "jpg" : /webp/i.test(result.contentType) ? "webp" : "png";
+        const filename = `pipeline-${provider.id}-${input.scene?.id ?? input.target ?? "visual"}-${newId().slice(0, 6)}.${ext}`;
+        const assetKind = isVideoResult ? "video" : operation === "segmentation" ? "mask" : "image";
+        const effectiveSeed = typeof result.metadata.seed === "number" ? result.metadata.seed : seed;
+        const provenance: JsonObject = {
+          source: "provider",
+          providerId: provider.id,
+          providerType: provider.type,
+          model: result.metadata.model ?? model ?? null,
+          operation,
+          requestedOperation,
+          target: input.target ?? "hero",
+          sceneId: input.scene?.id ?? null,
+          prompt,
+          negativePrompt,
+          seed: effectiveSeed,
+          parameters: {
+            width: Math.round(width),
+            height: Math.round(height),
+            aspectRatio,
+            model: model ?? null,
+            seed: effectiveSeed,
+            hasMask: Boolean(mask),
+            inputImageCount: referenceImageInputs.inputs.length,
+          },
+          referenceImages: referenceImageInputs.metadata,
+          referenceAssetIds: referenceImageInputs.metadata.map((entry) => entry.assetId).filter(Boolean),
+          memoryIds: input.references.filter((ref) => ref.memoryId).map((ref) => ref.memoryId),
+          continuity: typeof continuityRaw.seedBase === "number" ? { seedBase: continuityRaw.seedBase, sceneSeed: seed } : null,
+          pipelineRunId: runId,
+          jobId: job.id,
+          attempt: input.attempt,
+          ...result.metadata,
+        };
         const asset = await this.assets.save({
           companyId,
           clientId: spec.clientId ?? null,
           campaignId: spec.campaignId ?? null,
-          kind: "image",
-          name: `${input.brief.product ?? "Cena"} — visual gerado (${provider.id})`,
+          kind: assetKind,
+          name: `${input.scene?.title ?? input.brief.product ?? "Cena"} — visual gerado (${provider.id})`.slice(0, 180),
           description: prompt.slice(0, 1000),
-          tags: ["pipeline", "generated", provider.type],
+          tags: ["pipeline", "generated", provider.type, operation, input.target ?? "hero"],
           bytes: result.bytes,
           filename,
           contentType: result.contentType,
+          provenance,
+          license: {
+            type: "provider-terms",
+            holder: provider.type,
+            restrictions: provider.licenseNote,
+            commercialUse: null,
+          },
+          status: "draft",
+          approved: false,
+          createdBy: job.agentId ?? null,
+          metadata: {
+            pipelineRunId: runId,
+            attempt: input.attempt,
+            providerId: provider.id,
+            providerType: provider.type,
+            operation,
+            sceneId: input.scene?.id ?? null,
+            target: input.target ?? "hero",
+            seed: effectiveSeed,
+            model: model ?? null,
+            referenceImages: referenceImageInputs.metadata,
+            ...result.metadata,
+          },
+        });
+        const generated: PipelineGeneratedAsset = {
+          assetId: asset.id,
+          filePath: asset.filePath,
+          filename: asset.filename,
+          contentType: asset.contentType,
+          providerId: provider.id,
+          provenance: asset.provenance,
+          width: asset.width,
+          height: asset.height,
+          operation,
+          sceneId: input.scene?.id,
+          metadata: {
+            model: result.metadata.model ?? model ?? null,
+            seed: effectiveSeed,
+            referenceImages: referenceImageInputs.metadata,
+            fallbackUsed: result.metadata.fallbackUsed === true,
+          },
+        };
+        return [generated];
+      },
+      generateSceneClip: async (input) => {
+        if (config.externalProvidersEnabled !== true) {
+          throw new CreativeError("external_providers_disabled", "Provedores externos estão desativados; geração de vídeo generativo indisponível.");
+        }
+        const operation = input.operation as MediaOperation;
+        if (!["text_to_video", "image_to_video", "video_to_video"].includes(operation)) {
+          throw new CreativeError("provider_capability_unsupported", `Operação de vídeo generativo inválida: ${operation}`, { operation });
+        }
+        const descriptors = describeGatewayProviders(config);
+        const provider = descriptors
+          .filter((entry) => entry.available && entry.operations.includes(operation) && (!input.providerId || entry.id === input.providerId))
+          .sort((a, b) => a.cost.perCallCents - b.cost.perCallCents)[0];
+        if (!provider) {
+          throw new CreativeError("provider_not_configured", `Nenhum provedor de vídeo generativo configurado para ${operation}.`, { operation, providerId: input.providerId ?? null });
+        }
+        const refs = await this.resolveReferenceInputImages(companyId, input.references, {
+          clientId: spec.clientId ?? null,
+          campaignId: spec.campaignId ?? null,
+          limit: 4,
+        });
+        let inputImages = refs.inputs;
+        let keyframeMeta: JsonObject | null = null;
+        if (input.keyframeAsset) {
+          try {
+            const resolvedKeyframe = await this.assets.resolveSource(companyId, input.keyframeAsset.assetId ? { assetId: input.keyframeAsset.assetId } : { filePath: input.keyframeAsset.filePath });
+            if (resolvedKeyframe?.bytes?.length) {
+              inputImages = [{
+                bytes: resolvedKeyframe.bytes,
+                filename: input.keyframeAsset.filename,
+                contentType: resolvedKeyframe.contentType ?? input.keyframeAsset.contentType,
+              }, ...inputImages].slice(0, 4);
+              keyframeMeta = { assetId: input.keyframeAsset.assetId ?? null, sha256: resolvedKeyframe.sha256 ?? null };
+            }
+          } catch (err) {
+            this.logger.warn(`Keyframe da cena indisponível para image_to_video: ${errorMessageOf(err)}`);
+          }
+        }
+        if (operation === "image_to_video" && inputImages.length === 0) {
+          throw new CreativeError("provider_input_required", "image_to_video requer uma imagem de referência ou keyframe.", { operation, sceneId: input.scene.id });
+        }
+        const continuity = asRecord(asRecord(asRecord(input.orchestrationPlan).video).continuity);
+        const styleTokens = [...new Set(input.references.flatMap((ref) => ref.promptTokens ?? []))];
+        const prompt = [
+          input.scene.imagePrompt || input.scene.shot || input.scene.title,
+          input.brief.objective,
+          input.brief.product ? `Produto: ${input.brief.product}` : "",
+          `Cena ${input.sceneIndex + 1}/${input.totalScenes}: ${input.scene.title}`,
+          input.scene.camera ? `Movimento de câmera: ${input.scene.camera}` : "",
+          input.scene.lighting ? `Iluminação: ${input.scene.lighting}` : "",
+          styleTokens.length ? `Continuidade visual entre cenas: ${styleTokens.slice(0, 4).join(". ")}` : "",
+          "Sem texto, sem letras, sem logotipo, sem marca d'água",
+        ].filter(Boolean).join(". ").slice(0, 5000);
+        const negativePrompt = [
+          input.scene.negativePrompt,
+          input.brief.negativePrompt,
+          "texto, legendas, logotipo, marca d'água, cortes bruscos, morphing",
+        ].filter(Boolean).join(", ").slice(0, 1800);
+        const seedBase = typeof continuity.seedBase === "number" ? continuity.seedBase : stableSeed(`${runId}|video`);
+        const seed = (seedBase + input.sceneIndex) % 2_147_483_647;
+        const durationSeconds = Math.max(1, Math.min(10, Math.round(input.scene.durationSeconds || 5)));
+        const width = spec.width ?? (spec.kind === "story" ? 1080 : 1920);
+        const height = spec.height ?? (spec.kind === "story" ? 1920 : 1080);
+        const aspectRatio = width < height ? "9:16" : width === height ? "1:1" : "16:9";
+        const model = spec.model ?? provider.models?.[operation] ?? provider.model ?? undefined;
+        const result = await this.gateway.executeOperation(
+          config,
+          {
+            operation,
+            providerId: provider.id,
+            prompt,
+            negativePrompt,
+            width,
+            height,
+            durationSeconds,
+            aspectRatio,
+            model,
+            seed,
+            inputImages: inputImages.length > 0 ? inputImages : undefined,
+          },
+          { companyId, jobId: job.id, workDir, signal: ctx.signal, authorizeSpend: spec.authorizeSpend === true },
+        );
+        if (!result.bytes) throw new CreativeError("provider_invalid_response", `Provedor ${provider.id} não retornou vídeo para a cena ${input.scene.id}.`);
+        const contentType = result.contentType.startsWith("video/") ? result.contentType : "video/mp4";
+        const ext = contentType.includes("webm") ? "webm" : "mp4";
+        const filename = `pipeline-scene-${input.scene.id}-${provider.id}-${newId().slice(0, 6)}.${ext}`;
+        const effectiveSeed = typeof result.metadata.seed === "number" ? result.metadata.seed : seed;
+        const asset = await this.assets.save({
+          companyId,
+          clientId: spec.clientId ?? null,
+          campaignId: spec.campaignId ?? null,
+          kind: "video",
+          name: `Cena ${input.scene.id}: ${input.scene.title}`.slice(0, 180),
+          description: prompt.slice(0, 1000),
+          tags: ["pipeline", "generated", "video", provider.type, operation],
+          bytes: result.bytes,
+          filename,
+          contentType,
           provenance: {
             source: "provider",
             providerId: provider.id,
             providerType: provider.type,
-            model: result.metadata.model ?? provider.model ?? null,
-            operation: "text_to_image",
+            model: result.metadata.model ?? model ?? null,
+            operation,
+            sceneId: input.scene.id,
+            sceneIndex: input.sceneIndex,
             prompt,
             negativePrompt,
-            seed: result.metadata.seed ?? null,
+            seed: effectiveSeed,
+            parameters: { durationSeconds, aspectRatio, seed: effectiveSeed, model: model ?? null },
+            referenceImages: refs.metadata,
+            keyframe: keyframeMeta,
+            continuity,
             pipelineRunId: runId,
             jobId: job.id,
             attempt: input.attempt,
@@ -3767,9 +4847,18 @@ export class CreativeEngine {
           status: "draft",
           approved: false,
           createdBy: job.agentId ?? null,
-          metadata: { pipelineRunId: runId, attempt: input.attempt, providerId: provider.id, ...result.metadata },
+          metadata: {
+            pipelineRunId: runId,
+            attempt: input.attempt,
+            providerId: provider.id,
+            operation,
+            sceneId: input.scene.id,
+            durationSeconds,
+            seed: effectiveSeed,
+            ...result.metadata,
+          },
         });
-        const generated: PipelineGeneratedAsset = {
+        return {
           assetId: asset.id,
           filePath: asset.filePath,
           filename: asset.filename,
@@ -3778,8 +4867,178 @@ export class CreativeEngine {
           provenance: asset.provenance,
           width: asset.width,
           height: asset.height,
+          operation,
+          sceneId: input.scene.id,
+          durationSeconds: result.metadata.durationSeconds && typeof result.metadata.durationSeconds === "number" ? result.metadata.durationSeconds : durationSeconds,
+          metadata: { model: result.metadata.model ?? model ?? null, seed: effectiveSeed, referenceImages: refs.metadata, keyframe: keyframeMeta },
         };
-        return [generated];
+      },
+      generateNarration: async (input) => {
+        const text = input.text.trim();
+        if (!text) return null;
+        const language = input.language ?? brief.language ?? brand.language ?? "pt-BR";
+        // Local Piper TTS when installed (offline, MIT) + voice model.
+        try {
+          const piper = await this.components.resolveBinary("piper");
+          if (piper) {
+            const statuses = await this.components.status();
+            const hasVoice = statuses.some((component) => component.kind === "voice" && component.installed);
+            if (hasVoice) {
+              const { synthesizeLocalVoiceover } = await import("./audio.js");
+              const result = await synthesizeLocalVoiceover(this.components, {
+                text,
+                language,
+                format: "wav",
+                authorizeDownloads: false,
+                filename: `pipeline-narration-${runId.slice(0, 8)}-v${input.attempt}`,
+                workDir,
+                signal: ctx.signal,
+              });
+              const asset = await this.assets.save({
+                companyId,
+                clientId: spec.clientId ?? null,
+                campaignId: spec.campaignId ?? null,
+                kind: "audio",
+                name: "Narração AI (Piper local)",
+                description: text.slice(0, 1000),
+                tags: ["pipeline", "narration", "piper", language],
+                filePath: result.outputPath,
+                filename: result.filename,
+                contentType: result.contentType,
+                provenance: {
+                  source: "local-tts",
+                  providerId: "piper",
+                  voiceId: result.voiceId,
+                  language: result.language,
+                  text,
+                  pipelineRunId: runId,
+                  attempt: input.attempt,
+                  license: "MIT (Piper)",
+                },
+                license: { type: "local-tool", holder: "Piper (MIT)", commercialUse: true, attributionRequired: false },
+                status: "draft",
+                approved: false,
+                createdBy: job.agentId ?? null,
+                metadata: { pipelineRunId: runId, attempt: input.attempt, providerId: "piper", voiceId: result.voiceId },
+              });
+              return {
+                filePath: asset.filePath,
+                filename: asset.filename,
+                contentType: asset.contentType,
+                providerId: "piper",
+                voiceId: result.voiceId,
+                durationSeconds: result.durationSeconds,
+              };
+            }
+          }
+        } catch (err) {
+          this.logger.warn(`Narração local Piper indisponível: ${errorMessageOf(err)}`);
+        }
+        // External TTS provider when configured and authorized.
+        if (config.externalProvidersEnabled === true) {
+          const ttsProviders = listConfiguredProviders(config).filter((provider) => provider.kinds.includes("tts"));
+          for (const providerInfo of ttsProviders) {
+            try {
+              const output = await this.providers.synthesizeSpeech(config, {
+                provider: providerInfo.id,
+                text,
+                language,
+                format: "mp3",
+              }, {
+                companyId,
+                jobId: job.id,
+                workDir,
+                signal: ctx.signal,
+                authorizeSpend: spec.authorizeSpend === true,
+              });
+              const filename = `pipeline-narration-${newId().slice(0, 6)}.${output.contentType.includes("wav") ? "wav" : "mp3"}`;
+              const filePath = path.join(workDir, filename);
+              await writeFile(filePath, output.bytes);
+              const asset = await this.assets.save({
+                companyId,
+                clientId: spec.clientId ?? null,
+                campaignId: spec.campaignId ?? null,
+                kind: "audio",
+                name: "Narração AI (TTS externo)",
+                description: text.slice(0, 1000),
+                tags: ["pipeline", "narration", providerInfo.type, language],
+                filePath,
+                filename,
+                contentType: output.contentType,
+                provenance: {
+                  source: "provider",
+                  providerId: output.providerId,
+                  model: output.metadata.model ?? null,
+                  voiceId: output.metadata.voice ?? null,
+                  language,
+                  text,
+                  pipelineRunId: runId,
+                  attempt: input.attempt,
+                  ...output.metadata,
+                },
+                license: { type: "provider-terms", holder: providerInfo.type, commercialUse: null },
+                status: "draft",
+                approved: false,
+                createdBy: job.agentId ?? null,
+                metadata: { pipelineRunId: runId, attempt: input.attempt, providerId: output.providerId, ...output.metadata },
+              });
+              return {
+                filePath: asset.filePath,
+                filename: asset.filename,
+                contentType: asset.contentType,
+                providerId: output.providerId,
+                voiceId: asString(output.metadata.voice) || null,
+              };
+            } catch (err) {
+              this.logger.warn(`TTS ${providerInfo.id} indisponível: ${errorMessageOf(err)}`);
+            }
+          }
+        }
+        return null;
+      },
+      generateMusicBed: async (input) => {
+        const { synthesizeProceduralMusicBed } = await import("./audio.js");
+        const filename = `pipeline-music-${runId.slice(0, 8)}-v${input.attempt}.wav`;
+        const result = await synthesizeProceduralMusicBed(this.components, {
+          workDir,
+          filename,
+          durationSeconds: input.durationSeconds,
+          mood: input.mood,
+          signal: ctx.signal,
+        });
+        const asset = await this.assets.save({
+          companyId,
+          clientId: spec.clientId ?? null,
+          campaignId: spec.campaignId ?? null,
+          kind: "audio",
+          name: "Trilha original procedural",
+          description: `Trilha original gerada localmente (${input.mood ?? "neutra"})`,
+          tags: ["pipeline", "music", "original", "procedural"],
+          filePath: result.outputPath,
+          filename: result.filename,
+          contentType: result.contentType,
+          provenance: {
+            source: "local-procedural-synthesis",
+            providerId: "ffmpeg-lavfi",
+            mood: input.mood ?? null,
+            durationSeconds: result.durationSeconds,
+            pipelineRunId: runId,
+            attempt: input.attempt,
+          },
+          license: result.license,
+          status: "draft",
+          approved: false,
+          createdBy: job.agentId ?? null,
+          metadata: { pipelineRunId: runId, attempt: input.attempt, providerId: "ffmpeg-lavfi", mood: input.mood ?? null },
+        });
+        return {
+          filePath: asset.filePath,
+          filename: asset.filename,
+          contentType: asset.contentType,
+          providerId: "ffmpeg-lavfi",
+          durationSeconds: result.durationSeconds,
+          license: asset.license,
+        };
       },
       persistStudioProject: async (input) => {
         const existing = input.previousProjectId ? await this.db.getStudioProject(input.previousProjectId) : null;
@@ -3819,7 +5078,7 @@ export class CreativeEngine {
           });
           const prepared = await prepareScene(converted, {
             theme: {
-              palette: input.plan.color.palette,
+              palette: { ...input.plan.color.palette, ...(input.paletteOverride ?? {}) },
               fonts: { heading: input.plan.typography.headingFont, body: input.plan.typography.bodyFont },
               artDirection: input.plan,
             },
@@ -3848,6 +5107,10 @@ export class CreativeEngine {
           forbiddenElements: input.forbiddenElements,
           expectedWidth: input.document.width,
           expectedHeight: input.document.height,
+          expectedDurationSeconds: input.expectedDurationSeconds ?? null,
+          expectedFps: input.expectedFps ?? null,
+          additionalSceneText: input.additionalSceneText,
+          paletteOverride: input.paletteOverride ?? null,
           artifactId: null,
           sceneId: null,
           authorizeSpend: spec.authorizeSpend === true,
@@ -3863,6 +5126,7 @@ export class CreativeEngine {
           criticalFailures: report.criticalFailures.map((failure) => ({ code: failure.code, message: failure.message })),
           suggestions: report.suggestions,
           rubric: report.rubric as unknown as JsonObject,
+          dimensions: (report.dimensions ?? {}) as unknown as JsonObject,
           methods: report.methods as unknown as JsonObject,
           visualReviewId: evaluated.reviewId,
           limitations: report.limitations,
@@ -3897,6 +5161,8 @@ export class CreativeEngine {
               threshold: input.review.threshold,
               criticalFailures: input.review.criticalFailures,
               suggestions: input.review.suggestions,
+              rubric: input.review.rubric ?? {},
+              dimensions: input.review.dimensions ?? {},
               methods: input.review.methods ?? {},
               limitations: input.review.limitations ?? [],
             },
@@ -3904,14 +5170,51 @@ export class CreativeEngine {
             summary: studioDocumentSummary(input.document),
             exactFidelityElements: ["typography", "logo", "product-photo", "cta"],
             qualityGate: "score >= threshold + zero falhas críticas + revisão multimodal obrigatória quando exigida",
+            videoMode: input.videoMode ?? null,
+            storyboard: input.storyboard ?? null,
+            orchestrationPlan: input.orchestrationPlan ?? null,
+            editPlan: input.editPlan ?? null,
+            lineage: input.lineage ?? null,
+            memory: input.memory ?? null,
+            ...(input.metadata ?? {}),
           },
           reviewState: "pending_approval",
         });
+        const sidecars: Array<{ role: string; artifactId: string; filename: string }> = [];
+        for (const sidecar of input.sidecars ?? []) {
+          try {
+            const extra = await this.artifacts.registerFile({
+              sourcePath: sidecar.filePath,
+              filename: sidecar.filename,
+              contentType: sidecar.contentType,
+              context: {
+                companyId,
+                issueId: job.issueId,
+                jobId: job.id,
+                runId: job.runId,
+                agentId: job.agentId,
+              },
+              metadata: {
+                tool: TOOLS.productionRun,
+                pipelineRunId: runId,
+                sidecarRole: sidecar.role,
+                parentArtifactId: artifact.id,
+                studioProjectId: input.projectId,
+                ...(sidecar.metadata ?? {}),
+              },
+              reviewState: "pending_approval",
+            });
+            sidecars.push({ role: sidecar.role, artifactId: extra.id, filename: extra.filename });
+          } catch (err) {
+            this.logger.warn(`Falha ao registrar arquivo auxiliar ${sidecar.filename}: ${errorMessageOf(err)}`);
+          }
+        }
         return {
           artifactId: artifact.id,
           filename: artifact.filename,
           attachmentId: artifact.attachmentId,
           workProductId: artifact.workProductId,
+          ...(sidecars.length > 0 ? { sidecars } : {}),
         };
       },
       resolveStudioSource: studioResolver,
@@ -3919,6 +5222,106 @@ export class CreativeEngine {
         const slug = input.document.name.toLowerCase().replace(/[^a-z0-9]+/gi, "-").slice(0, 40) || "creative";
         const filename = `pipeline-${slug}-v${input.attempt}.mp4`;
         const outputPath = path.join(input.workDir, filename);
+        const storyboard = input.storyboard ?? null;
+        const mode = input.mode ?? (input.clips && input.clips.length > 0 ? "generative" : "programmatic");
+        if (storyboard && input.clips && input.clips.length > 0) {
+          await ctx.report(55, "Montando vídeo generativo (clipes + transições + áudio)");
+          const assembled = await assembleVideoClips({
+            clips: input.clips,
+            storyboard,
+            width: storyboard.width,
+            height: storyboard.height,
+            fps: storyboard.fps,
+            components: this.components,
+            outputPath,
+            workDir: input.workDir,
+            narrationPath: input.narrationPath ?? null,
+            musicPath: input.musicPath ?? null,
+            subtitlesEnabled: input.subtitlesEnabled !== false,
+            signal: ctx.signal,
+            onProgress: (percent, label) => { void ctx.report(Math.max(55, Math.min(92, percent)), label); },
+          });
+          return {
+            outputPath,
+            filename,
+            contentType: "video/mp4",
+            width: assembled.width,
+            height: assembled.height,
+            fps: assembled.fps,
+            durationMs: Math.round(assembled.durationSeconds * 1000),
+            frames: Math.max(1, Math.round(assembled.durationSeconds * assembled.fps)),
+            missingAssets: [],
+            mode: "generative",
+            srt: assembled.srt,
+            vtt: assembled.vtt,
+            codec: assembled.codec as unknown as JsonObject,
+            audioTracks: { narration: Boolean(input.narrationPath), music: Boolean(input.musicPath), mode: "generative-clips" },
+            subtitles: {
+              enabled: input.subtitlesEnabled !== false,
+              cueCount: storyboard.subtitles?.cues?.length ?? 0,
+              burnedIn: input.subtitlesEnabled !== false && (storyboard.subtitles?.cues?.length ?? 0) > 0,
+            },
+            sceneSnapshots: assembled.sceneSnapshots as unknown as JsonObject[],
+          };
+        }
+        if (storyboard) {
+          const brandForRender = input.brand ?? brand;
+          const planForRender = input.plan ?? buildArtDirection({
+            companyId,
+            brand: brandForRender,
+            brief: { objective: input.document.name || "Vídeo promocional" },
+          });
+          const missingAssets: string[] = [];
+          const imageResolver = this.sceneImageResolver(companyId, input.workDir);
+          for (const scene of storyboard.scenes) {
+            if (!scene.backgroundImage) continue;
+            const resolved = await imageResolver(scene.backgroundImage as unknown, scene.id).catch(() => null);
+            if (!resolved) missingAssets.push(scene.id);
+          }
+          if (!storyboard.subtitles.cues || storyboard.subtitles.cues.length === 0) {
+            storyboard.subtitles.cues = buildCuesFromScenes(storyboard.scenes);
+          }
+          await ctx.report(55, mode === "generative" ? "Renderizando cenas e montando vídeo híbrido" : "Renderizando vídeo multicenas com Skia + FFmpeg");
+          const rendered = await renderStoryboardFrames({
+            storyboard,
+            plan: planForRender,
+            brand: brandForRender,
+            workDir: input.workDir,
+            components: this.components,
+            outputPath,
+            format: "mp4",
+            quality: "standard",
+            narrationPath: input.narrationPath ?? null,
+            musicPath: input.musicPath ?? null,
+            signal: ctx.signal,
+            onProgress: (percent, label) => { void ctx.report(Math.max(55, Math.min(92, percent)), label); },
+            resolveImage: imageResolver,
+            logoImage: input.logoImage ?? null,
+            productImage: input.productImage ?? null,
+          });
+          return {
+            outputPath,
+            filename,
+            contentType: "video/mp4",
+            width: rendered.width,
+            height: rendered.height,
+            fps: rendered.fps,
+            durationMs: Math.round(rendered.durationSeconds * 1000),
+            frames: rendered.framesRendered,
+            missingAssets,
+            mode: mode === "hybrid" ? "hybrid" : "programmatic",
+            srt: rendered.srt,
+            vtt: rendered.vtt,
+            codec: rendered.codec as unknown as JsonObject,
+            audioTracks: { narration: Boolean(input.narrationPath), music: Boolean(input.musicPath) },
+            subtitles: {
+              enabled: storyboard.subtitles?.enabled !== false,
+              cueCount: storyboard.subtitles.cues.length,
+              burnedIn: storyboard.subtitles.enabled !== false && storyboard.subtitles.cues.length > 0,
+            },
+            sceneSnapshots: rendered.sceneSnapshots as unknown as JsonObject[],
+          };
+        }
         await ctx.report(55, "Renderizando vídeo com Skia + FFmpeg");
         const rendered = await renderStudioVideo(input.document, {
           resolver: studioResolver,
@@ -3941,6 +5344,8 @@ export class CreativeEngine {
           durationMs: rendered.durationMs,
           frames: rendered.frames,
           missingAssets: rendered.missingAssets,
+          mode: "programmatic",
+          audioTracks: { narration: Boolean(input.narrationPath), music: Boolean(input.musicPath) },
         };
       },
       remainingCostCents: async (run) => {
@@ -3958,10 +5363,15 @@ export class CreativeEngine {
       runId,
       name,
       brief: params.brief ?? params,
-      spec: params.spec ?? params,
+      spec: {
+        ...(asRecord(params.spec)),
+        ...(spec.editOfRunId ? { editOfRunId: spec.editOfRunId } : {}),
+        ...(spec.editInstruction ? { editInstruction: spec.editInstruction } : {}),
+      },
       issueId: job.issueId,
       projectId,
       db: this.db,
+      editBase,
     });
     return JSON.parse(JSON.stringify(result)) as JsonObject;
   }

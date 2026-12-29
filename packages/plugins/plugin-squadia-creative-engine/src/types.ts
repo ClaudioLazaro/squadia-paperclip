@@ -17,6 +17,7 @@ export interface RuntimeConfig {
   openaiBaseUrl?: string;
   openaiApiKey?: SecretRefLike;
   openaiImageModel?: string;
+  openaiTextModel?: string;
   openaiTtsModel?: string;
   openaiTtsVoice?: string;
   openaiSttModel?: string;
@@ -30,7 +31,7 @@ export interface RuntimeConfig {
   providers?: ExternalProviderConfig[];
 }
 
-export type ProviderKind = "image" | "video" | "tts" | "stt" | "vision" | "design" | "multimodal";
+export type ProviderKind = "image" | "video" | "tts" | "stt" | "vision" | "text" | "design" | "multimodal";
 
 export type ProviderType =
   | "openai"
@@ -66,6 +67,10 @@ export interface ExternalProviderConfig {
   /** Optional secondary secret (e.g. Canva OAuth refresh/access token pair). */
   secretRefSecondary?: SecretRefLike;
   model?: string;
+  /** Optional per-operation model overrides configured without code changes. */
+  models?: Record<string, string>;
+  /** Ordered provider ids to try if this provider fails with a retryable error. */
+  fallbackProviderIds?: string[];
   voice?: string;
   workflow?: JsonObject;
   checkpoint?: string;
@@ -627,4 +632,75 @@ export interface CreativeDb {
   listProductionRuns(filter: ProductionRunFilter): Promise<ProductionRunRow[]>;
   insertProductionStep(row: ProductionStepRow): Promise<void>;
   listProductionSteps(runId: string, companyId: string, limit?: number): Promise<ProductionStepRow[]>;
+}
+
+// ---------------------------------------------------------------------------
+// Creative Memory & governance (Creative Engine evolution)
+// ---------------------------------------------------------------------------
+
+export type CreativeMemoryKind =
+  | "brand-identity"
+  | "logo"
+  | "typography"
+  | "character"
+  | "product"
+  | "packaging"
+  | "scenery"
+  | "photo-style"
+  | "palette"
+  | "scene-continuity"
+  | "campaign"
+  | "style-reference"
+  | "negative"
+  | "other";
+
+export type CreativeMemoryScope = "company" | "client" | "campaign";
+
+export interface CreativeMemoryRow {
+  id: string;
+  companyId: string;
+  clientId: string | null;
+  campaignId: string | null;
+  kind: string;
+  name: string;
+  description: string | null;
+  tags: string[];
+  scope: CreativeMemoryScope;
+  /** Client IDs explicitly granted access when scope is not "company". */
+  sharedWith: string[];
+  assetId: string | null;
+  referenceAssetIds: string[];
+  content: JsonObject;
+  status: "active" | "archived";
+  approved: boolean;
+  createdBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreativeMemoryFilter {
+  companyId: string;
+  clientId?: string | null;
+  campaignId?: string | null;
+  kinds?: string[];
+  tags?: string[];
+  activeOnly?: boolean;
+  limit?: number;
+}
+
+export interface ProviderUsageFilter {
+  companyId: string;
+  jobId?: string | null;
+  providerId?: string | null;
+  status?: string | null;
+  since?: string | null;
+  limit?: number;
+}
+
+export interface CreativeDb {
+  insertMemoryItem(row: CreativeMemoryRow): Promise<void>;
+  updateMemoryItem(id: string, patch: Partial<CreativeMemoryRow>): Promise<boolean>;
+  getMemoryItem(id: string): Promise<CreativeMemoryRow | null>;
+  listMemoryItems(filter: CreativeMemoryFilter): Promise<CreativeMemoryRow[]>;
+  listProviderUsageByCompany(filter: ProviderUsageFilter): Promise<ProviderUsageRow[]>;
 }

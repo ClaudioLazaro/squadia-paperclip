@@ -538,3 +538,64 @@ export async function writeTextFile(target: string, content: string): Promise<st
   await writeFile(target, content, "utf8");
   return target;
 }
+
+/**
+ * Generates an original, royalty-free ambient music bed locally with FFmpeg
+ * lavfi (sine chord pad + gentle fades). Real audio track, no third-party
+ * samples; license is recorded as original procedural synthesis.
+ */
+export async function synthesizeProceduralMusicBed(
+  components: ComponentManager,
+  options: {
+    workDir: string;
+    filename?: string;
+    durationSeconds: number;
+    mood?: string | null;
+    signal?: AbortSignal;
+    onProgress?: (percent: number, label?: string) => void;
+  },
+): Promise<{
+  outputPath: string;
+  filename: string;
+  contentType: string;
+  durationSeconds: number;
+  license: { type: string; holder: string; commercialUse: boolean; attributionRequired: boolean; restrictions: string };
+}> {
+  const duration = Math.max(1, Math.min(120, Math.round(options.durationSeconds * 100) / 100));
+  const mood = (options.mood ?? "").toLowerCase();
+  const chord = /energ|animad|fest|vibrant|alegre|pop/.test(mood)
+    ? [261.63, 329.63, 392.0]
+    : /calm|suave|elegante|minimal|sereno|institucional/.test(mood)
+      ? [174.61, 220.0, 261.63]
+      : [196.0, 246.94, 293.66];
+  const ffmpeg = await resolveFfmpeg(components, { signal: options.signal });
+  const filename = options.filename ?? `music-original-${Date.now()}.wav`;
+  const outputPath = path.join(options.workDir, filename);
+  const args: string[] = ["-y", "-hide_banner", "-loglevel", "error"];
+  for (const frequency of chord) {
+    args.push("-f", "lavfi", "-i", `sine=frequency=${frequency}:sample_rate=44100:duration=${duration}`);
+  }
+  const fadeOutStart = Math.max(0, duration - Math.min(1.8, duration * 0.25));
+  const filters = [
+    `[0:a]volume=0.22,tremolo=f=0.35:d=0.25[a0]`,
+    `[1:a]volume=0.16,tremolo=f=0.28:d=0.22[a1]`,
+    `[2:a]volume=0.12,tremolo=f=0.21:d=0.2[a2]`,
+    `[a0][a1][a2]amix=inputs=3:duration=longest:normalize=0,afade=t=in:st=0:d=${Math.min(1.2, duration * 0.25).toFixed(2)},afade=t=out:st=${fadeOutStart.toFixed(2)}:d=${Math.min(1.8, duration - fadeOutStart).toFixed(2)},alimiter=limit=0.9[aout]`,
+  ];
+  args.push("-filter_complex", filters.join(";"), "-map", "[aout]", "-c:a", "pcm_s16le", "-ar", "44100", outputPath);
+  options.onProgress?.(10, "Gerando trilha original procedural");
+  await runFfmpeg(components, args, { cwd: options.workDir, signal: options.signal, timeoutMs: 120_000 });
+  return {
+    outputPath,
+    filename,
+    contentType: "audio/wav",
+    durationSeconds: duration,
+    license: {
+      type: "original-procedural",
+      holder: "SquadIA Creative Engine (gerado localmente)",
+      commercialUse: true,
+      attributionRequired: false,
+      restrictions: "Trilha original sintetizada localmente por FFmpeg lavfi; sem samples de terceiros.",
+    },
+  };
+}

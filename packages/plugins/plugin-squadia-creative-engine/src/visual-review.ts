@@ -68,12 +68,18 @@ export interface VisualReviewInput {
   expectedWidth?: number;
   expectedHeight?: number;
   expectedAspectRatio?: number;
+  expectedDurationSeconds?: number | null;
+  expectedFps?: number | null;
+  /** Extra on-screen/narration texts from multi-scene storyboards (deterministic source). */
+  additionalSceneText?: string[];
   technicalReport?: ValidationReport | null;
   components: ComponentManager;
   workDir?: string;
   signal?: AbortSignal;
   threshold?: number;
   vision?: VisionReviewContext;
+  /** Approved Creative Memory palette override (brand identity saved by the client). */
+  paletteOverride?: Partial<Record<"background" | "surface" | "primary" | "secondary" | "accent" | "text" | "muted", string>>;
 }
 
 export interface VisualReviewReport {
@@ -94,6 +100,8 @@ export interface VisualReviewReport {
   };
   limitations: string[];
   analyzedFrames: number;
+  /** Normalized 0–100 quality dimensions for observability (kept additive to the 100-point rubric). */
+  dimensions?: Record<string, number | null>;
   metadata: JsonObject;
 }
 
@@ -379,16 +387,18 @@ export async function reviewVisual(input: VisualReviewInput): Promise<VisualRevi
   } catch (err) {
     throw new CreativeError("file_not_found", `Não foi possível ler o arquivo para revisão visual: ${errorMessageOf(err)}`);
   }
-  const intendedPalette = input.artDirection
-    ? [input.artDirection.color.palette.primary, input.artDirection.color.palette.secondary, input.artDirection.color.palette.accent]
-    : [input.brand.palette.primary, input.brand.palette.secondary, input.brand.palette.accent];
+  const effectivePalette = {
+    ...(input.artDirection?.color.palette ?? input.brand.palette),
+    ...(input.paletteOverride ?? {}),
+  };
+  const intendedPalette = [effectivePalette.primary, effectivePalette.secondary, effectivePalette.accent];
   const paletteColors = intendedPalette.filter((color) => normalizeHexColor(color));
   const brandConfigured = !input.brand.id.startsWith("default:") || Boolean(input.artDirection);
 
   // Evidence budget per criterion: each `add` contributes weight*ratio.
   const weights: Record<VisualCriterion, Record<string, number>> = {
     composition: { layout_integrity: 7, focal_balance: 6, whitespace: 4, alignment_hierarchy: 5, format_framing: 3 },
-    visualElements: { sharpness: 5, exposure: 4, clipping: 3, color_quality: 4, asset_integrity: 4 },
+    visualElements: { sharpness: 5, exposure: 4, clipping: 3, color_quality: 4, asset_integrity: 4, temporal_continuity: 3 },
     typography: { overflow_and_fit: 5, contrast: 5, hierarchy: 5 },
     brand: { palette_adherence: 6, contrast_strategy: 3, logo_presence: 3, identity_consistency: 3 },
     briefing: { required_text: 4, art_direction_adherence: 4, mandatory_elements: 3, forbidden_elements: 2, channel_fit: 2 },
@@ -486,6 +496,7 @@ export async function reviewVisual(input: VisualReviewInput): Promise<VisualRevi
   // ---- Pixel analysis (images / SVG / video frames) ------------------------
   let pixel: PixelMetrics | null = null;
   let frameMetrics: Array<{ timeSeconds: number; metrics: PixelMetrics }> = [];
+  let videoFrameBuffers: Buffer[] = [];
   if (isImage || isSvg) {
     try {
       pixel = await analyzePixels(fileBuffer, isSvg ? "svg" : "image", paletteColors);
@@ -509,6 +520,7 @@ export async function reviewVisual(input: VisualReviewInput): Promise<VisualRevi
       skip("composition", "layout_integrity", "deterministic", "Sem frames representativos do vídeo");
       skip("visualElements", "asset_integrity", "deterministic", "Sem frames representativos do vídeo");
     } else {
+      videoFrameBuffers = frames.map((frame) => frame.buffer);
       for (const frame of frames) {
         try {
           frameMetrics.push({ timeSeconds: frame.timeSeconds, metrics: await analyzePixels(frame.buffer, "video-frame", paletteColors) });
@@ -540,7 +552,10 @@ export async function reviewVisual(input: VisualReviewInput): Promise<VisualRevi
 
   const scene = input.scene ?? null;
   const audit = input.sceneAudit ?? null;
-  const sceneText = scene ? sceneTextContent(scene) : [];
+  const sceneText = [...new Set([
+    ...(scene ? sceneTextContent(scene) : []),
+    ...(input.additionalSceneText ?? []).map((text) => text.trim()).filter(Boolean),
+  ])];
   const auditErrors = (audit?.issues ?? []).filter((issue) => issue.severity === "error");
   const auditWarnings = (audit?.issues ?? []).filter((issue) => issue.severity === "warning");
 
@@ -635,6 +650,35 @@ export async function reviewVisual(input: VisualReviewInput): Promise<VisualRevi
     skip("visualElements", "color_quality", "deterministic", "Sem frames/pixels analisáveis.");
     skip("visualElements", "asset_integrity", "deterministic", "Sem frames/pixels analisáveis.");
   }
+  // Temporal continuity across representative video frames (scene-to-scene stability).
+  let temporalContinuityRatio: number | null = null;
+  if (isVideo && frameMetrics.length > 1) {
+    let pairScoreSum = 0;
+    let pairCount = 0;
+    for (let index = 1; index < frameMetrics.length; index += 1) {
+      const previous = frameMetrics[index - 1]!.metrics;
+      const current = frameMetrics[index]!.metrics;
+      const lumaDelta = Math.abs(previous.meanLuma - current.meanLuma) / 255;
+      const saturationDelta = Math.abs(previous.colorfulness - current.colorfulness) / Math.max(20, Math.max(previous.colorfulness, current.colorfulness));
+      const sharpnessDelta = Math.abs(previous.sharpness - current.sharpness) / Math.max(20, Math.max(previous.sharpness, current.sharpness));
+      const brandDelta = Math.abs(previous.brandColorCoverage - current.brandColorCoverage);
+      const delta = clamp01(lumaDelta * 2.2 + saturationDelta * 0.35 + sharpnessDelta * 0.25 + brandDelta * 0.8);
+      pairScoreSum += 1 - delta;
+      pairCount += 1;
+    }
+    temporalContinuityRatio = clamp01(pairScoreSum / Math.max(1, pairCount));
+    pass("visualElements", "temporal_continuity", "deterministic", temporalContinuityRatio, temporalContinuityRatio >= 0.75
+      ? `Continuidade temporal entre ${frameMetrics.length} frames representativos: ${(temporalContinuityRatio * 100).toFixed(0)}% de consistência de exposição/cor/nitidez.`
+      : `Oscilação visual relevante entre frames (${(temporalContinuityRatio * 100).toFixed(0)}% de consistência); verificar transições, iluminação e color grading.`, {
+      frameCount: frameMetrics.length,
+      frames: frameMetrics.map((frame) => ({ timeSeconds: round2(frame.timeSeconds), meanLuma: frame.metrics.meanLuma, sharpness: frame.metrics.sharpness, brandColorsFound: frame.metrics.brandColorsFound })),
+    });
+    if (temporalContinuityRatio < 0.75) suggestions.push("Uniformizar color grading/exposição e movimentos entre cenas para melhorar a continuidade temporal.");
+  } else if (isVideo) {
+    skip("visualElements", "temporal_continuity", "deterministic", "Frames insuficientes para medir continuidade temporal.");
+  } else {
+    skip("visualElements", "temporal_continuity", "deterministic", "Não aplicável a imagem única.");
+  }
 
   // ---- Typography ----------------------------------------------------------
   const sceneTextNodes = scene ? (audit?.boxes ?? []).filter((b) => b.type === "text") : [];
@@ -686,7 +730,7 @@ export async function reviewVisual(input: VisualReviewInput): Promise<VisualRevi
       ? `Cores da identidade presentes: ${found.join(", ")} (cobertura ${(coverage * 100).toFixed(1)}% dos pixels).`
       : "Nenhuma cor da paleta de identidade foi detectada na imagem.", { palette: paletteColors, found, coverage, dominantColors: pixel.dominantColors, derivedFromSegment: Boolean(input.artDirection && !input.artDirection.color.derivedFromBrand) });
     if (found.length === 0) suggestions.push("Aplicar a paleta de identidade do cliente (e do plano de direção de arte) em áreas visíveis da composição.");
-    const palette = input.artDirection?.color.palette ?? input.brand.palette;
+    const palette = effectivePalette;
     const textBgContrast = contrastRatio(palette.text, palette.background);
     pass("brand", "contrast_strategy", "deterministic", textBgContrast >= 4.5 ? 1 : textBgContrast >= 3 ? 0.7 : 0.35, `Contraste da paleta texto/fundo ${textBgContrast.toFixed(2)}:1.`, { contrast: round2(textBgContrast) });
     const hasLogoLayer = audit?.boxes.some((b) => b.role === "logo") ?? false;
@@ -786,6 +830,22 @@ export async function reviewVisual(input: VisualReviewInput): Promise<VisualRevi
       if (isSvg) {
         reviewBuffer = renderSvgToPng(sanitizeSvgMarkup(fileBuffer.toString("utf8")));
         reviewContentType = "image/png";
+      } else if (isVideo && videoFrameBuffers.length > 1) {
+        // Contact sheet of representative frames so multimodal review sees scene continuity.
+        const cols = Math.min(3, videoFrameBuffers.length);
+        const rows = Math.ceil(videoFrameBuffers.length / cols);
+        const tileWidth = 480;
+        const tileHeight = 270;
+        const tiles = await Promise.all(videoFrameBuffers.slice(0, 9).map((buffer) =>
+          sharp(buffer).resize(tileWidth, tileHeight, { fit: "cover" }).png().toBuffer()));
+        reviewBuffer = await sharp({
+          create: { width: cols * tileWidth, height: rows * tileHeight, channels: 3, background: "#000000" },
+        }).composite(tiles.map((tile, index) => ({
+          input: tile,
+          left: (index % cols) * tileWidth,
+          top: Math.floor(index / cols) * tileHeight,
+        }))).jpeg({ quality: 86 }).toBuffer();
+        reviewContentType = "image/jpeg";
       } else {
         // Normalize large images to JPEG <= 1280px for provider vision input.
         const meta = await sharp(fileBuffer).metadata();
@@ -797,7 +857,7 @@ export async function reviewVisual(input: VisualReviewInput): Promise<VisualRevi
           reviewContentType = "image/jpeg";
         }
       }
-      const prompt = buildPrompt({
+      let prompt = buildPrompt({
         brand: input.brand,
         artDirection: input.artDirection,
         brief: input.brief ?? null,
@@ -808,9 +868,12 @@ export async function reviewVisual(input: VisualReviewInput): Promise<VisualRevi
         mandatoryElements: mandatory,
         forbiddenElements: forbidden,
       });
+      if (isVideo) {
+        prompt += `\nA imagem enviada é um contact sheet com ${Math.max(1, Math.min(9, videoFrameBuffers.length || frameMetrics.length))} frames representativos do vídeo. Avalie também continuidade temporal, coerência entre cenas, color grading e consistência audiovisual.`;
+      }
       visionResult = await input.vision.call({
         prompt,
-        systemPrompt: "Você é um diretor de arte sênior e revisor de qualidade publicitária. Avalie apenas o que está visível na imagem e responda somente JSON válido.",
+        systemPrompt: "Você é um diretor de arte sênior e revisor de qualidade publicitária. Avalie apenas o que está visível e responda somente JSON válido.",
         imageBuffer: reviewBuffer,
         contentType: reviewContentType,
       });
@@ -939,6 +1002,36 @@ export async function reviewVisual(input: VisualReviewInput): Promise<VisualRevi
   }
   if (score < threshold) suggestions.push(`Pontuação ${score}/${threshold} mínima: iterar composição, renderizar novamente e reavaliar.`);
   const uniqueSuggestions = [...new Set(suggestions)].slice(0, 16);
+  // Normalized 0–100 dimensions for cross-team observability (additive to 100-point rubric).
+  const pct = (criterion: VisualCriterion) => Math.round((rubric[criterion].score / VISUAL_RUBRIC_MAX[criterion]) * 1000) / 10;
+  const auditFontSizes = (audit?.boxes ?? []).filter((box) => box.type === "text").map((box) => box.fontSize ?? 0).filter((size) => size > 0);
+  const hierarchyRatio = auditFontSizes.length > 1 ? Math.max(...auditFontSizes) / Math.max(1, Math.min(...auditFontSizes)) : null;
+  const dimensions: Record<string, number | null> = {
+    aesthetics: Math.round((pct("composition") * 0.4 + pct("visualElements") * 0.35 + pct("typography") * 0.25) * 10) / 10,
+    composition: pct("composition"),
+    hierarchy: hierarchyRatio !== null ? Math.min(100, Math.round((hierarchyRatio / 1.45) * 1000) / 10) : pct("typography"),
+    legibility: Math.round((pct("typography") * 0.6 + pct("brand") * 0.2 + pct("composition") * 0.2) * 10) / 10,
+    briefFidelity: pct("briefing"),
+    brandFidelity: pct("brand"),
+    realism: pixel && !isSvg
+      ? Math.round(clamp01(
+          clamp01(pixel.sharpness / 24) * 0.35
+          + (pixel.meanLuma >= 28 && pixel.meanLuma <= 232 ? 1 : 0.4) * 0.25
+          + (pixel.darkClipRatio + pixel.brightClipRatio <= 0.08 ? 1 : clamp01(1 - ((pixel.darkClipRatio + pixel.brightClipRatio) - 0.08) * 3)) * 0.2
+          + clamp01(pixel.edgeDensity / 0.18) * 0.2,
+        ) * 1000) / 10
+      : null,
+    generationArtifacts: pixel && !isSvg
+      ? Math.round(clamp01(
+          (pixel.darkClipRatio + pixel.brightClipRatio <= 0.08 ? 1 : clamp01(1 - ((pixel.darkClipRatio + pixel.brightClipRatio) - 0.08) * 3)) * 0.5
+          + (pixel.uniqueBuckets < 4 ? 0.3 : 1) * 0.25
+          + (pixel.edgeDensity > 0.72 ? 0.5 : 1) * 0.25,
+        ) * 1000) / 10
+      : null,
+    visualConsistency: Math.round((pct("brand") * 0.5 + pct("visualElements") * 0.3 + pct("composition") * 0.2) * 10) / 10,
+    temporalContinuity: temporalContinuityRatio !== null ? Math.round(temporalContinuityRatio * 1000) / 10 : null,
+    technicalAudiovisual: pct("technical"),
+  };
   return {
     passed,
     score,
@@ -957,6 +1050,7 @@ export async function reviewVisual(input: VisualReviewInput): Promise<VisualRevi
     },
     limitations,
     analyzedFrames: frameMetrics.length,
+    dimensions,
     metadata: {
       kind: isImage ? "image" : isSvg ? "svg" : "video",
       evaluated: {
@@ -969,6 +1063,9 @@ export async function reviewVisual(input: VisualReviewInput): Promise<VisualRevi
         analyzedFrames: frameMetrics.length,
       },
       pixelMetrics: pixel,
+      dimensions,
+      temporalContinuity: temporalContinuityRatio !== null ? round2(temporalContinuityRatio) : null,
+      analyzedFrameBuffers: videoFrameBuffers.length,
       frameMetrics: frameMetrics.length > 1 ? frameMetrics.map((f) => ({ timeSeconds: round2(f.timeSeconds), meanLuma: f.metrics.meanLuma, sharpness: f.metrics.sharpness, brandColorsFound: f.metrics.brandColorsFound })) : undefined,
       sceneAuditSummary: audit ? { ok: audit.ok, errors: auditErrors.length, warnings: auditWarnings.length, metrics: audit.metrics } : null,
       ocrText: ocrText ? ocrText.slice(0, 2000) : null,
@@ -983,6 +1080,7 @@ export function visualReviewSummary(report: VisualReviewReport): JsonObject {
     score: report.score,
     threshold: report.threshold,
     rubric: report.rubric,
+    dimensions: report.dimensions ?? null,
     criticalFailures: report.criticalFailures,
     methods: report.methods,
     suggestions: report.suggestions.slice(0, 6),

@@ -8,6 +8,8 @@ import type {
   CreativeAssetRow,
   CreativeAssetVersionRow,
   CreativeDb,
+  CreativeMemoryFilter,
+  CreativeMemoryRow,
   JobEventRow,
   JobPatch,
   JobRow,
@@ -16,6 +18,7 @@ import type {
   ProductionRunRow,
   ProductionStepRow,
   ProviderUsageRow,
+  ProviderUsageFilter,
   SceneFilter,
   SceneRow,
   StudioProjectFilter,
@@ -45,6 +48,7 @@ const T = {
   assetVersions: `${DB_NAMESPACE}.creative_asset_versions`,
   productionRuns: `${DB_NAMESPACE}.creative_production_runs`,
   productionSteps: `${DB_NAMESPACE}.creative_production_steps`,
+  memory: `${DB_NAMESPACE}.creative_memory_items`,
 };
 
 function asIso(value: unknown): string {
@@ -194,6 +198,34 @@ function rowToUsage(row: Record<string, unknown>): ProviderUsageRow {
     status: String(row.status ?? "succeeded"),
     metadata: asJson(row.metadata, {}),
     createdAt: asIso(row.created_at),
+  };
+}
+
+function rowToMemoryItem(row: Record<string, unknown>): CreativeMemoryRow {
+  const scopeRaw = String(row.scope ?? "campaign");
+  const scope: CreativeMemoryRow["scope"] = scopeRaw === "company" || scopeRaw === "client" ? scopeRaw : "campaign";
+  const tagsRaw = asJson<unknown>(row.tags, []);
+  const sharedRaw = asJson<unknown>(row.shared_with, []);
+  const refsRaw = asJson<unknown>(row.reference_asset_ids, []);
+  return {
+    id: String(row.id),
+    companyId: String(row.company_id),
+    clientId: row.client_id === null || row.client_id === undefined ? null : String(row.client_id),
+    campaignId: row.campaign_id === null || row.campaign_id === undefined ? null : String(row.campaign_id),
+    kind: String(row.kind ?? "reference"),
+    name: String(row.name ?? ""),
+    description: row.description === null || row.description === undefined ? null : String(row.description),
+    tags: Array.isArray(tagsRaw) ? tagsRaw.map(String).filter(Boolean) : [],
+    scope,
+    sharedWith: Array.isArray(sharedRaw) ? sharedRaw.map(String).filter(Boolean) : [],
+    assetId: row.asset_id === null || row.asset_id === undefined ? null : String(row.asset_id),
+    referenceAssetIds: Array.isArray(refsRaw) ? refsRaw.map(String).filter(Boolean) : [],
+    content: asJson(row.content, {}),
+    status: String(row.status ?? "active") === "archived" ? "archived" : "active",
+    approved: row.approved !== false,
+    createdBy: row.created_by === null || row.created_by === undefined ? null : String(row.created_by),
+    createdAt: asIso(row.created_at),
+    updatedAt: asIso(row.updated_at),
   };
 }
 
@@ -1110,6 +1142,100 @@ export class SqlCreativeDb implements CreativeDb {
       [runId, companyId, Math.max(1, Math.min(limit, 500))],
     );
     return rows.map(rowToProductionStep);
+  }
+
+  async insertMemoryItem(row: CreativeMemoryRow): Promise<void> {
+    await this.host.execute(
+      `insert into ${T.memory} (id, company_id, client_id, campaign_id, kind, name, description, tags, scope, shared_with, asset_id, reference_asset_ids, content, status, approved, created_by, created_at, updated_at) values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10::jsonb, $11, $12::jsonb, $13::jsonb, $14, $15, $16, $17, $18)`,
+      [row.id, row.companyId, row.clientId, row.campaignId, row.kind, row.name, row.description, JSON.stringify(row.tags), row.scope, JSON.stringify(row.sharedWith), row.assetId, JSON.stringify(row.referenceAssetIds), JSON.stringify(row.content), row.status, row.approved, row.createdBy, row.createdAt, row.updatedAt],
+    );
+  }
+
+  async updateMemoryItem(id: string, patch: Partial<CreativeMemoryRow>): Promise<boolean> {
+    const sets: string[] = [];
+    const params: unknown[] = [id];
+    const add = (column: string, value: unknown, cast = "") => {
+      params.push(value);
+      sets.push(`${column} = $${params.length}${cast}`);
+    };
+    if (patch.clientId !== undefined) add("client_id", patch.clientId);
+    if (patch.campaignId !== undefined) add("campaign_id", patch.campaignId);
+    if (patch.kind !== undefined) add("kind", patch.kind);
+    if (patch.name !== undefined) add("name", patch.name);
+    if (patch.description !== undefined) add("description", patch.description);
+    if (patch.tags !== undefined) add("tags", JSON.stringify(patch.tags), "::jsonb");
+    if (patch.scope !== undefined) add("scope", patch.scope);
+    if (patch.sharedWith !== undefined) add("shared_with", JSON.stringify(patch.sharedWith), "::jsonb");
+    if (patch.assetId !== undefined) add("asset_id", patch.assetId);
+    if (patch.referenceAssetIds !== undefined) add("reference_asset_ids", JSON.stringify(patch.referenceAssetIds), "::jsonb");
+    if (patch.content !== undefined) add("content", JSON.stringify(patch.content), "::jsonb");
+    if (patch.status !== undefined) add("status", patch.status);
+    if (patch.approved !== undefined) add("approved", patch.approved);
+    if (patch.updatedAt !== undefined) add("updated_at", patch.updatedAt);
+    if (sets.length === 0) return true;
+    const result = await this.host.execute(`update ${T.memory} set ${sets.join(", ")} where id = $1`, params);
+    return result.rowCount > 0;
+  }
+
+  async getMemoryItem(id: string): Promise<CreativeMemoryRow | null> {
+    const rows = await this.host.query<Record<string, unknown>>(
+      `select * from ${T.memory} where id = $1 limit 1`,
+      [id],
+    );
+    return rows[0] ? rowToMemoryItem(rows[0]) : null;
+  }
+
+  async listMemoryItems(filter: CreativeMemoryFilter): Promise<CreativeMemoryRow[]> {
+    const params: unknown[] = [filter.companyId];
+    const where = ["company_id = $1"];
+    if (filter.kinds && filter.kinds.length > 0) {
+      const placeholders = filter.kinds.map((kind) => {
+        params.push(kind);
+        return `$${params.length}`;
+      });
+      where.push(`kind in (${placeholders.join(", ")})`);
+    }
+    if (filter.activeOnly !== false) where.push("status = 'active'");
+    if (filter.tags && filter.tags.length > 0) {
+      const placeholders = filter.tags.map((tag) => {
+        params.push(tag);
+        return `$${params.length}`;
+      });
+      where.push(`(${placeholders.map((placeholder) => `tags ? ${placeholder}`).join(" or ")})`);
+    }
+    params.push(Math.max(1, Math.min(filter.limit ?? 200, 500)));
+    const rows = await this.host.query<Record<string, unknown>>(
+      `select * from ${T.memory} where ${where.join(" and ")} order by updated_at desc limit $${params.length}`,
+      params,
+    );
+    return rows.map(rowToMemoryItem);
+  }
+
+  async listProviderUsageByCompany(filter: ProviderUsageFilter): Promise<ProviderUsageRow[]> {
+    const params: unknown[] = [filter.companyId];
+    const where = ["company_id = $1"];
+    if (filter.jobId) {
+      params.push(filter.jobId);
+      where.push(`job_id = $${params.length}`);
+    }
+    if (filter.providerId) {
+      params.push(filter.providerId);
+      where.push(`provider_id = $${params.length}`);
+    }
+    if (filter.status) {
+      params.push(filter.status);
+      where.push(`status = $${params.length}`);
+    }
+    if (filter.since) {
+      params.push(filter.since);
+      where.push(`created_at >= $${params.length}`);
+    }
+    params.push(Math.max(1, Math.min(filter.limit ?? 500, 2000)));
+    const rows = await this.host.query<Record<string, unknown>>(
+      `select id, company_id, job_id, provider_id, kind, cost_cents, status, metadata, created_at from ${T.usage} where ${where.join(" and ")} order by created_at desc limit $${params.length}`,
+      params,
+    );
+    return rows.map(rowToUsage);
   }
 
 }

@@ -24,6 +24,8 @@ export interface GatewayProvider {
   secretRefSecondary?: SecretRefLike;
   configPath: string;
   model?: string;
+  models?: Record<string, string>;
+  fallbackProviderIds?: string[];
   voice?: string;
   workflow?: JsonObject;
   checkpoint?: string;
@@ -281,6 +283,12 @@ export function listGatewayProviders(config: RuntimeConfig): GatewayProvider[] {
       secretRefSecondary: raw.secretRefSecondary,
       configPath: `providers.${raw.id ?? type}.secretRef`,
       model: raw.model,
+      models: raw.models && typeof raw.models === "object" && !Array.isArray(raw.models)
+        ? Object.fromEntries(Object.entries(raw.models).filter(([, value]) => typeof value === "string" && value.trim())) as Record<string, string>
+        : undefined,
+      fallbackProviderIds: Array.isArray(raw.fallbackProviderIds)
+        ? raw.fallbackProviderIds.map((id) => String(id ?? "").trim()).filter(Boolean)
+        : undefined,
       voice: raw.voice,
       workflow: raw.workflow,
       checkpoint: raw.checkpoint,
@@ -340,6 +348,8 @@ export interface ProviderCapabilityDescription {
   available: boolean;
   reason: string | null;
   operations: MediaOperation[];
+  models: Record<string, string> | null;
+  fallbackProviderIds: string[];
   supportsVisualReference: boolean;
   formats: { input: string[]; output: string[] };
   limits: JsonObject;
@@ -367,6 +377,8 @@ export function describeGatewayProviders(config: RuntimeConfig): ProviderCapabil
       available,
       reason,
       operations: ops,
+      models: provider.models ?? null,
+      fallbackProviderIds: provider.fallbackProviderIds ?? [],
       supportsVisualReference: adapter.supportsVisualReference,
       formats: { input: adapter.inputFormats, output: provider.formatsOverride ?? adapter.outputFormats },
       limits: { ...adapter.limits, ...(provider.limitsOverride ?? {}) },
@@ -454,6 +466,12 @@ function clampDimension(value: number | undefined, fallback: number): number {
 function clampDuration(value: number | undefined, fallback = 5): number {
   const num = value ?? fallback;
   return Math.max(1, Math.min(MAX_VIDEO_DURATION_SECONDS, Math.round(num)));
+}
+
+function filterGatewayExtra(extra: JsonObject | undefined): JsonObject {
+  if (!extra || typeof extra !== "object" || Array.isArray(extra)) return {};
+  const controlKeys = new Set(["fallbackProviderIds", "allowAutoFallback", "workflow", "designId", "formatType", "fileId"]);
+  return Object.fromEntries(Object.entries(extra).filter(([key]) => !controlKeys.has(key)));
 }
 
 function operationPrompt(operation: MediaOperation, prompt: string, negativePrompt?: string): string {
@@ -565,7 +583,7 @@ export class MultimodalProviderGateway {
     }
   }
 
-  private async recordUsage(provider: GatewayProvider, ctx: ProviderCallContext, operation: MediaOperation, status: "succeeded" | "failed", metadata: JsonObject): Promise<void> {
+  private async recordUsage(provider: GatewayProvider, ctx: ProviderCallContext, operation: MediaOperation | string, status: "succeeded" | "failed", metadata: JsonObject): Promise<void> {
     const row: ProviderUsageRow = {
       id: randomUUID(),
       companyId: ctx.companyId,
@@ -635,15 +653,26 @@ export class MultimodalProviderGateway {
 
   private defaultModel(provider: GatewayProvider, operation: MediaOperation): string {
     const adapter = adapterFor(provider.type);
-    return provider.model || adapter.defaultModels[operation] || "";
+    return provider.models?.[operation] || provider.model || adapter.defaultModels[operation] || "";
   }
 
-  async executeOperation(
+  private isRetryableProviderFailure(err: unknown): boolean {
+    const code = err instanceof CreativeError ? err.code : "";
+    return [
+      "provider_unreachable",
+      "provider_timeout",
+      "provider_request_failed",
+      "provider_invalid_response",
+      "provider_capability_unsupported",
+    ].includes(code);
+  }
+
+  private async executeSingleProvider(
+    provider: GatewayProvider,
     config: RuntimeConfig,
     input: ExecuteOperationInput,
     ctx: ProviderCallContext,
   ): Promise<ExecuteOperationResult> {
-    const provider = this.pickProvider(config, input.operation, input.providerId);
     const adapter = adapterFor(provider.type);
     await this.authorizeCall(provider, config, ctx);
     let primarySecret: string | null = null;
@@ -709,6 +738,191 @@ export class MultimodalProviderGateway {
     }
   }
 
+  async executeOperation(
+    config: RuntimeConfig,
+    input: ExecuteOperationInput,
+    ctx: ProviderCallContext,
+  ): Promise<ExecuteOperationResult> {
+    const primary = this.pickProvider(config, input.operation, input.providerId);
+    const candidates: GatewayProvider[] = [primary];
+    const all = listGatewayProviders(config);
+    const explicitFallback = Array.isArray(input.extra?.fallbackProviderIds)
+      ? input.extra!.fallbackProviderIds!.map((entry) => String(entry)).filter(Boolean)
+      : [];
+    const fallbackIds = explicitFallback.length > 0 ? explicitFallback : (primary.fallbackProviderIds ?? []);
+    for (const id of fallbackIds) {
+      const candidate = all.find((provider) => provider.id === id);
+      if (candidate && candidate.id !== primary.id && resolvedOperations(candidate).includes(input.operation) && !candidates.some((entry) => entry.id === candidate.id)) {
+        candidates.push(candidate);
+      }
+    }
+    if (candidates.length === 1 && input.extra?.allowAutoFallback === true) {
+      const others = all
+        .filter((provider) => provider.id !== primary.id && resolvedOperations(provider).includes(input.operation))
+        .sort((a, b) => a.costPerCallCents - b.costPerCallCents);
+      for (const candidate of others) candidates.push(candidate);
+    }
+    let lastError: unknown = null;
+    for (let index = 0; index < candidates.length; index += 1) {
+      const candidate = candidates[index]!;
+      try {
+        const result = await this.executeSingleProvider(candidate, config, input, ctx);
+        if (index > 0) {
+          result.metadata = {
+            ...result.metadata,
+            fallbackUsed: true,
+            primaryProviderId: primary.id,
+            fallbackIndex: index,
+          };
+        }
+        return result;
+      } catch (err) {
+        lastError = err;
+        if (index >= candidates.length - 1 || !this.isRetryableProviderFailure(err)) throw err;
+        this.logger?.warn(`Provedor ${candidate.id} falhou (${errorMessageOf(err)}); tentando fallback ${candidates[index + 1]!.id}`);
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error("Nenhum provedor disponível para a operação");
+  }
+
+  /** Text providers usable for creative planning (concept, copy, storyboard). */
+  listTextProviders(config: RuntimeConfig): GatewayProvider[] {
+    return listGatewayProviders(config).filter((provider) => {
+      if (provider.type !== "openai" && provider.type !== "gemini" && provider.type !== "google") return false;
+      if (provider.kind === "text" || provider.kind === "multimodal" || provider.kind === "vision") return true;
+      if (provider.models?.text_generation) return true;
+      return provider.type === "openai" && Boolean(config.openaiTextModel || config.openaiVisionModel);
+    });
+  }
+
+  async generateText(
+    config: RuntimeConfig,
+    input: {
+      prompt: string;
+      systemPrompt?: string;
+      providerId?: string;
+      model?: string;
+      maxTokens?: number;
+      temperature?: number;
+      authorizeSpend?: boolean;
+    },
+    ctx: ProviderCallContext,
+  ): Promise<{ providerId: string; providerType: ProviderType; model: string; text: string; metadata: JsonObject }> {
+    if (config.externalProvidersEnabled !== true) {
+      throw new CreativeError("external_providers_disabled", "Provedores externos estão desativados; planejamento por LLM indisponível.", { operation: "text_generation" });
+    }
+    const providers = this.listTextProviders(config);
+    if (providers.length === 0) {
+      throw new CreativeError("provider_not_configured", "Nenhum provedor de texto/LLM configurado para planejamento criativo.", { operation: "text_generation" });
+    }
+    let provider: GatewayProvider | undefined;
+    if (input.providerId) {
+      provider = providers.find((entry) => entry.id === input.providerId);
+      if (!provider) {
+        throw new CreativeError("provider_not_found", `Provedor de texto "${input.providerId}" não está configurado ou não suporta geração de texto.`, {
+          available: providers.map((entry) => entry.id),
+        });
+      }
+    } else {
+      provider = providers.find((entry) => entry.type === "openai") ?? providers[0];
+    }
+    if (!provider) throw new CreativeError("provider_not_configured", "Nenhum provedor de texto disponível.");
+    const callCtx: ProviderCallContext = { ...ctx, authorizeSpend: input.authorizeSpend === true || ctx.authorizeSpend === true };
+    await this.authorizeCall(provider, config, callCtx);
+    let secret: string | null = null;
+    try {
+      secret = await this.secretFor(provider, provider.secretRef, provider.configPath, callCtx);
+    } catch (err) {
+      await this.recordUsage(provider, callCtx, "text_generation", "failed", { error: errorMessageOf(err).slice(0, 300) });
+      throw err;
+    }
+    const adapter = adapterFor(provider.type);
+    if (adapter.requiresSecret && !secret) {
+      const err = new CreativeError("provider_secret_required", `O provedor ${provider.id} requer secretRef configurado.`, { providerId: provider.id, type: provider.type });
+      await this.recordUsage(provider, callCtx, "text_generation", "failed", { error: err.message });
+      throw err;
+    }
+    const model = input.model
+      || provider.models?.text_generation
+      || (provider.kind === "text" || provider.kind === "multimodal" || provider.kind === "vision" ? provider.model : undefined)
+      || (provider.type === "openai" ? (config.openaiTextModel ?? config.openaiVisionModel) : undefined)
+      || (provider.type === "openai" ? "gpt-4o-mini" : "gemini-2.5-flash");
+    try {
+      let text = "";
+      if (provider.type === "openai") {
+        const body = {
+          model,
+          temperature: input.temperature ?? 0.4,
+          max_tokens: input.maxTokens ?? 2400,
+          messages: [
+            { role: "system", content: input.systemPrompt ?? "Você é um diretor criativo sênior. Responda somente JSON válido quando solicitado." },
+            { role: "user", content: input.prompt },
+          ],
+        };
+        const response = await this.request(
+          provider,
+          `${provider.baseUrl}/chat/completions`,
+          { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) },
+          this.authHeaders(provider, secret, "bearer"),
+          provider.timeoutMs,
+          callCtx.signal,
+        );
+        const json = await response.json() as { choices?: Array<{ message?: { content?: string | Array<{ type?: string; text?: string }> } }> };
+        const raw = json.choices?.[0]?.message?.content;
+        text = typeof raw === "string" ? raw : Array.isArray(raw) ? raw.map((part) => part.text ?? "").join("") : "";
+      } else {
+        const parts: unknown[] = [{ text: input.prompt }];
+        const body: Record<string, unknown> = {
+          contents: [{ role: "user", parts }],
+          generationConfig: {
+            temperature: input.temperature ?? 0.4,
+            maxOutputTokens: input.maxTokens ?? 2400,
+          },
+        };
+        if (input.systemPrompt) body.systemInstruction = { parts: [{ text: input.systemPrompt }] };
+        const response = await this.request(
+          provider,
+          `${provider.baseUrl}/models/${encodeURIComponent(model)}:generateContent`,
+          { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) },
+          { ...this.authHeaders(provider, secret, "google"), "content-type": "application/json" },
+          provider.timeoutMs,
+          callCtx.signal,
+        );
+        const json = await response.json() as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+        text = (json.candidates?.[0]?.content?.parts ?? []).map((part) => part.text ?? "").join("");
+      }
+      if (!text.trim()) {
+        throw new CreativeError("provider_invalid_response", `Provedor ${provider.id} não retornou texto de planejamento.`, { providerId: provider.id, model });
+      }
+      await this.recordUsage(provider, callCtx, "text_generation", "succeeded", { model, chars: text.length, kind: "creative-planning" });
+      return {
+        providerId: provider.id,
+        providerType: provider.type,
+        model,
+        text,
+        metadata: { model, providerId: provider.id, operation: "text_generation" },
+      };
+    } catch (err) {
+      await this.recordUsage(provider, callCtx, "text_generation", "failed", { error: errorMessageOf(err).slice(0, 300), model });
+      throw err;
+    }
+  }
+
+  estimateOperationCost(config: RuntimeConfig, operation: MediaOperation, providerId?: string): { providerId: string; model: string | null; costCents: number; available: boolean; reason: string | null } | null {
+    try {
+      const provider = this.pickProvider(config, operation, providerId);
+      return {
+        providerId: provider.id,
+        model: this.defaultModel(provider, operation) || null,
+        costCents: provider.costPerCallCents,
+        available: true,
+        reason: null,
+      };
+    } catch (err) {
+      return { providerId: providerId ?? "", model: null, costCents: 0, available: false, reason: errorMessageOf(err) };
+    }
+  }
+
   // -------------------------------------------------------------------------
   // OpenAI (-compatible) images
   // -------------------------------------------------------------------------
@@ -730,18 +944,38 @@ export class MultimodalProviderGateway {
     const model = input.model || this.defaultModel(provider, input.operation);
     const width = clampDimension(input.width, 1024);
     const height = clampDimension(input.height, 1024);
-    const size = `${width}x${height}`;
+    const isGptImage = /^gpt-image|chatgpt-image/i.test(model);
+    const isDallE3 = /^dall-e-3/i.test(model);
+    const openAiHosted = /(^|\.)openai\.com$/i.test((() => { try { return new URL(provider.baseUrl).hostname; } catch { return ""; } })());
+    const size = openAiHosted
+      ? (() => {
+          const orientation = width === height ? "square" : width > height ? "landscape" : "portrait";
+          if (orientation === "square") return "1024x1024";
+          if (isDallE3) return orientation === "landscape" ? "1792x1024" : "1024x1792";
+          return orientation === "landscape" ? "1536x1024" : "1024x1536";
+        })()
+      : `${width}x${height}`;
     const headers = this.authHeaders(provider, secret, "bearer");
     const firstImage = input.inputImages?.[0];
     const useEdit = input.operation !== "text_to_image" || Boolean(firstImage);
     if (!useEdit) {
+      const generationBody: Record<string, unknown> = {
+        model,
+        prompt: operationPrompt(input.operation, input.prompt, input.negativePrompt),
+        n: 1,
+        size,
+      };
+      if (isGptImage) generationBody.output_format = "png";
+      else generationBody.response_format = "b64_json";
+      if (input.seed !== undefined && !isGptImage) generationBody.seed = input.seed;
+      Object.assign(generationBody, filterGatewayExtra(input.extra));
       const response = await this.request(
         provider,
         `${provider.baseUrl}/images/generations`,
         {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ model, prompt: operationPrompt(input.operation, input.prompt, input.negativePrompt), n: 1, size, response_format: "b64_json" }),
+          body: JSON.stringify(generationBody),
         },
         headers,
         provider.timeoutMs,
@@ -769,7 +1003,8 @@ export class MultimodalProviderGateway {
     form.append("model", model);
     form.append("prompt", operationPrompt(input.operation, input.prompt, input.negativePrompt));
     form.append("n", "1");
-    form.append("response_format", "b64_json");
+    if (isGptImage) form.append("output_format", "png");
+    else form.append("response_format", "b64_json");
     form.append("image", new Blob([new Uint8Array(firstImage.bytes)], { type: firstImage.contentType || "image/png" }), firstImage.filename || "image.png");
     if (input.mask) {
       form.append("mask", new Blob([new Uint8Array(input.mask.bytes)], { type: "image/png" }), input.mask.filename || "mask.png");
@@ -1067,7 +1302,7 @@ export class MultimodalProviderGateway {
     const model = input.model || this.defaultModel(provider, input.operation);
     if (!model) throw new CreativeError("provider_model_required", `Informe model para o provedor fal "${provider.id}".`, { providerId: provider.id });
     const headers = { ...this.authHeaders(provider, secret, "key"), "content-type": "application/json" };
-    const payload: Record<string, unknown> = { prompt: operationPrompt(input.operation, input.prompt, input.negativePrompt), ...(input.extra ?? {}) };
+    const payload: Record<string, unknown> = { prompt: operationPrompt(input.operation, input.prompt, input.negativePrompt), ...filterGatewayExtra(input.extra) };
     if (input.negativePrompt) payload.negative_prompt = input.negativePrompt;
     if (isMediaImageOperation(input.operation) && input.operation !== "upscaling" && input.operation !== "segmentation") {
       payload.image_size = { width: clampDimension(input.width, 1024), height: clampDimension(input.height, 1024) };
@@ -1146,9 +1381,10 @@ export class MultimodalProviderGateway {
     const model = input.model || this.defaultModel(provider, input.operation);
     if (!model) throw new CreativeError("provider_model_required", `Informe model (owner/name) para o provedor Replicate "${provider.id}".`, { providerId: provider.id });
     const headers = { ...this.authHeaders(provider, secret, "bearer"), "content-type": "application/json", prefer: "wait=5" };
-    const payload: Record<string, unknown> = { prompt: operationPrompt(input.operation, input.prompt, input.negativePrompt), ...(input.extra ?? {}) };
+    const payload: Record<string, unknown> = { prompt: operationPrompt(input.operation, input.prompt, input.negativePrompt), ...filterGatewayExtra(input.extra) };
     if (input.negativePrompt) payload.negative_prompt = input.negativePrompt;
     if (input.inputImages && input.inputImages.length > 0) payload.image = dataUrl(input.inputImages[0]!);
+    if (input.inputImages && input.inputImages.length > 1) payload.images = input.inputImages.map(dataUrl);
     if (input.mask) payload.mask = dataUrl(input.mask);
     if (input.inputVideo) {
       if (isVideoOperation(input.operation) && input.operation !== "image_to_video") payload.video = dataUrl(input.inputVideo);
@@ -1238,7 +1474,7 @@ export class MultimodalProviderGateway {
     if (promptImage) body.promptImage = dataUrl(promptImage);
     if (input.inputVideo) body.videoUri = dataUrl(input.inputVideo);
     if (input.mask) body.mask = dataUrl(input.mask);
-    if (input.extra) Object.assign(body, input.extra);
+    Object.assign(body, filterGatewayExtra(input.extra));
     const endpoint = input.operation === "image_to_video" ? "/image_to_video" : input.operation === "video_to_video" ? "/video_to_video" : "/text_to_video";
     const start = await this.request(
       provider,

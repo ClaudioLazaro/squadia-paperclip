@@ -515,6 +515,26 @@ export interface CreativeAsset {
   contentUrl?: string;
 }
 
+export interface CreativeMemory {
+  id: string;
+  companyId: string;
+  clientId: string | null;
+  campaignId: string | null;
+  kind: string;
+  name: string;
+  description: string | null;
+  tags: string[];
+  scope: "company" | "client" | "campaign";
+  sharedWith: string[];
+  assetId: string | null;
+  referenceAssetIds: string[];
+  content: Record<string, unknown>;
+  status: string;
+  approved: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface CreativeRenderJob {
   jobId: string;
   companyId: string;
@@ -735,6 +755,59 @@ export const creativeStudioApi = {
       `/creative/assets/${encodeURIComponent(assetId)}`,
       { companyId, ...payload },
     ),
+  uploadAsset: (
+    companyId: string,
+    payload: {
+      kind: string;
+      name?: string;
+      description?: string;
+      filename: string;
+      contentType?: string;
+      dataBase64: string;
+      tags?: string[];
+      clientId?: string;
+      campaignId?: string;
+      approved?: boolean;
+      status?: string;
+    },
+  ) =>
+    squadiaRequest<{ asset: CreativeAsset }>("POST", "/creative/assets", { companyId, ...payload }),
+  listMemories: (companyId: string, filters: Record<string, string | number | undefined> = {}) =>
+    squadiaRequest<{ memories: CreativeMemory[] }>(
+      "GET",
+      `/creative/memories${queryString({ companyId, ...filters })}`,
+    ),
+  createMemory: (
+    companyId: string,
+    payload: {
+      kind: string;
+      name: string;
+      description?: string;
+      tags?: string[];
+      scope?: "company" | "client" | "campaign";
+      clientId?: string;
+      campaignId?: string;
+      sharedWith?: string[];
+      assetId?: string;
+      referenceAssetIds?: string[];
+      content?: Record<string, unknown>;
+      approved?: boolean;
+      shareExistingAsset?: boolean;
+    },
+  ) =>
+    squadiaRequest<{ memory: CreativeMemory }>("POST", "/creative/memories", { companyId, ...payload }),
+  updateMemory: (
+    companyId: string,
+    memoryId: string,
+    payload: Record<string, unknown>,
+  ) =>
+    squadiaRequest<{ memory: CreativeMemory }>("PATCH", `/creative/memories/${encodeURIComponent(memoryId)}`, { companyId, ...payload }),
+  restoreProject: (companyId: string, projectId: string, version: number) =>
+    squadiaRequest<{ project: CreativeStudioProject; restoredFromVersion: number }>(
+      "POST",
+      `/creative/projects/${encodeURIComponent(projectId)}/restore`,
+      { companyId, version },
+    ),
   fetchAssetBlob: (companyId: string, assetId: string) =>
     squadiaFetchBlob(`/creative/assets/${encodeURIComponent(assetId)}/content${queryString({ companyId })}`),
   fetchArtifactBlob: (companyId: string, artifactId: string) =>
@@ -784,6 +857,15 @@ export const creativeStudioApi = {
       requiresPhotorealism?: boolean;
       authorizeSpend?: boolean;
       providerId?: string;
+      model?: string;
+      videoMode?: "auto" | "generative" | "programmatic" | "hybrid";
+      requireGenerative?: boolean;
+      maxCostCents?: number;
+      budgetCents?: number;
+      referenceAssetIds?: string[];
+      memoryIds?: string[];
+      script?: string;
+      narrationScript?: string;
       clientId?: string;
       campaignId?: string;
       adjustmentOfRunId?: string;

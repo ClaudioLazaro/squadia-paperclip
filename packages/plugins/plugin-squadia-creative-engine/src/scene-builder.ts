@@ -15,6 +15,10 @@ export interface StarterSceneContent {
   slideIndex?: number;
   slideTotal?: number;
   backgroundImage?: SceneImageSource | string;
+  /** Approved product/packaging photo placed as the deterministic hero image (fidelity). */
+  productImage?: SceneImageSource | string;
+  /** Approved client logo asset overriding the generic brand kit logo. */
+  logoImage?: SceneImageSource | string;
 }
 
 export interface StarterSceneInput {
@@ -163,7 +167,23 @@ function logoNode(
   brand: BrandKit,
   plan: ArtDirectionPlan,
   opts: { x: number; y: number; maxHeight: number; darkSurface: boolean; fallbackColor: string },
+  logoImage?: SceneImageSource | string | null,
 ): SceneNode | null {
+  if (logoImage) {
+    const height = Math.round(opts.maxHeight * 1.5);
+    return {
+      id,
+      type: "image",
+      source: logoImage,
+      x: opts.x,
+      y: opts.y,
+      width: Math.max(48, Math.round(height * 2.6)),
+      height,
+      fit: "contain",
+      role: "logo",
+      alt: `${brand.name} logo`,
+    };
+  }
   const logo = pickLogo(brand, opts.darkSurface);
   if (logo) {
     const ratio = logo.width && logo.height ? logo.width / logo.height : 3;
@@ -276,7 +296,7 @@ export async function buildStarterScene(input: StarterSceneInput): Promise<{ sce
   const accent = palette.accent;
   const accentText = bestTextColor(accent, palette);
   const primaryText = bestTextColor(palette.primary, palette);
-  const bgSource = content.backgroundImage;
+  const bgSource = content.productImage ?? content.backgroundImage;
   const layoutStyle = plan.composition.layoutStyle;
   const hasPhoto = Boolean(bgSource);
   const styleMode = chooseBackgroundMode(plan, hasPhoto);
@@ -296,7 +316,7 @@ export async function buildStarterScene(input: StarterSceneInput): Promise<{ sce
     layoutStyle === "kinetic-diagonal" ? 0.112 :
     layoutStyle === "type-led" ? 0.1 :
     layoutStyle === "full-bleed" ? 0.09 :
-    layoutStyle === "editorial-left" ? 0.08 :
+    layoutStyle === "editorial-left" ? (content.productImage ? 0.068 : 0.08) :
     layoutStyle === "split-grid" ? 0.076 :
     layoutStyle === "framed-card" ? 0.08 :
     layoutStyle === "centered-formal" ? 0.078 : 0.086
@@ -469,9 +489,12 @@ export async function buildStarterScene(input: StarterSceneInput): Promise<{ sce
     const imageX = margin + colW + Math.round(contentW * 0.06);
     const imageW = width - margin - imageX;
     if (hasPhoto) {
+      if (content.productImage) {
+        layers.push(shapeRect("hero-panel-bg", imageX, margin, imageW, contentH, { type: "solid", color: palette.surface }, { role: "panel", radius: Math.round(minDim * 0.012), allowOverlap: true }));
+      }
       layers.push({
         id: "hero-image", type: "image", source: bgSource!, x: imageX, y: margin, width: imageW, height: contentH,
-        fit: "cover", radius: Math.round(minDim * 0.012), role: "content", allowOverlap: true,
+        fit: content.productImage ? "contain" : "cover", radius: Math.round(minDim * 0.012), role: "content", allowOverlap: true,
       });
       layers.push(shapeRect("hero-accent", imageX - Math.round(minDim * 0.012), margin + contentH - Math.round(minDim * 0.16), Math.max(6, Math.round(minDim * 0.012)), Math.round(minDim * 0.16), { type: "solid", color: accent }, { role: "panel" }));
     } else {
@@ -487,7 +510,7 @@ export async function buildStarterScene(input: StarterSceneInput): Promise<{ sce
       });
     }
     const logoY = margin;
-    const logo = logoNode("brand-logo", brand, plan, { x: margin, y: logoY, maxHeight: Math.round(minDim * 0.045), darkSurface: dark, fallbackColor: baseText });
+    const logo = logoNode("brand-logo", brand, plan, { x: margin, y: logoY, maxHeight: Math.round(minDim * 0.045), darkSurface: dark, fallbackColor: baseText }, content.logoImage);
     if (logo) layers.push(logo);
     const stackY = margin + Math.round(minDim * 0.085);
     layers.push(await addTextStack("main-copy", {
@@ -521,7 +544,7 @@ export async function buildStarterScene(input: StarterSceneInput): Promise<{ sce
       });
       void panelH;
     }
-    const logo = logoNode("brand-logo", brand, plan, { x: margin, y: margin, maxHeight: Math.round(minDim * 0.045), darkSurface: dark, fallbackColor: baseText });
+    const logo = logoNode("brand-logo", brand, plan, { x: margin, y: margin, maxHeight: Math.round(minDim * 0.045), darkSurface: dark, fallbackColor: baseText }, content.logoImage);
     if (logo) layers.push(logo);
     layers.push(await addTextStack("main-copy", {
       x: margin, y: margin + Math.round(minDim * 0.085), width: colW, height: contentH - Math.round(minDim * 0.13),
@@ -561,7 +584,7 @@ export async function buildStarterScene(input: StarterSceneInput): Promise<{ sce
       layers.push(shapeRect("hero-top-accent", 0, 0, width, Math.max(8, Math.round(minDim * 0.018)), { type: "solid", color: palette.primary }));
       layers.push(shapeRect("hero-color-band", margin, margin + Math.round(minDim * 0.075), Math.round(minDim * 0.14), Math.max(5, Math.round(minDim * 0.01)), { type: "solid", color: contrastRatio(palette.primary, panelColor) >= 2.5 ? palette.primary : onPanel }));
     }
-    const logo = logoNode("brand-logo", brand, plan, { x: margin, y: margin, maxHeight: Math.round(minDim * 0.05), darkSurface: hasPhoto || dark, fallbackColor: hasPhoto ? "#FFFFFF" : panelBaseText });
+    const logo = logoNode("brand-logo", brand, plan, { x: margin, y: margin, maxHeight: Math.round(minDim * 0.05), darkSurface: hasPhoto || dark, fallbackColor: hasPhoto ? "#FFFFFF" : panelBaseText }, content.logoImage);
     if (logo) layers.push(logo);
     const copyTop = hasPhoto ? Math.round(height * 0.56) : margin + Math.round(minDim * 0.1);
     layers.push(await addTextStack("main-copy", {
@@ -622,7 +645,7 @@ export async function buildStarterScene(input: StarterSceneInput): Promise<{ sce
     });
     notes.push("Composição em cartão editorial com moldura e hierarquia interna; foto e copy em áreas separadas.");
   } else if (layoutStyle === "type-led") {
-    const logo = logoNode("brand-logo", brand, plan, { x: margin, y: margin, maxHeight: Math.round(minDim * 0.045), darkSurface: dark, fallbackColor: baseText });
+    const logo = logoNode("brand-logo", brand, plan, { x: margin, y: margin, maxHeight: Math.round(minDim * 0.045), darkSurface: dark, fallbackColor: baseText }, content.logoImage);
     if (logo) layers.push(logo);
     const accentBar = shapeRect("type-accent", margin, margin + Math.round(minDim * 0.08), Math.round(minDim * 0.09), Math.max(5, Math.round(minDim * 0.01)), { type: "solid", color: accent });
     layers.push(accentBar);
@@ -644,7 +667,7 @@ export async function buildStarterScene(input: StarterSceneInput): Promise<{ sce
   } else if (layoutStyle === "centered-formal") {
     layers.push(shapeRect("formal-rule-top", margin, margin, contentW, 1, { type: "solid", color: palette.secondary, opacity: 0.55 }));
     layers.push(shapeRect("formal-rule-bottom", margin, height - margin - 1, contentW, 1, { type: "solid", color: palette.secondary, opacity: 0.55 }));
-    const logo = logoNode("brand-logo", brand, plan, { x: Math.round(width / 2 - minDim * 0.06), y: margin + Math.round(minDim * 0.03), maxHeight: Math.round(minDim * 0.045), darkSurface: dark, fallbackColor: baseText });
+    const logo = logoNode("brand-logo", brand, plan, { x: Math.round(width / 2 - minDim * 0.06), y: margin + Math.round(minDim * 0.03), maxHeight: Math.round(minDim * 0.045), darkSurface: dark, fallbackColor: baseText }, content.logoImage);
     if (logo) {
       if (logo.type === "text") {
         logo.x = Math.round(width / 2 - (logo.width ?? 120) / 2);
@@ -672,7 +695,7 @@ export async function buildStarterScene(input: StarterSceneInput): Promise<{ sce
       fill: { type: "solid", color: palette.secondary }, rotation: -6, role: "decoration", allowOverlap: true, z: 0,
     });
     layers.push(shapeRect("kinetic-stripe", margin, height - margin, Math.round(contentW * 0.18), Math.max(8, Math.round(minDim * 0.014)), { type: "solid", color: palette.secondary }));
-    const logo = logoNode("brand-logo", brand, plan, { x: margin, y: margin, maxHeight: Math.round(minDim * 0.048), darkSurface: dark, fallbackColor: baseText });
+    const logo = logoNode("brand-logo", brand, plan, { x: margin, y: margin, maxHeight: Math.round(minDim * 0.048), darkSurface: dark, fallbackColor: baseText }, content.logoImage);
     if (logo) layers.push(logo);
     layers.push(await addTextStack("main-copy", {
       x: margin, y: margin + Math.round(minDim * 0.1), width: Math.round(contentW * 0.74), height: contentH - Math.round(minDim * 0.14),
@@ -683,7 +706,7 @@ export async function buildStarterScene(input: StarterSceneInput): Promise<{ sce
     notes.push("Composição cinética: acentos diagonais nas bordas e tipografia condensada de alto impacto, sem competir com a leitura.");
   } else {
     // Generic editorial fallback
-    const logo = logoNode("brand-logo", brand, plan, { x: margin, y: margin, maxHeight: Math.round(minDim * 0.045), darkSurface: dark, fallbackColor: baseText });
+    const logo = logoNode("brand-logo", brand, plan, { x: margin, y: margin, maxHeight: Math.round(minDim * 0.045), darkSurface: dark, fallbackColor: baseText }, content.logoImage);
     if (logo) layers.push(logo);
     layers.push(await addTextStack("main-copy", {
       x: margin, y: margin + Math.round(minDim * 0.08), width: contentW, height: contentH - Math.round(minDim * 0.12),

@@ -10,6 +10,7 @@ import {
   getFfmpegCapabilities,
   probeMedia,
   resolveFfmpeg,
+  runFfmpeg,
   selectEncoders,
   type VideoCodecPreference,
 } from "./media.js";
@@ -45,7 +46,15 @@ export interface SceneAnimation {
 export interface StoryboardScene {
   id: string;
   title: string;
+  purpose?: string;
   shot?: string;
+  camera?: string;
+  lighting?: string;
+  subject?: string;
+  imagePrompt?: string;
+  negativePrompt?: string;
+  referenceAssetIds?: string[];
+  continuity?: { seed?: number; palette?: string[]; fonts?: { heading?: string; body?: string }; characterRefs?: string[] };
   narration: string;
   onScreen: {
     title?: string;
@@ -169,7 +178,17 @@ export function buildStoryboard(input: BuildStoryboardInput): VideoStoryboard {
       return {
         id: typeof record.id === "string" ? record.id : `scene-${index + 1}`,
         title: String(record.title ?? onScreen.title ?? `Cena ${index + 1}`),
+        purpose: typeof record.purpose === "string" ? record.purpose : undefined,
         shot: typeof record.shot === "string" ? record.shot : undefined,
+        camera: typeof record.camera === "string" ? record.camera : undefined,
+        lighting: typeof record.lighting === "string" ? record.lighting : undefined,
+        subject: typeof record.subject === "string" ? record.subject : undefined,
+        imagePrompt: typeof record.imagePrompt === "string" ? record.imagePrompt : undefined,
+        negativePrompt: typeof record.negativePrompt === "string" ? record.negativePrompt : undefined,
+        referenceAssetIds: Array.isArray(record.referenceAssetIds) ? record.referenceAssetIds.map(String).filter(Boolean) : undefined,
+        continuity: record.continuity && typeof record.continuity === "object" && !Array.isArray(record.continuity)
+          ? record.continuity as StoryboardScene["continuity"]
+          : undefined,
         narration,
         onScreen,
         durationSeconds: Math.round(duration * 100) / 100,
@@ -310,6 +329,8 @@ export async function renderStoryboardFrames(input: {
   signal?: AbortSignal;
   onProgress?: (percent: number, label?: string) => void;
   resolveImage?: (source: unknown, key: string) => Promise<{ buffer: Buffer; sha256?: string } | null>;
+  logoImage?: import("./scene-graph.js").SceneImageSource | string | null;
+  productImage?: import("./scene-graph.js").SceneImageSource | string | null;
 }): Promise<{
   outputPath: string;
   durationSeconds: number;
@@ -361,8 +382,11 @@ export async function renderStoryboardFrames(input: {
     if (scene.scene) {
       doc = { ...scene.scene, width: scene.scene.width || width, height: scene.scene.height || height, theme: scene.scene.theme ?? theme } as SceneDocument;
     } else {
+      const scenePlan = input.productImage
+        ? { ...plan, composition: { ...plan.composition, layoutStyle: "editorial-left" as const } }
+        : plan;
       const built = await buildStarterScene({
-        plan, brand, width, height, name: scene.title,
+        plan: scenePlan, brand, width, height, name: scene.title,
         content: {
           title: scene.onScreen.title ?? scene.title,
           subtitle: scene.onScreen.subtitle,
@@ -371,6 +395,8 @@ export async function renderStoryboardFrames(input: {
           badge: scene.onScreen.badge,
           cta: scene.onScreen.cta,
           backgroundImage: scene.backgroundImage,
+          ...(input.productImage ? { productImage: input.productImage } : {}),
+          ...(input.logoImage ? { logoImage: input.logoImage } : {}),
         },
       });
       doc = built.scene;
@@ -619,6 +645,163 @@ export function storyboardSummary(storyboard: VideoStoryboard): JsonObject {
     subtitles: { enabled: storyboard.subtitles.enabled, cueCount: storyboard.subtitles.cues.length },
     audio: storyboard.audio,
     artDirectionId: storyboard.artDirectionId ?? null,
+  };
+}
+
+/**
+ * Assembles per-scene generative video clips into a final MP4 with xfade
+ * transitions (when available), narration/music mixing and subtitle burn-in.
+ */
+export async function assembleVideoClips(input: {
+  clips: Array<{ sceneId: string; filePath: string; durationSeconds: number; transition?: string; transitionSeconds?: number }>;
+  storyboard?: VideoStoryboard | null;
+  width: number;
+  height: number;
+  fps: number;
+  components: ComponentManager;
+  outputPath: string;
+  workDir: string;
+  narrationPath?: string | null;
+  musicPath?: string | null;
+  subtitlesEnabled?: boolean;
+  signal?: AbortSignal;
+  onProgress?: (percent: number, label?: string) => void;
+}): Promise<{
+  outputPath: string;
+  durationSeconds: number;
+  width: number;
+  height: number;
+  fps: number;
+  format: "mp4";
+  codec: { videoEncoder: string; audioEncoder: string; hardwareAccelerated: boolean };
+  srt: string;
+  vtt: string;
+  sceneSnapshots: Array<{ sceneId: string; durationSeconds: number; text: string }>;
+}> {
+  if (!input.clips.length) throw new CreativeError("clips_required", "Nenhum clipe generativo informado para montagem.");
+  const width = Math.max(16, Math.round(input.width));
+  const height = Math.max(16, Math.round(input.height));
+  const fps = Math.max(1, Math.min(60, Math.round(input.fps)));
+  const workDir = input.workDir;
+  await mkdir(workDir, { recursive: true });
+  const ffmpeg = await resolveFfmpeg(input.components, { signal: input.signal });
+  const capabilities = await getFfmpegCapabilities(ffmpeg.path, input.signal);
+  const selected = selectEncoders(capabilities, { format: "mp4", videoCodec: "auto", quality: "standard", hardwareAcceleration: "auto" });
+  const storyboard = input.storyboard ?? null;
+  const cues = storyboard?.subtitles?.enabled === false ? [] : (storyboard?.subtitles?.cues?.length ? storyboard.subtitles.cues : []);
+  const srt = formatSrt(cues);
+  const vtt = formatVtt(cues);
+  const srtPath = path.join(workDir, "clips-subtitles.srt");
+  if (cues.length > 0) await writeFile(srtPath, srt, "utf8");
+
+  const args: string[] = ["-hide_banner", "-loglevel", "error", "-y"];
+  for (const clip of input.clips) args.push("-i", clip.filePath);
+  const nextInput = input.clips.length;
+  let narrationIdx = -1;
+  let musicIdx = -1;
+  let cursorInput = nextInput;
+  if (input.musicPath) { args.push("-stream_loop", "-1", "-i", input.musicPath); musicIdx = cursorInput; cursorInput += 1; }
+  if (input.narrationPath) { args.push("-i", input.narrationPath); narrationIdx = cursorInput; cursorInput += 1; }
+
+  const filterParts: string[] = [];
+  const durations = input.clips.map((clip, index) => {
+    const scene = storyboard?.scenes.find((entry) => entry.id === clip.sceneId) ?? storyboard?.scenes[index];
+    return Math.max(0.25, Number(clip.durationSeconds || scene?.durationSeconds || 3));
+  });
+  const canFade = capabilities.filters.has("fade");
+  const transitionFor = (index: number): { transition: string; seconds: number } => {
+    const clip = input.clips[index]!;
+    const scene = storyboard?.scenes.find((entry) => entry.id === clip.sceneId) ?? storyboard?.scenes[index];
+    const transition = scene?.transition && ["cut", "fade", "slide-left", "wipe-left"].includes(scene.transition)
+      ? scene.transition
+      : (clip.transition && ["cut", "fade", "slide-left", "wipe-left"].includes(clip.transition) ? clip.transition : (index === 0 ? "cut" : "fade"));
+    const seconds = Math.min(Number(scene?.transitionSeconds ?? clip.transitionSeconds ?? 0.35), durations[index]! * 0.3);
+    return { transition, seconds };
+  };
+  for (let index = 0; index < input.clips.length; index += 1) {
+    const duration = durations[index]!;
+    const filters = [
+      `scale=${width}:${height}:force_original_aspect_ratio=decrease`,
+      `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=black`,
+      `fps=${fps}`,
+      "format=yuv420p",
+      `trim=duration=${duration.toFixed(3)}`,
+      "setpts=PTS-STARTPTS",
+      "setsar=1",
+    ];
+    if (canFade) {
+      const incoming = index > 0 ? transitionFor(index) : null;
+      const outgoing = index < input.clips.length - 1 ? transitionFor(index + 1) : null;
+      if (incoming && incoming.transition !== "cut" && incoming.seconds > 0) {
+        filters.push(`fade=t=in:st=0:d=${incoming.seconds.toFixed(3)}`);
+      }
+      if (outgoing && outgoing.transition !== "cut" && outgoing.seconds > 0) {
+        filters.push(`fade=t=out:st=${Math.max(0, duration - outgoing.seconds).toFixed(3)}:d=${outgoing.seconds.toFixed(3)}`);
+      }
+    }
+    filterParts.push(`[${index}:v]${filters.join(",")}[v${index}]`);
+  }
+  let videoLabel = "v0";
+  let totalDuration = durations[0]!;
+  if (input.clips.length > 1) {
+    // Concatenate normalized clips with fade transitions at boundaries; duration stays equal to the sum of scenes.
+    const concatInputs = input.clips.map((_, index) => `[v${index}]`).join("");
+    filterParts.push(`${concatInputs}concat=n=${input.clips.length}:v=1:a=0[vconcat]`);
+    videoLabel = "vconcat";
+    totalDuration = durations.reduce((sum, value) => sum + value, 0);
+  }
+  const videoFilters: string[] = [];
+  const subtitlesEnabled = cues.length > 0 && capabilities.filters.has("subtitles") && input.subtitlesEnabled !== false;
+  if (subtitlesEnabled) {
+    const escapedSrt = srtPath.replace(/\\/g, "/").replace(/:/g, "\\:").replace(/'/g, "\\'");
+    videoFilters.push(`subtitles=filename=${escapedSrt}`);
+  }
+  filterParts.push(`[${videoLabel}]${videoFilters.length > 0 ? videoFilters.join(",") : "null"}[vout]`);
+  let audioLabel: string | null = null;
+  if (narrationIdx >= 0 || musicIdx >= 0) {
+    if (narrationIdx >= 0 && musicIdx >= 0) {
+      filterParts.push(`[${musicIdx}:a]volume=0.2[m]`);
+      filterParts.push(`[${narrationIdx}:a]volume=1[v]`);
+      filterParts.push(`[v][m]amix=inputs=2:duration=longest:dropout_transition=0,alimiter=limit=0.95[aout]`);
+    } else if (narrationIdx >= 0) {
+      filterParts.push(`[${narrationIdx}:a]volume=1,apad[aout]`);
+    } else {
+      filterParts.push(`[${musicIdx}:a]volume=0.2[aout]`);
+    }
+    audioLabel = "aout";
+  }
+  args.push("-filter_complex", filterParts.join(";"), "-map", "[vout]");
+  if (audioLabel) args.push("-map", `[${audioLabel}]`, ...audioArgsForCodec(selected));
+  args.push("-c:v", selected.videoEncoder, ...selected.qualityArgs);
+  if (!selected.qualityArgs.includes("-pix_fmt")) args.push("-pix_fmt", "yuv420p");
+  args.push("-movflags", "+faststart", "-r", String(fps), "-t", totalDuration.toFixed(3), input.outputPath);
+  input.onProgress?.(20, "Montando clipes generativos com transições e áudio");
+  const result = await runFfmpeg(input.components, args, {
+    cwd: workDir,
+    signal: input.signal,
+    timeoutMs: 20 * 60_000,
+    onProgressSeconds: (seconds) => {
+      if (totalDuration > 0) input.onProgress?.(Math.min(94, 20 + (seconds / totalDuration) * 74), "Montando vídeo generativo");
+    },
+  });
+  if (result.result.exitCode !== 0) {
+    throw new CreativeError("video_render_failed", `FFmpeg falhou ao montar clipes generativos: ${(result.result.stderr || result.result.stdout).slice(-600)}`);
+  }
+  const probe = await probeMedia(input.outputPath, input.components, { signal: input.signal, allowDownload: false }).catch(() => null);
+  return {
+    outputPath: input.outputPath,
+    durationSeconds: probe?.durationSeconds ?? totalDuration,
+    width,
+    height,
+    fps,
+    format: "mp4",
+    codec: { videoEncoder: selected.videoEncoder, audioEncoder: selected.audioEncoder, hardwareAccelerated: selected.hardwareAccelerated },
+    srt,
+    vtt,
+    sceneSnapshots: input.clips.map((clip, index) => {
+      const scene = storyboard?.scenes.find((entry) => entry.id === clip.sceneId) ?? storyboard?.scenes[index];
+      return { sceneId: clip.sceneId, durationSeconds: durations[index]!, text: scene?.onScreen.title ?? scene?.title ?? clip.sceneId };
+    }),
   };
 }
 

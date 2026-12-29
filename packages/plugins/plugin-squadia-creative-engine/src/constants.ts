@@ -100,4 +100,12 @@ export const TOOLS = {
   productionGet: "creative_production_get",
   productionList: "creative_production_list",
   recommendEngine: "creative_recommend_engine",
+  // Creative Engine evolution (fb28): orchestration, memory, incremental edits, governance
+  orchestrate: "creative_orchestrate",
+  memorySave: "creative_memory_save",
+  memoryList: "creative_memory_list",
+  memoryGet: "creative_memory_get",
+  memoryUpdate: "creative_memory_update",
+  incrementalEdit: "creative_incremental_edit",
+  providerUsage: "creative_provider_usage",
 } as const;

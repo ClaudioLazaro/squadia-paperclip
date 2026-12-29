@@ -49,6 +49,7 @@ import {
 import {
   creativeStudioApi,
   type CreativeAsset,
+  type CreativeMemory,
   type CreativeProductionRun,
   type CreativeProductionStep,
   type CreativeRenderJob,
@@ -56,6 +57,7 @@ import {
   type CreativeStudioKeyframe,
   type CreativeStudioLayer,
   type CreativeStudioProject,
+  type CreativeStudioVersion,
   type CreativeVisualReview,
 } from "@/api/squadia";
 import { Button } from "@/components/ui/button";
@@ -104,13 +106,54 @@ const AI_IDEAS = [
 const STAGE_LABELS: Record<string, string> = {
   briefing: "Entendendo seu pedido",
   art_direction: "Definindo direção de arte",
-  reference_selection: "Selecionando sua marca e ativos aprovados",
-  asset_generation: "Criando imagens com IA (quando disponível)",
+  reference_selection: "Selecionando sua marca, referências e memória criativa",
+  orchestration: "Planejando conceito, roteiro e motores",
+  asset_generation: "Criando imagens/vídeos com IA (quando disponível)",
   composition: "Montando a peça com texto, logo e produto fiéis",
   rendering: "Renderizando em alta qualidade",
-  visual_review: "Revisando qualidade, contraste e textos",
+  visual_review: "Revisando qualidade, contraste, textos e continuidade",
   refinement: "Refinando com base na revisão",
   delivery: "Entregando o material final",
+};
+
+const VIDEO_MODE_OPTIONS = [
+  { value: "auto", label: "IA decide (recomendado)" },
+  { value: "programmatic", label: "Animação programática (cenas + motion)" },
+  { value: "generative", label: "Vídeo generativo por IA (requer provedor)" },
+  { value: "hybrid", label: "Híbrido" },
+];
+
+const REFERENCE_UPLOAD_KINDS = [
+  { value: "reference", label: "Referência geral" },
+  { value: "product-photo", label: "Foto do produto" },
+  { value: "logo", label: "Logo" },
+  { value: "character", label: "Personagem" },
+  { value: "style", label: "Estilo visual" },
+  { value: "moodboard", label: "Moodboard" },
+  { value: "scenery", label: "Cenário" },
+];
+
+const MEMORY_KINDS = [
+  { value: "brand-identity", label: "Identidade visual" },
+  { value: "product", label: "Produto/embalagem" },
+  { value: "character", label: "Personagem" },
+  { value: "photo-style", label: "Estilo fotográfico" },
+  { value: "scene-continuity", label: "Continuidade de cenas" },
+  { value: "style-reference", label: "Estilo/referência" },
+];
+
+const DIMENSION_LABELS: Record<string, string> = {
+  aesthetics: "Estética",
+  composition: "Composição",
+  hierarchy: "Hierarquia",
+  legibility: "Legibilidade",
+  briefFidelity: "Fidelidade ao briefing",
+  brandFidelity: "Fidelidade à marca",
+  realism: "Realismo",
+  generationArtifacts: "Artefatos",
+  visualConsistency: "Consistência visual",
+  temporalContinuity: "Continuidade temporal",
+  technicalAudiovisual: "Técnico/audiovisual",
 };
 
 function errorMessage(err: unknown): string {
@@ -375,8 +418,29 @@ export function CreativeStudio() {
   const [creationJob, setCreationJob] = useState<CreativeRenderJob | null>(null);
   const [creationRunId, setCreationRunId] = useState<string | null>(null);
   const [adjustPrompt, setAdjustPrompt] = useState("");
+  const [memories, setMemories] = useState<CreativeMemory[]>([]);
+  const [memoriesLoading, setMemoriesLoading] = useState(false);
+  const [selectedReferenceIds, setSelectedReferenceIds] = useState<string[]>([]);
+  const [selectedMemoryIds, setSelectedMemoryIds] = useState<string[]>([]);
+  const [referenceUploadKind, setReferenceUploadKind] = useState("reference");
+  const [uploadingReference, setUploadingReference] = useState(false);
+  const [memoryKind, setMemoryKind] = useState("brand-identity");
+  const [memoryName, setMemoryName] = useState("");
+  const [savingMemory, setSavingMemory] = useState(false);
+  const [createBudget, setCreateBudget] = useState("");
+  const [createAuthorizeSpend, setCreateAuthorizeSpend] = useState(false);
+  const [createProviderId, setCreateProviderId] = useState("");
+  const [createModel, setCreateModel] = useState("");
+  const [createVideoMode, setCreateVideoMode] = useState<"auto" | "programmatic" | "generative" | "hybrid">("auto");
+  const [createClientId, setCreateClientId] = useState("");
+  const [createCampaignId, setCreateCampaignId] = useState("");
+  const [projectVersions, setProjectVersions] = useState<CreativeStudioVersion[]>([]);
+  const [restoringVersion, setRestoringVersion] = useState<number | null>(null);
+  const [runSidecarPreviews, setRunSidecarPreviews] = useState<Array<{ url: string; filename: string; role: string }>>([]);
   const stageRef = useRef<Konva.Stage | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const referenceUploadRef = useRef<HTMLInputElement | null>(null);
+  const projectImportRef = useRef<HTMLInputElement | null>(null);
   const assetUrlsRef = useRef<Record<string, string>>({});
   assetUrlsRef.current = assetUrls;
 
@@ -415,6 +479,24 @@ export function CreativeStudio() {
     }
   }, [companyId, assetSearch, assetKindFilter, assetApprovedOnly, showNotice]);
 
+  const loadMemories = useCallback(async () => {
+    if (!companyId) return;
+    setMemoriesLoading(true);
+    try {
+      const response = await creativeStudioApi.listMemories(companyId, {
+        clientId: createClientId.trim() || undefined,
+        campaignId: createCampaignId.trim() || undefined,
+        limit: 120,
+      });
+      setMemories(response.memories);
+    } catch {
+      // Creative memory table may not be migrated yet in older installations; keep UI functional.
+      setMemories([]);
+    } finally {
+      setMemoriesLoading(false);
+    }
+  }, [companyId, createClientId, createCampaignId]);
+
   const loadRuns = useCallback(async () => {
     if (!companyId) return;
     setRunsLoading(true);
@@ -438,7 +520,7 @@ export function CreativeStudio() {
   }, [companyId, loadProjects]);
 
   useEffect(() => {
-    if (!companyId || tab !== "library") return;
+    if (!companyId || (tab !== "library" && tab !== "create")) return;
     void loadAssets();
   }, [companyId, tab, loadAssets]);
 
@@ -446,6 +528,11 @@ export function CreativeStudio() {
     if (!companyId || (tab !== "materials" && tab !== "create")) return;
     void loadRuns();
   }, [companyId, tab, loadRuns]);
+
+  useEffect(() => {
+    if (!companyId || tab !== "create") return;
+    void loadMemories();
+  }, [companyId, tab, loadMemories]);
 
   const openProject = useCallback(async (projectId: string) => {
     if (!companyId) return;
@@ -458,6 +545,7 @@ export function CreativeStudio() {
       }
       setActiveProject(response.project);
       setDocument(nextDoc);
+      setProjectVersions(response.versions ?? []);
       setSelectedLayerId(nextDoc.layers[nextDoc.layers.length - 1]?.id ?? null);
       setTimeMs(0);
       setPlaying(false);
@@ -484,6 +572,7 @@ export function CreativeStudio() {
       if (created.document) {
         setActiveProject(created);
         setDocument(created.document);
+        setProjectVersions([]);
         setSelectedLayerId(created.document.layers[created.document.layers.length - 1]?.id ?? null);
         setTimeMs(0);
         setDirty(false);
@@ -512,6 +601,12 @@ export function CreativeStudio() {
       if (response.project.document) setDocument(response.project.document);
       setDirty(false);
       await loadProjects();
+      try {
+        const fresh = await creativeStudioApi.getProject(companyId, response.project.id);
+        setProjectVersions(fresh.versions ?? []);
+      } catch {
+        // keep existing version history if refresh fails
+      }
       showNotice("ok", tr("Projeto salvo (versão {version}).", { version: response.project.version }));
     } catch (err) {
       showNotice("err", errorMessage(err));
@@ -824,6 +919,26 @@ export function CreativeStudio() {
         const url = URL.createObjectURL(blob);
         setRunPreview({ url, contentType: blob.type || "image/png", filename: String(delivered?.filename ?? "delivered") });
       }
+      const sidecarList = Array.isArray(delivered?.sidecars) ? delivered.sidecars as Array<Record<string, unknown>> : [];
+      const sidecarPreviews: Array<{ url: string; filename: string; role: string }> = [];
+      for (const sidecar of sidecarList) {
+        const sidecarId = typeof sidecar.artifactId === "string" ? sidecar.artifactId : "";
+        if (!sidecarId) continue;
+        try {
+          const sidecarBlob = await creativeStudioApi.fetchArtifactBlob(companyId, sidecarId);
+          sidecarPreviews.push({
+            url: URL.createObjectURL(sidecarBlob),
+            filename: String(sidecar.filename ?? "legendas"),
+            role: String(sidecar.role ?? "sidecar"),
+          });
+        } catch {
+          // sidecar optional
+        }
+      }
+      setRunSidecarPreviews((current) => {
+        for (const entry of current) URL.revokeObjectURL(entry.url);
+        return sidecarPreviews;
+      });
     } catch (err) {
       showNotice("err", errorMessage(err));
     }
@@ -854,10 +969,24 @@ export function CreativeStudio() {
       if (current?.url) URL.revokeObjectURL(current.url);
       return null;
     });
+    setRunSidecarPreviews((current) => {
+      for (const entry of current) URL.revokeObjectURL(entry.url);
+      return [];
+    });
     setCreationJob(null);
     const mandatoryList = detailMandatory.trim()
       ? detailMandatory.split(/[\n;,]+/).map((entry) => entry.trim()).filter(Boolean)
       : undefined;
+    const budgetValue = Number(createBudget.replace(",", "."));
+    const budgetCents = Number.isFinite(budgetValue) && budgetValue > 0 ? Math.round(budgetValue * 100) : undefined;
+    const sharedOptions = {
+      ...(budgetCents !== undefined ? { maxCostCents: budgetCents } : {}),
+      ...(createAuthorizeSpend ? { authorizeSpend: true } : {}),
+      ...(createProviderId.trim() ? { providerId: createProviderId.trim() } : {}),
+      ...(createModel.trim() ? { model: createModel.trim() } : {}),
+      ...(createClientId.trim() ? { clientId: createClientId.trim() } : {}),
+      ...(createCampaignId.trim() ? { campaignId: createCampaignId.trim() } : {}),
+    };
     const payload = isAdjustment
       ? {
           prompt: text,
@@ -868,11 +997,16 @@ export function CreativeStudio() {
           ...(detailAudience.trim() ? { audience: detailAudience.trim() } : {}),
           ...(detailCta.trim() ? { callToAction: detailCta.trim() } : {}),
           ...(mandatoryList ? { mandatoryText: mandatoryList } : {}),
+          ...(createAuthorizeSpend ? { authorizeSpend: true } : {}),
         }
       : {
           prompt: text,
           ...(createKind !== "auto" ? { kind: createKind } : {}),
           quality: createQuality,
+          ...sharedOptions,
+          ...(selectedReferenceIds.length > 0 ? { referenceAssetIds: selectedReferenceIds } : {}),
+          ...(selectedMemoryIds.length > 0 ? { memoryIds: selectedMemoryIds } : {}),
+          ...(createKind === "video" && createVideoMode !== "auto" ? { videoMode: createVideoMode } : {}),
           ...(detailProduct.trim() ? { product: detailProduct.trim() } : {}),
           ...(detailOffer.trim() ? { offer: detailOffer.trim() } : {}),
           ...(detailAudience.trim() ? { audience: detailAudience.trim() } : {}),
@@ -906,7 +1040,7 @@ export function CreativeStudio() {
       setCreating(false);
       showNotice("err", errorMessage(err));
     }
-  }, [companyId, creating, prompt, creationRunId, selectedRun, detailProduct, detailOffer, detailAudience, detailCta, detailMandatory, detailPhotorealism, createKind, createQuality, showNotice, tr]);
+  }, [companyId, creating, prompt, creationRunId, selectedRun, detailProduct, detailOffer, detailAudience, detailCta, detailMandatory, detailPhotorealism, createKind, createQuality, selectedReferenceIds, selectedMemoryIds, createBudget, createAuthorizeSpend, createProviderId, createModel, createVideoMode, createClientId, createCampaignId, showNotice, tr]);
 
   // Poll the autonomous production job and update live pipeline steps.
   useEffect(() => {
@@ -1198,6 +1332,173 @@ export function CreativeStudio() {
     );
   };
 
+  const onReferenceUpload = useCallback((event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || !companyId) return;
+    if (file.size > 20 * 1024 * 1024) {
+      showNotice("err", tr("A referência excede o limite de 20 MB."));
+      return;
+    }
+    if (!/^(image\/(png|jpeg|webp|gif)|video\/(mp4|webm))$/.test(file.type)) {
+      showNotice("err", tr("Formato não suportado. Envie PNG, JPEG, WebP, GIF, MP4 ou WebM."));
+      return;
+    }
+    setUploadingReference(true);
+    const reader = new FileReader();
+    reader.onload = () => {
+      void (async () => {
+        try {
+          const dataUrl = typeof reader.result === "string" ? reader.result : "";
+          const response = await creativeStudioApi.uploadAsset(companyId, {
+            kind: referenceUploadKind,
+            name: file.name.replace(/\.[^.]+$/, ""),
+            filename: file.name,
+            contentType: file.type,
+            dataBase64: dataUrl,
+            approved: true,
+            status: "approved",
+            clientId: createClientId.trim() || undefined,
+            campaignId: createCampaignId.trim() || undefined,
+          });
+          setAssets((current) => [response.asset, ...current.filter((asset) => asset.id !== response.asset.id)]);
+          setSelectedReferenceIds((current) => [response.asset.id, ...current.filter((id) => id !== response.asset.id)]);
+          showNotice("ok", tr("Referência enviada e selecionada para a criação."));
+        } catch (err) {
+          showNotice("err", errorMessage(err));
+        } finally {
+          setUploadingReference(false);
+        }
+      })();
+    };
+    reader.onerror = () => {
+      setUploadingReference(false);
+      showNotice("err", tr("Não foi possível ler o arquivo."));
+    };
+    reader.readAsDataURL(file);
+  }, [companyId, referenceUploadKind, createClientId, createCampaignId, showNotice, tr]);
+
+  const toggleReference = (assetId: string) => {
+    setSelectedReferenceIds((current) => (current.includes(assetId) ? current.filter((id) => id !== assetId) : [...current, assetId]));
+  };
+
+  const toggleMemory = (memoryId: string) => {
+    setSelectedMemoryIds((current) => (current.includes(memoryId) ? current.filter((id) => id !== memoryId) : [...current, memoryId]));
+  };
+
+  const saveSelectedMemory = useCallback(async () => {
+    if (!companyId || savingMemory) return;
+    const firstAsset = assets.find((asset) => asset.id === selectedReferenceIds[0]);
+    const name = memoryName.trim() || firstAsset?.name || "";
+    if (!name) {
+      showNotice("err", tr("Selecione uma referência ou informe um nome para salvar na memória criativa."));
+      return;
+    }
+    setSavingMemory(true);
+    try {
+      const response = await creativeStudioApi.createMemory(companyId, {
+        kind: memoryKind,
+        name,
+        assetId: selectedReferenceIds[0],
+        referenceAssetIds: selectedReferenceIds.slice(1),
+        tags: ["studio-ui"],
+        scope: createCampaignId.trim() ? "campaign" : createClientId.trim() ? "client" : "company",
+        clientId: createClientId.trim() || undefined,
+        campaignId: createCampaignId.trim() || undefined,
+        content: { promptSuffix: name, notes: "Referência salva pela UI do Estúdio Criativo" },
+        approved: true,
+      });
+      setMemories((current) => [response.memory, ...current.filter((memory) => memory.id !== response.memory.id)]);
+      setSelectedMemoryIds((current) => [response.memory.id, ...current.filter((id) => id !== response.memory.id)]);
+      setMemoryName("");
+      showNotice("ok", tr("Referência salva na memória criativa e aplicada à criação."));
+    } catch (err) {
+      showNotice("err", errorMessage(err));
+    } finally {
+      setSavingMemory(false);
+    }
+  }, [companyId, savingMemory, assets, selectedReferenceIds, memoryName, memoryKind, createClientId, createCampaignId, showNotice, tr]);
+
+  const restoreProjectVersion = useCallback(async (version: number) => {
+    if (!companyId || !activeProject || restoringVersion !== null) return;
+    setRestoringVersion(version);
+    try {
+      const response = await creativeStudioApi.restoreProject(companyId, activeProject.id, version);
+      setActiveProject(response.project);
+      if (response.project.document) setDocument(response.project.document);
+      setDirty(false);
+      await loadProjects();
+      try {
+        const fresh = await creativeStudioApi.getProject(companyId, response.project.id);
+        setProjectVersions(fresh.versions ?? []);
+      } catch {
+        // keep history
+      }
+      showNotice("ok", tr("Versão {version} restaurada como nova versão do projeto.", { version }));
+    } catch (err) {
+      showNotice("err", errorMessage(err));
+    } finally {
+      setRestoringVersion(null);
+    }
+  }, [companyId, activeProject, restoringVersion, loadProjects, showNotice, tr]);
+
+  const exportProjectJson = useCallback(() => {
+    if (!activeProject || !document) return;
+    const blob = new Blob([JSON.stringify(document, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = window.document.createElement("a");
+    const slug = activeProject.name.toLowerCase().replace(/[^a-z0-9]+/gi, "-").slice(0, 40) || "projeto";
+    link.href = url;
+    link.download = `${slug}-v${activeProject.version}.studio.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+    showNotice("ok", tr("Projeto editável exportado (.json)."));
+  }, [activeProject, document, showNotice, tr]);
+
+  const onImportProjectFile = useCallback((event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || !companyId) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      void (async () => {
+        try {
+          const parsed = JSON.parse(String(reader.result)) as Record<string, unknown>;
+          if (!parsed || typeof parsed !== "object" || parsed.schema !== "squadia.studio.v1") {
+            throw new Error(tr("Arquivo de projeto inválido (esperado squadia.studio.v1)."));
+          }
+          if (activeProject) {
+            const saved = await creativeStudioApi.saveProject(companyId, activeProject.id, {
+              name: String(parsed.name || activeProject.name),
+              document: parsed as unknown as CreativeStudioDocument,
+              note: "imported-json",
+            });
+            setActiveProject(saved.project);
+            if (saved.project.document) setDocument(saved.project.document);
+          } else {
+            const created = await creativeStudioApi.createProject(companyId, {
+              name: String(parsed.name || "Projeto importado"),
+              kind: String(parsed.kind || "ad"),
+              width: Number(parsed.width) || 1080,
+              height: Number(parsed.height) || 1080,
+              fps: Number(parsed.fps) || 30,
+              durationMs: Number(parsed.durationMs) || 1000,
+              document: parsed as unknown as CreativeStudioDocument,
+            });
+            setActiveProject(created.project);
+            if (created.project.document) setDocument(created.project.document);
+          }
+          setDirty(false);
+          await loadProjects();
+          showNotice("ok", tr("Projeto editável importado."));
+        } catch (err) {
+          showNotice("err", errorMessage(err));
+        }
+      })();
+    };
+    reader.readAsText(file);
+  }, [activeProject, companyId, loadProjects, showNotice, tr]);
+
   const deleteRun = async (runId: string) => {
     if (!companyId) return;
     if (!window.confirm(tr("Excluir esta criação? Esta ação não pode ser desfeita."))) return;
@@ -1253,6 +1554,11 @@ export function CreativeStudio() {
     : assetMode === "local_deterministic"
       ? tr("Design inteligente local (nenhum provedor de imagem conectado)")
       : tr("Composição com IA");
+  const creationVideoMode = typeof creationResult.videoMode === "string" ? creationResult.videoMode : null;
+  const creationStoryboard = (creationResult.storyboard ?? null) as Record<string, unknown> | null;
+  const creationScenes = Array.isArray(creationStoryboard?.scenes) ? creationStoryboard.scenes as Array<Record<string, unknown>> : [];
+  const lastReviewWithDimensions = [...creationSteps].reverse().find((step) => step.stage === "visual_review" && step.details && (step.details as Record<string, unknown>).dimensions);
+  const creationDimensions = ((lastReviewWithDimensions?.details as Record<string, unknown> | undefined)?.dimensions ?? null) as Record<string, unknown> | null;
   const activeStage = currentCreation?.run.currentStage ?? "briefing";
   const stageOrder = Object.keys(STAGE_LABELS);
   const activeStageIndex = stageOrder.indexOf(activeStage);
@@ -1351,6 +1657,82 @@ export function CreativeStudio() {
                   </select>
                 </label>
               </div>
+              <div className="mt-4 rounded-xl border border-border bg-background/60 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-medium">{tr("Referências visuais (opcional)")}</div>
+                    <div className="text-[11px] text-muted-foreground">{tr("Envie fotos do produto, logo, personagem ou estilo para a IA preservar a identidade e a continuidade.")}</div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <select value={referenceUploadKind} onChange={(event) => setReferenceUploadKind(event.target.value)} className="rounded-md border border-border bg-background px-2 py-1 text-xs" aria-label={tr("Tipo da referência")}>
+                      {REFERENCE_UPLOAD_KINDS.map((kind) => <option key={kind.value} value={kind.value}>{tr(kind.label)}</option>)}
+                    </select>
+                    <Button size="sm" variant="outline" onClick={() => referenceUploadRef.current?.click()} disabled={uploadingReference}>
+                      {uploadingReference ? <Loader2 className="mr-1 size-3.5 animate-spin" /> : <Upload className="mr-1 size-3.5" />}
+                      {tr("Enviar referência")}
+                    </Button>
+                    <input ref={referenceUploadRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm" className="hidden" onChange={onReferenceUpload} />
+                  </div>
+                </div>
+                {selectedReferenceIds.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {selectedReferenceIds.map((id) => {
+                      const asset = assets.find((entry) => entry.id === id);
+                      return (
+                        <button key={id} type="button" onClick={() => toggleReference(id)} className="inline-flex items-center gap-1 rounded-full border border-[color:var(--squadia-blue)] bg-[color:var(--squadia-blue)]/10 px-2 py-0.5 text-[11px]">
+                          {asset?.name ?? id.slice(0, 8)} <X className="size-3" />
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+                <div className="mt-2">
+                  <div className="mb-1 text-[11px] font-medium text-muted-foreground">{tr("Ativos aprovados da biblioteca")}</div>
+                  <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
+                    {assets.filter((asset) => asset.approved && /^(image|video)\//.test(asset.contentType)).slice(0, 18).map((asset) => {
+                      const selected = selectedReferenceIds.includes(asset.id);
+                      return (
+                        <button key={asset.id} type="button" onClick={() => toggleReference(asset.id)} className={cn("rounded-full border px-2 py-0.5 text-[11px] transition", selected ? "border-[color:var(--squadia-blue)] bg-[color:var(--squadia-blue)]/15" : "border-border bg-background hover:border-[color:var(--squadia-blue)]/60")}>
+                          {asset.kind === "product-photo" ? "🛍 " : asset.kind === "logo" ? "◆ " : ""}{asset.name}
+                        </button>
+                      );
+                    })}
+                    {assetsLoading && <span className="text-[11px] text-muted-foreground">{tr("Carregando ativos...")}</span>}
+                    {!assetsLoading && assets.filter((asset) => asset.approved && /^(image|video)\//.test(asset.contentType)).length === 0 && (
+                      <span className="text-[11px] text-muted-foreground">{tr("Nenhum ativo aprovado ainda. Envie uma referência acima.")}</span>
+                    )}
+                  </div>
+                </div>
+                <div className="mt-3 border-t border-border pt-2">
+                  <div className="mb-1 flex items-center justify-between">
+                    <span className="text-[11px] font-medium text-muted-foreground">{tr("Memória criativa (identidade, produto, personagem, estilo)")}</span>
+                    {memoriesLoading && <Loader2 className="size-3 animate-spin text-muted-foreground" />}
+                  </div>
+                  <div className="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto">
+                    {memories.slice(0, 16).map((memory) => {
+                      const selected = selectedMemoryIds.includes(memory.id);
+                      return (
+                        <button key={memory.id} type="button" onClick={() => toggleMemory(memory.id)} className={cn("rounded-full border px-2 py-0.5 text-[11px] transition", selected ? "border-emerald-500 bg-emerald-500/15" : "border-border bg-background hover:border-emerald-500/60")} title={`${memory.kind} • ${memory.scope}`}>
+                          {selected ? "✓ " : ""}{memory.name}
+                        </button>
+                      );
+                    })}
+                    {!memoriesLoading && memories.length === 0 && (
+                      <span className="text-[11px] text-muted-foreground">{tr("Nenhuma referência salva ainda para este escopo.")}</span>
+                    )}
+                  </div>
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    <select value={memoryKind} onChange={(event) => setMemoryKind(event.target.value)} className="rounded-md border border-border bg-background px-2 py-1 text-xs" aria-label={tr("Tipo de memória")}>
+                      {MEMORY_KINDS.map((kind) => <option key={kind.value} value={kind.value}>{tr(kind.label)}</option>)}
+                    </select>
+                    <input value={memoryName} onChange={(event) => setMemoryName(event.target.value)} placeholder={tr("Nome da referência (ex.: Embalagem oficial)")} className="min-w-[160px] flex-1 rounded-md border border-border bg-background px-2 py-1 text-xs" />
+                    <Button size="sm" variant="outline" onClick={() => void saveSelectedMemory()} disabled={savingMemory || selectedReferenceIds.length === 0}>
+                      {savingMemory ? <Loader2 className="mr-1 size-3.5 animate-spin" /> : <Save className="mr-1 size-3.5" />}
+                      {tr("Salvar na memória")}
+                    </Button>
+                  </div>
+                </div>
+              </div>
               <button
                 type="button"
                 onClick={() => setShowCreateDetails((current) => !current)}
@@ -1382,6 +1764,40 @@ export function CreativeStudio() {
                   <label className="block text-xs">
                     <span className="text-muted-foreground">{tr("Textos obrigatórios (opcional, separe por vírgula ou linha)")}</span>
                     <input value={detailMandatory} onChange={(event) => setDetailMandatory(event.target.value)} placeholder={tr("Ex.: CRO 12345, Agende agora")} className="mt-1 w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-sm" />
+                  </label>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className="block text-xs">
+                      <span className="text-muted-foreground">{tr("Orçamento máximo (R$, opcional)")}</span>
+                      <input value={createBudget} onChange={(event) => setCreateBudget(event.target.value)} inputMode="decimal" placeholder={tr("Ex.: 5,00 (0 = sem limite)")} className="mt-1 w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-sm" />
+                    </label>
+                    <label className="block text-xs">
+                      <span className="text-muted-foreground">{tr("Provedor (opcional — vazio = automático)")}</span>
+                      <input value={createProviderId} onChange={(event) => setCreateProviderId(event.target.value)} placeholder={tr("Ex.: google-veo, comfyui, openai")} className="mt-1 w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-sm" />
+                    </label>
+                    <label className="block text-xs">
+                      <span className="text-muted-foreground">{tr("Modelo (opcional — vazio = padrão do provedor)")}</span>
+                      <input value={createModel} onChange={(event) => setCreateModel(event.target.value)} placeholder={tr("Ex.: veo-3.0-generate-preview")} className="mt-1 w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-sm" />
+                    </label>
+                    {createKind === "video" && (
+                      <label className="block text-xs">
+                        <span className="text-muted-foreground">{tr("Modo de vídeo")}</span>
+                        <select value={createVideoMode} onChange={(event) => setCreateVideoMode(event.target.value as typeof createVideoMode)} className="mt-1 w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-sm">
+                          {VIDEO_MODE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{tr(option.label)}</option>)}
+                        </select>
+                      </label>
+                    )}
+                    <label className="block text-xs">
+                      <span className="text-muted-foreground">{tr("Cliente (opcional, isolamento de referências)")}</span>
+                      <input value={createClientId} onChange={(event) => setCreateClientId(event.target.value)} placeholder={tr("ID/nome do cliente")} className="mt-1 w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-sm" />
+                    </label>
+                    <label className="block text-xs">
+                      <span className="text-muted-foreground">{tr("Campanha (opcional, continuidade)")}</span>
+                      <input value={createCampaignId} onChange={(event) => setCreateCampaignId(event.target.value)} placeholder={tr("ID/nome da campanha")} className="mt-1 w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-sm" />
+                    </label>
+                  </div>
+                  <label className="flex items-start gap-2 text-xs text-muted-foreground">
+                    <input type="checkbox" checked={createAuthorizeSpend} onChange={(event) => setCreateAuthorizeSpend(event.target.checked)} className="mt-0.5" />
+                    <span>{tr("Autorizo gastos em provedores pagos dentro do orçamento acima (quando houver provedor configurado).")}</span>
                   </label>
                   <label className="flex items-start gap-2 text-xs text-muted-foreground">
                     <input type="checkbox" checked={detailPhotorealism} onChange={(event) => setDetailPhotorealism(event.target.checked)} className="mt-0.5" />
@@ -1432,6 +1848,13 @@ export function CreativeStudio() {
                       <p className="text-xs text-muted-foreground">
                         {tr("Revisão visual: {score}/100 (mínimo {threshold}) · tentativa(s): {attempts} · {engine}", { score: creationScore, threshold: creationThreshold, attempts: currentCreation?.run.attempts ?? 1, engine: engineLabel })}
                       </p>
+                      {creationVideoMode && (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {creationVideoMode === "generative"
+                            ? tr("Vídeo generativo por IA (clipes por cena + trilha/legendas)")
+                            : tr("Animação programática multicenas (cenas, motion, transições e trilha/legendas)")}
+                        </p>
+                      )}
                     </div>
                   </div>
                 ) : creationOutcome === "failed" || creationOutcome === "canceled" ? (
@@ -1510,11 +1933,60 @@ export function CreativeStudio() {
                         {multimodalReview ? tr("Revisão multimodal ativa") : tr("Revisão automática determinística + direção de arte")}
                       </span>
                     </div>
+                    {runSidecarPreviews.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {runSidecarPreviews.map((sidecar) => (
+                          <a key={`${sidecar.role}-${sidecar.url}`} href={sidecar.url} download={sidecar.filename} className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 text-[11px] hover:border-[color:var(--squadia-blue)]">
+                            <Download className="size-3" /> {sidecar.filename}
+                          </a>
+                        ))}
+                      </div>
+                    )}
+                    {creationDimensions && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {Object.entries(creationDimensions).filter(([, value]) => typeof value === "number").slice(0, 10).map(([key, value]) => (
+                          <span key={key} className="rounded-full border border-border bg-card px-2 py-0.5 text-[10px] text-muted-foreground">
+                            {tr(DIMENSION_LABELS[key] ?? key)}: <strong className="text-foreground">{Math.round(Number(value))}</strong>
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     {assetMode === "local_deterministic" && (
                       <p className="text-[11px] text-muted-foreground">
                         {tr("Dica: para fotos fotorrealistas geradas por IA, conecte um provedor de imagem em Conexões. Sem ele, a IA cria a peça com design inteligente local e seus ativos aprovados.")}
                       </p>
                     )}
+                  </div>
+                )}
+
+                {!creating && creationScenes.length > 0 && (
+                  <div className="space-y-2 rounded-xl border border-border bg-background p-3">
+                    <div className="flex items-center gap-1.5 text-xs font-medium"><Clapperboard className="size-3.5" /> {tr("Cenas do vídeo (timeline editável)")}</div>
+                    <div className="space-y-1.5">
+                      {creationScenes.map((scene, index) => {
+                        const onScreen = (scene.onScreen ?? {}) as Record<string, unknown>;
+                        const title = String(onScreen.title ?? scene.title ?? `Cena ${index + 1}`);
+                        const duration = Number(scene.durationSeconds ?? 0);
+                        return (
+                          <div key={String(scene.id ?? index)} className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-2 text-xs">
+                            <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-[color:var(--squadia-blue)]/15 font-mono text-[10px] font-semibold text-[color:var(--squadia-blue)]">{index + 1}</span>
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate font-medium">{title}</div>
+                              <div className="text-[10px] text-muted-foreground">
+                                {duration.toFixed(1)}s · {String(scene.transition ?? "fade")} · motion {String(scene.motion ?? "fade")}
+                                {scene.camera ? ` · ${String(scene.camera)}` : ""}
+                              </div>
+                            </div>
+                            <Button size="sm" variant="outline" disabled={creating || !creationRunId} onClick={() => void startCreation(`Regenere a cena ${index + 1} mantendo as demais cenas e o restante igual`)}>
+                              <RefreshCw className="mr-1 size-3" /> {tr("Regenerar cena")}
+                            </Button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <p className="text-[11px] text-muted-foreground">
+                      {tr("Peça ajustes em linguagem natural (ex.: “altere a headline da cena 1”, “regenere a cena 2”, “troque a narração”) — as cenas não solicitadas são preservadas.")}
+                    </p>
                   </div>
                 )}
 
@@ -1706,6 +2178,13 @@ export function CreativeStudio() {
                   <Button size="sm" variant="outline" onClick={downloadLocalPreview} title={tr("Baixar PNG da prévia local (Konva)")}>
                     <Download className="mr-1 size-3.5" /> {tr("Prévia")}
                   </Button>
+                  <Button size="sm" variant="outline" onClick={exportProjectJson} title={tr("Exportar projeto editável (.json)")}>
+                    <Download className="mr-1 size-3.5" /> {tr("Exportar projeto")}
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => projectImportRef.current?.click()} title={tr("Importar projeto editável (.json)")}>
+                    <Upload className="mr-1 size-3.5" /> {tr("Importar projeto")}
+                  </Button>
+                  <input ref={projectImportRef} type="file" accept="application/json,.json" className="hidden" onChange={onImportProjectFile} />
                   <Button size="sm" variant="ghost" onClick={() => void creativeStudioApi.duplicateProject(companyId, activeProject.id).then((r) => { setActiveProject(r.project); if (r.project.document) setDocument(r.project.document); setDirty(false); void loadProjects(); showNotice("ok", tr("Projeto duplicado.")); }).catch((err) => showNotice("err", errorMessage(err)))} title={tr("Duplicar projeto")}>
                     <Copy className="size-3.5" />
                   </Button>
@@ -1755,6 +2234,29 @@ export function CreativeStudio() {
                     </KonvaStage>
                   </div>
                 </div>
+
+                {(() => {
+                  const storyboardMeta = (document.metadata?.storyboard ?? null) as Record<string, unknown> | null;
+                  const scenes = Array.isArray(storyboardMeta?.scenes) ? storyboardMeta.scenes as Array<Record<string, unknown>> : [];
+                  if (scenes.length === 0) return null;
+                  return (
+                    <div className="rounded-xl border border-border bg-card p-3">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold"><Clapperboard className="size-3.5" /> {tr("Timeline audiovisual (cenas do storyboard)")}</div>
+                      <div className="mt-2 flex gap-2 overflow-x-auto pb-1">
+                        {scenes.map((scene, index) => {
+                          const onScreen = (scene.onScreen ?? {}) as Record<string, unknown>;
+                          return (
+                            <div key={String(scene.id ?? index)} className="min-w-[170px] rounded-lg border border-border bg-background px-2.5 py-2 text-[11px]">
+                              <div className="font-mono text-[10px] text-muted-foreground">Cena {index + 1} · {Number(scene.durationSeconds ?? 0).toFixed(1)}s</div>
+                              <div className="mt-0.5 truncate font-medium">{String(onScreen.title ?? scene.title ?? "")}</div>
+                              <div className="text-[10px] text-muted-foreground">{String(scene.transition ?? "fade")} · {String(scene.motion ?? "fade")}</div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* Timeline */}
                 <div className="space-y-2 rounded-xl border border-border bg-card p-3">
@@ -2019,6 +2521,28 @@ export function CreativeStudio() {
                   <span>{tr("Tipo")}: {document.kind}</span>
                   <span>{tr("Versão")}: v{activeProject?.version ?? 1}</span>
                 </div>
+                {activeProject && (
+                  <div className="mt-3 border-t border-border pt-3">
+                    <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{tr("Histórico de versões")}</h3>
+                    <div className="mt-2 max-h-40 space-y-1 overflow-y-auto">
+                      {projectVersions.length === 0 && <p className="text-[11px] text-muted-foreground">{tr("Salve o projeto para criar versões.")}</p>}
+                      {projectVersions.map((version) => (
+                        <div key={`${version.id}-${version.version}`} className="flex items-center gap-1.5 rounded border border-border px-1.5 py-1 text-[11px]">
+                          <div className="min-w-0 flex-1">
+                            <span className="font-mono font-medium">v{version.version}</span>
+                            <span className="ml-1 text-muted-foreground">{new Date(version.createdAt).toLocaleString()}</span>
+                            {version.summary?.note !== undefined && <div className="truncate text-[10px] text-muted-foreground">{String(version.summary.note)}</div>}
+                          </div>
+                          {version.version !== activeProject.version && (
+                            <Button size="sm" variant="ghost" className="h-6 px-1.5 text-[10px]" disabled={restoringVersion !== null} onClick={() => void restoreProjectVersion(version.version)}>
+                              {restoringVersion === version.version ? <Loader2 className="size-3 animate-spin" /> : tr("Restaurar")}
+                            </Button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </aside>
