@@ -313,6 +313,26 @@ export async function dispatchTool(
       return engine.threeSceneExportTool(params, runCtx);
     case TOOLS.threeSceneValidate:
       return engine.threeSceneValidateTool(params, runCtx);
+    case TOOLS.landingPageCreate:
+      return engine.landingPageCreateTool(params, runCtx);
+    case TOOLS.landingPageEdit:
+      return engine.landingPageEditTool(params, runCtx);
+    case TOOLS.landingPagePreview:
+      return engine.landingPagePreviewTool(params, runCtx);
+    case TOOLS.landingPageRender:
+      return engine.landingPageRenderTool(params, runCtx);
+    case TOOLS.landingPageAudit:
+      return engine.landingPageAuditTool(params, runCtx);
+    case TOOLS.landingPageOptimize:
+      return engine.landingPageOptimizeTool(params, runCtx);
+    case TOOLS.landingPageExport:
+      return engine.landingPageExportTool(params, runCtx);
+    case TOOLS.landingPagePublish:
+      return engine.landingPagePublishTool(params, runCtx);
+    case TOOLS.landingPageAbTest:
+      return engine.landingPageAbTestTool(params, runCtx);
+    case TOOLS.landingPageAnalyzeReference:
+      return engine.landingPageAnalyzeReferenceTool(params, runCtx);
     default:
       return { error: `Ferramenta desconhecida: ${name}` };
   }

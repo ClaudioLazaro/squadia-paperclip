@@ -1146,3 +1146,81 @@ export const creativeStudioApi = {
       { companyId, ...payload },
     ),
 };
+
+// ---------------------------------------------------------------------------
+// Landing Page Intelligence & Website Builder (fb28)
+// ---------------------------------------------------------------------------
+
+export interface CreativeLandingVersion {
+  id: string;
+  version: number;
+  sha256: string;
+  summary: Record<string, unknown>;
+  createdAt: string;
+  document?: Record<string, unknown> | null;
+}
+
+export interface CreativeLandingPayload {
+  project: CreativeStudioProject;
+  document: Record<string, any>;
+  landing: {
+    schema?: string;
+    landingSchema?: string;
+    archetype?: string | null;
+    sourceHash?: string | null;
+    previewMode?: string | null;
+    publication?: Record<string, any>;
+    lastAudit?: Record<string, any>;
+    lastRender?: Record<string, any>;
+    files?: Record<string, number> | null;
+  };
+  sourceHash?: string | null;
+  previewUrl: string;
+  editorUrl: string;
+  versions: CreativeLandingVersion[];
+}
+
+export interface CreativeLandingVersionDetail {
+  id: string;
+  version: number;
+  sha256: string;
+  createdAt: string;
+  summary: Record<string, unknown>;
+  landing: Record<string, any>;
+  files: Record<string, string>;
+}
+
+type LandingJobAccepted = { jobId: string; projectId?: string; status: string; kind: string };
+
+export const creativeLandingApi = {
+  create: (companyId: string, payload: Record<string, unknown>) =>
+    squadiaRequest<LandingJobAccepted>("POST", "/creative/landing/create", { companyId, ...payload }),
+  analyzeReference: (companyId: string, payload: Record<string, unknown>) =>
+    squadiaRequest<LandingJobAccepted>("POST", "/creative/landing/analyze-reference", { companyId, ...payload }),
+  getProject: (companyId: string, projectId: string, includeVersionDocuments = false) =>
+    squadiaRequest<CreativeLandingPayload>(
+      "GET",
+      `/creative/landing/projects/${encodeURIComponent(projectId)}${queryString({ companyId, includeVersionDocuments: includeVersionDocuments ? "1" : undefined })}`,
+    ),
+  getVersion: (companyId: string, projectId: string, version: number) =>
+    squadiaRequest<CreativeLandingVersionDetail>(
+      "GET",
+      `/creative/landing/projects/${encodeURIComponent(projectId)}/versions/${encodeURIComponent(String(version))}${queryString({ companyId })}`,
+    ),
+  edit: (companyId: string, projectId: string, payload: Record<string, unknown>) =>
+    squadiaRequest<LandingJobAccepted>("POST", `/creative/landing/projects/${encodeURIComponent(projectId)}/edit`, { companyId, ...payload }),
+  preview: (companyId: string, projectId: string, payload: Record<string, unknown> = {}) =>
+    squadiaRequest<LandingJobAccepted>("POST", `/creative/landing/projects/${encodeURIComponent(projectId)}/preview`, { companyId, ...payload }),
+  render: (companyId: string, projectId: string, payload: Record<string, unknown> = {}) =>
+    squadiaRequest<LandingJobAccepted>("POST", `/creative/landing/projects/${encodeURIComponent(projectId)}/render`, { companyId, ...payload }),
+  audit: (companyId: string, projectId: string, payload: Record<string, unknown> = {}) =>
+    squadiaRequest<LandingJobAccepted>("POST", `/creative/landing/projects/${encodeURIComponent(projectId)}/audit`, { companyId, ...payload }),
+  optimize: (companyId: string, projectId: string, payload: Record<string, unknown> = {}) =>
+    squadiaRequest<LandingJobAccepted>("POST", `/creative/landing/projects/${encodeURIComponent(projectId)}/optimize`, { companyId, ...payload }),
+  exportPage: (companyId: string, projectId: string, payload: Record<string, unknown> = {}) =>
+    squadiaRequest<LandingJobAccepted>("POST", `/creative/landing/projects/${encodeURIComponent(projectId)}/export`, { companyId, ...payload }),
+  publish: (companyId: string, projectId: string, payload: Record<string, unknown> = {}) =>
+    squadiaRequest<LandingJobAccepted>("POST", `/creative/landing/projects/${encodeURIComponent(projectId)}/publish`, { companyId, ...payload }),
+  abTest: (companyId: string, projectId: string, payload: Record<string, unknown> = {}) =>
+    squadiaRequest<LandingJobAccepted>("POST", `/creative/landing/projects/${encodeURIComponent(projectId)}/ab-test`, { companyId, ...payload }),
+};

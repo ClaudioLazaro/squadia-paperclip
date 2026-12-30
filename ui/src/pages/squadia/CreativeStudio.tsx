@@ -14,6 +14,7 @@ import {
   Group as KonvaGroup,
 } from "react-konva";
 import {
+  Globe,
   AlertTriangle,
   ArrowDown,
   ArrowUp,
@@ -70,8 +71,9 @@ import { useSquadiaText } from "@/i18n/squadia-text";
 import { cn } from "@/lib/utils";
 import { HyperFramesStudio } from "./HyperFramesStudio";
 import { ThreeStudio } from "./ThreeStudio";
+import { LandingStudio } from "./LandingStudio";
 
-type StudioTab = "create" | "reference" | "motion" | "three" | "materials" | "library" | "advanced";
+type StudioTab = "create" | "reference" | "motion" | "three" | "landing" | "materials" | "library" | "advanced";
 
 const FONT_OPTIONS = ["Inter", "Poppins", "DM Serif Display", "Bebas Neue", "system-ui"];
 const KIND_OPTIONS = [
@@ -386,6 +388,7 @@ export function CreativeStudio() {
     const params = new URLSearchParams(window.location.search);
     if (params.get("tab") === "3d" || params.get("tab") === "three") return "three";
     if (params.get("tab") === "motion") return "motion";
+    if (params.get("tab") === "landing" || params.get("tab") === "landing-pages") return "landing";
     return "create";
   });
   const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
@@ -1883,6 +1886,9 @@ export function CreativeStudio() {
           <Button variant={tab === "three" ? "default" : "outline"} size="sm" onClick={() => setTab("three")}>
             <Box className="mr-1.5 size-4" /> {tr("3D")}
           </Button>
+          <Button variant={tab === "landing" ? "default" : "outline"} size="sm" onClick={() => setTab("landing")}>
+            <Globe className="mr-1.5 size-4" /> {tr("Landing Pages")}
+          </Button>
           <Button variant={tab === "advanced" ? "default" : "ghost"} size="sm" onClick={() => setTab("advanced")} title={tr("Editor manual opcional para designers e casos avançados")}>
             <Palette className="mr-1.5 size-4" /> {tr("Avançado")}
           </Button>
@@ -3370,6 +3376,15 @@ export function CreativeStudio() {
       )}
       {tab === "three" && (
         <ThreeStudio
+          companyId={companyId}
+          clientId={createClientId.trim() || undefined}
+          campaignId={createCampaignId.trim() || undefined}
+          referenceAnalysisId={referenceAnalysisId}
+          initialProjectId={typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("project") : null}
+        />
+      )}
+      {tab === "landing" && (
+        <LandingStudio
           companyId={companyId}
           clientId={createClientId.trim() || undefined}
           campaignId={createCampaignId.trim() || undefined}

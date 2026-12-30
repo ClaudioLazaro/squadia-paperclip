@@ -960,6 +960,31 @@ export async function createController(options = {}) {
     applyScene(nextDoc) { /* reload handled by caller recreating controller */ controller.sceneDoc = nextDoc; },
     getObject(id) { return objectMap.get(id) || null; },
     getMaterial(id) { return materialInstances.get(id) || null; },
+    setMaterial(id, patch) {
+      const key = String(id || "");
+      const mat = materialInstances.get(key);
+      const base = baseMaterials.get(key);
+      if (!mat) return false;
+      const p = patch && typeof patch === "object" ? patch : {};
+      if (p.color && mat.color) {
+        const nextColor = colorOf(p.color, "#ffffff");
+        mat.color.copy(nextColor);
+        if (base && base.color) base.color.copy(nextColor);
+      }
+      if (p.emissive && mat.emissive) {
+        const nextEmissive = colorOf(p.emissive, "#000000");
+        mat.emissive.copy(nextEmissive);
+        if (base && base.emissive) base.emissive.copy(nextEmissive);
+      }
+      for (const prop of ["metalness", "roughness", "opacity", "emissiveIntensity", "clearcoat", "clearcoatRoughness", "envMapIntensity"]) {
+        if (typeof p[prop] === "number" && prop in mat) {
+          mat[prop] = p[prop];
+          if (base && prop in base && base[prop] !== null) base[prop] = p[prop];
+        }
+      }
+      if (mat.isMeshStandardMaterial || mat.isMeshPhysicalMaterial || mat.isShaderMaterial) mat.needsUpdate = true;
+      return true;
+    },
     getLight(id) { return lightsMap.get(id) || null; },
     getIds() { return { objects: [...objectMap.keys()], materials: [...materialInstances.keys()], lights: [...lightsMap.keys()] }; },
     async exportGLB() {

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { chmod, mkdir, open, readdir, rename, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, open, readFile, readdir, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -1073,12 +1073,120 @@ export class ComponentManager {
         },
       );
     }
+    if (componentId === "hyperframes") {
+      const adopted = await this.adoptExistingHyperframes(entry, download);
+      if (adopted) {
+        return {
+          installed: true,
+          componentId,
+          version: adopted.version,
+          installPath: adopted.installPath,
+          alreadyInstalled: true,
+          status: adopted,
+        };
+      }
+    }
     const task = this.performInstall(entry, download, options).finally(() => {
       this.installing.delete(componentId);
     });
     this.installing.set(componentId, task);
     const row = await task;
     return { installed: true, componentId, version: row.version, installPath: row.installPath, alreadyInstalled: false, status: row };
+  }
+
+  /**
+   * Adopts a verified runtime directory that is already on disk (for example,
+   * preserved across a Master Reset where component files are kept but the
+   * plugin database state is recreated). Avoids re-downloading ~650 MB when
+   * every required binary/package is present and matches the catalog version.
+   */
+  private async adoptExistingHyperframes(
+    entry: ComponentCatalogEntry,
+    download: ComponentPlatformDownload,
+  ): Promise<ComponentStateRow | null> {
+    const runtime = download.runtime;
+    if (!runtime || runtime.kind !== "hyperframes") return null;
+    const base = path.join(this.layout.components, "hyperframes");
+    const expectedVersion = download.sha256 ? download.sha256.slice(0, 12) : null;
+    const dirs = await readdir(base, { withFileTypes: true }).catch(() => []);
+    const candidates: string[] = [];
+    if (expectedVersion) {
+      const expectedDir = path.join(base, expectedVersion);
+      if (dirs.some((d) => d.isDirectory() && d.name === expectedVersion)) candidates.push(expectedDir);
+    }
+    for (const dir of dirs.filter((d) => d.isDirectory() && d.name !== ".staging" && d.name !== expectedVersion).sort((a, b) => b.name.localeCompare(a.name))) {
+      candidates.push(path.join(base, dir.name));
+    }
+    for (const runtimeDir of candidates) {
+      const nodeDir = path.join(runtimeDir, "node");
+      const nodeBinaries = await walkForBinaries(nodeDir, ["node"]);
+      const nodePath = nodeBinaries.node ?? "";
+      if (!nodePath || !(await isExecutableFile(nodePath))) continue;
+      const npmPath = path.join(path.dirname(nodePath), process.platform === "win32" ? "npm.cmd" : "npm");
+      const nodeModules = path.join(runtimeDir, "node_modules");
+      const cliPath = path.join(nodeModules, "hyperframes", "bin", "hyperframes.mjs");
+      const sdkEntry = path.join(nodeModules, "@hyperframes", "sdk", "dist", "index.js");
+      const playerEntry = path.join(nodeModules, "@hyperframes", "player", "dist", "hyperframes-player.js");
+      const gsapPath = path.join(nodeModules, "gsap", "dist", "gsap.min.js");
+      const browserBinaries = await walkForBinaries(path.join(runtimeDir, "browser"), ["chrome-headless-shell"]);
+      const chromePath = browserBinaries["chrome-headless-shell"] ?? "";
+      const required = [cliPath, sdkEntry, playerEntry, gsapPath, chromePath];
+      let valid = true;
+      for (const file of required) {
+        if (!file || !(await isExecutableFile(file))) { valid = false; break; }
+      }
+      if (!valid) continue;
+      const packageVersions: Record<string, string> = {};
+      let packagesOk = true;
+      for (const pkg of runtime.packages) {
+        const info = await readFile(path.join(nodeModules, ...pkg.name.split("/"), "package.json"), "utf8").then((t) => JSON.parse(t as string) as { version?: string }).catch(() => null);
+        if (!info || info.version !== pkg.version) { packagesOk = false; break; }
+        packageVersions[pkg.name] = pkg.version;
+      }
+      if (!packagesOk) continue;
+      const registryDir = path.join(runtimeDir, "registry");
+      const registryCommit = runtime.registryCommit;
+      const row: ComponentStateRow = {
+        componentId: entry.id,
+        version: expectedVersion ?? path.basename(runtimeDir),
+        installPath: runtimeDir,
+        installSource: `adopted-existing:${download.url}`,
+        sha256: download.sha256 ?? null,
+        license: entry.license,
+        status: "installed",
+        metadata: {
+          runtime: "hyperframes",
+          adoptedExisting: true,
+          hyperframesVersion: HYPERFRAMES_VERSION,
+          nodeVersion: HYPERFRAMES_NODE_VERSION,
+          nodePath,
+          npmPath,
+          cliPath,
+          sdkEntry,
+          playerEntry,
+          gsapPath,
+          gsapVersion: runtime.gsapVersion,
+          chromePath,
+          chromeVersion: runtime.chromeVersion,
+          registryDir,
+          registryCommit,
+          registryItems: [],
+          packageVersions,
+          packages: runtime.packages,
+          note: "Runtime HyperFrames preservado em disco e readotado sem novo download (arquivos verificados contra o catálogo).",
+          license: entry.license,
+          licenseUrl: entry.licenseUrl ?? null,
+          title: entry.title,
+          kind: entry.kind,
+          platform: this.platformKey,
+        },
+        installedAt: nowIso(),
+        updatedAt: nowIso(),
+      };
+      await this.saveState(row);
+      return row;
+    }
+    return null;
   }
 
   private async performInstall(

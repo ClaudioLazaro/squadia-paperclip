@@ -22,7 +22,7 @@ import type { JsonObject } from "./types.js";
 // Document model
 // ---------------------------------------------------------------------------
 
-export type StudioProjectKind = "image" | "banner" | "ad" | "carousel" | "video" | "story" | "thumbnail";
+export type StudioProjectKind = "image" | "banner" | "ad" | "carousel" | "video" | "story" | "thumbnail" | "landing";
 
 export interface StudioSourceRef {
   assetId?: string;
@@ -434,7 +434,7 @@ function cleanLayer(raw: unknown, depth: number, durationMs: number): StudioLaye
 export function normalizeStudioDocument(raw: unknown, defaults: Partial<StudioDocument> = {}): StudioDocument {
   const record = asRecord(raw);
   const kindRaw = String(record.kind ?? defaults.kind ?? "image");
-  const allowedKinds: StudioProjectKind[] = ["image", "banner", "ad", "carousel", "video", "story", "thumbnail"];
+  const allowedKinds: StudioProjectKind[] = ["image", "banner", "ad", "carousel", "video", "story", "thumbnail", "landing"];
   const kind = allowedKinds.includes(kindRaw as StudioProjectKind) ? kindRaw as StudioProjectKind : "image";
   const width = Math.round(clampNumber(record.width ?? defaults.width, MIN_DIMENSION, MAX_DIMENSION, 1080));
   const height = Math.round(clampNumber(record.height ?? defaults.height, MIN_DIMENSION, MAX_DIMENSION, kind === "story" ? 1920 : 1080));
@@ -523,6 +523,7 @@ export function studioProjectDefaults(kind: StudioProjectKind): Partial<StudioDo
     case "banner": return { width: 1200, height: 628, durationMs: 1000 };
     case "thumbnail": return { width: 1280, height: 720, durationMs: 1000 };
     case "carousel": return { width: 1080, height: 1350, durationMs: 1000 };
+    case "landing": return { width: 1440, height: 900, durationMs: 1000 };
     default: return { width: 1080, height: 1080, durationMs: 1000 };
   }
 }

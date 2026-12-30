@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
 import { createServer, type Server } from "node:http";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { gzipSync, zipSync, strToU8 } from "fflate";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  COMPONENT_CATALOG,
   ComponentManager,
+  HYPERFRAMES_PACKAGES,
   resolvePlatformKey,
   type ComponentCatalogEntry,
 } from "../src/components.js";
@@ -322,5 +324,62 @@ describe("catalog integrity", () => {
     const ffmpeg = COMPONENT_CATALOG.find((c) => c.id === "ffmpeg")!;
     expect(ffmpeg.license).toContain("LGPL");
     expect(ffmpeg.autoInstall).toBe(true);
+  });
+});
+
+describe("component adoption after Master Reset (preserved runtime files)", () => {
+  it("adopts a verified HyperFrames runtime already on disk without downloading again", async () => {
+    if (!platform) return;
+    const hyperframes = COMPONENT_CATALOG.find((entry) => entry.id === "hyperframes");
+    const download = hyperframes?.platforms[platform] as { sha256?: string; runtime?: { kind?: string; packages?: Array<{ name: string; version: string }> } } | undefined;
+    if (!hyperframes || !download || download.runtime?.kind !== "hyperframes" || !download.sha256) return;
+    const dir = await mkdtemp(path.join(os.tmpdir(), "creative-comp-adopt-"));
+    const db = new MemoryCreativeDb();
+    const layout = layoutFor(dir);
+    const version = download.sha256.slice(0, 12);
+    const runtimeDir = path.join(layout.components, "hyperframes", version);
+    const writeFileEnsured = async (rel: string, content = "stub") => {
+      const target = path.join(runtimeDir, rel);
+      await mkdir(path.dirname(target), { recursive: true });
+      await writeFile(target, content);
+    };
+    await writeFileEnsured("node/bin/node", "#!/bin/sh\nexit 0\n");
+    await writeFileEnsured("node/bin/npm", "#!/bin/sh\nexit 0\n");
+    await writeFileEnsured("node_modules/hyperframes/bin/hyperframes.mjs", "export {};");
+    await writeFileEnsured("node_modules/@hyperframes/sdk/dist/index.js", "export {};");
+    await writeFileEnsured("node_modules/@hyperframes/player/dist/hyperframes-player.js", "export {};");
+    await writeFileEnsured("node_modules/gsap/dist/gsap.min.js", "export {};");
+    await writeFileEnsured("browser/chrome-headless-shell/test/chrome-headless-shell", "#!/bin/sh\nexit 0\n");
+    await writeFileEnsured("registry/.keep", "");
+    for (const pkg of HYPERFRAMES_PACKAGES) {
+      await writeFileEnsured(path.join("node_modules", ...pkg.name.split("/"), "package.json"), JSON.stringify({ name: pkg.name, version: pkg.version }));
+    }
+    let fetchCalled = 0;
+    const manager = new ComponentManager({
+      layout,
+      db,
+      platform,
+      catalog: [hyperframes],
+      fetchImpl: (async () => { fetchCalled += 1; throw new Error("download should not be attempted when adopting preserved files"); }) as unknown as typeof fetch,
+      autoInstallEssential: false,
+    });
+    try {
+      const result = await manager.installComponent("hyperframes", { authorize: true });
+      expect(result.installed).toBe(true);
+      expect(result.alreadyInstalled).toBe(true);
+      expect(result.version).toBe(version);
+      expect(result.installPath).toBe(runtimeDir);
+      expect(fetchCalled).toBe(0);
+      const state = await db.getComponent("hyperframes");
+      expect(state?.status).toBe("installed");
+      expect(state?.metadata.adoptedExisting).toBe(true);
+      const resolved = await manager.resolveHyperframes();
+      expect(resolved).not.toBeNull();
+      expect(resolved?.installPath).toBe(runtimeDir);
+      expect(resolved?.chromePath.endsWith("chrome-headless-shell")).toBe(true);
+      expect(resolved?.version).toBe(version);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

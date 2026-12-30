@@ -4,6 +4,7 @@ import { registerCoreRoutes } from "./routes-core.js";
 import { registerMarketingRoutes } from "./routes-marketing.js";
 import { registerOAuthRoutes, timingSafeEquals } from "./routes-oauth.js";
 import { registerStudioRoutes } from "./routes-studio.js";
+import { registerLandingPublicRoutes } from "./landing-public.js";
 import { startScheduler } from "./scheduler.js";
 import { syncProcessEnvFromIntegrations } from "./storage.js";
 
@@ -38,6 +39,14 @@ function sessionTokenGuard(req: Request, res: Response, next: NextFunction): voi
       if (!cookieToken) cookieToken = previewToken;
     }
   }
+  if (req.path.includes("/creative/landing/projects/")) {
+    const landingPreviewMatch = /(?:^|;\s*)squadia_landing_preview=([^;]+)/.exec(cookieHeader);
+    if (landingPreviewMatch) {
+      let previewToken = "";
+      try { previewToken = decodeURIComponent(landingPreviewMatch[1]!); } catch { previewToken = landingPreviewMatch[1]!; }
+      if (!cookieToken) cookieToken = previewToken;
+    }
+  }
   const provided = String(req.get("x-squadia-token") ?? req.query.token ?? cookieToken ?? "").trim();
   if (!provided || !timingSafeEquals(provided, expected)) {
     res.status(401).json({ error: "Sessão SquadIA inválida ou expirada." });
@@ -51,6 +60,8 @@ export function squadiaRoutes(db?: Db) {
   // Make stored integration credentials available to agent child processes
   // (in memory only — no plaintext .env is written by default).
   syncProcessEnvFromIntegrations();
+  // Public locally-published landing pages + lead/event intake must bypass the session guard.
+  registerLandingPublicRoutes(router, db);
   router.use(sessionTokenGuard);
   registerCoreRoutes(router);
   registerOAuthRoutes(router);

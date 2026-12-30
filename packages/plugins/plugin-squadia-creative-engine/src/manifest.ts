@@ -1815,6 +1815,185 @@ const manifest: PaperclipPluginManifestV1 = {
         required: ["projectId"],
       },
     },
+    // Landing Page Intelligence & Website Builder (fb28)
+    {
+      name: TOOLS.landingPageCreate,
+      displayName: "Landing Page: criar página profissional orientada à conversão",
+      description:
+        "Cria uma landing page original e versionada (schema squadia.landing.v1) a partir de linguagem natural/briefing, com inteligência estratégica (objetivo, campanha, público, persona, proposta de valor, diferenciais, objeções, jornada, canal, marca e referências), arquitetura de informação, narrativa, hierarquia visual e estratégia de conversão. Sete arquiteturas distintas: saas, restaurant, launch, lead-capture, agency, digital-product e three-d (produto 3D interativo com Three.js local). Gera código HTML/CSS/JS estático, leve, sem frameworks/CDN, com direção de arte própria, diretrizes anti-AI-slop, SEO, formulários acessíveis com consentimento/UTM, WhatsApp, integrações e ativos visuais originais salvos na Asset Library (logo, hero, mídia, cena 3D). Usa Brand Kit, Asset Library e Creative Memory; nunca inventa depoimentos, clientes, métricas ou certificações.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          name: { type: "string" },
+          prompt: { type: "string", description: "Pedido em linguagem natural (ex.: 'landing de captação para clínica odontológica com agendamento em duas etapas')." },
+          archetype: { type: "string", enum: ["saas", "restaurant", "launch", "lead-capture", "agency", "digital-product", "three-d", "custom"] },
+          template: { type: "string", description: "Alias de archetype/estilo (saas, restaurant, launch, lead-capture, agency, digital-product, three-d)." },
+          brief: { type: "object", additionalProperties: true, description: "Briefing estratégico: objective, campaign, audience, persona, product, offer, valueProposition, positioning, differentiators[], objections[], journey[], channel, references[], brandName, brandTone, language, contact{whatsapp,phone,email,address,hours}, content{hero,problem,features,faq,pricing,menu,specs,modules,comparison,work,services,form,cta,...}, forms[], integrations, seo, checkoutUrl, assets[]." },
+          palette: { type: "object", description: "Sobrescreve paleta: background, surface, surfaceAlt, ink, muted, primary, accent, border, onPrimary." },
+          fonts: { type: "object", description: "Sobrescreve fontes locais OFL: display, heading, body, accent (Inter, Poppins, DM Serif Display, Bebas Neue)." },
+          logoAssetId: { type: "string" }, assets: { type: "array", items: { type: "object" }, description: "Ativos da biblioteca: {assetId, role: logo|hero|media|product, alt}." },
+          referenceAssetIds: { type: "array", items: { type: "string" } },
+          referenceAnalysisId: { type: "string", description: "Memória/análise de referência (creative_landing_page_analyze_reference) usada como princípio, sem cópia." },
+          style: { type: "string" }, clientId: { type: "string" }, campaignId: { type: "string" },
+          saveMemory: { type: "boolean", description: "Salva a direção/estratégia na Creative Memory (padrão true)." },
+          issueId: { type: "string" }, waitMs: commonOutputProps.waitMs, timeoutSeconds: { type: "number" },
+        },
+      },
+    },
+    {
+      name: TOOLS.landingPageEdit,
+      displayName: "Landing Page: edição incremental, IA assistida e rollback",
+      description:
+        "Edita uma landing page existente sem reconstruir a página: aplica operações estruturadas (update_section, set_section_prop, set_cta, set_theme, set_animations, set_seo, set_integrations, set_form, reorder_sections, move_section, add_section, remove_section, set_ab_variant, set_scene3d) ou instrução em linguagem natural (título, subtítulo, CTA, cores, tema, fontes, animações, mover/remover seção). Cria nova versão no Creative Studio com histórico, comparação e rollback (rollbackVersion).",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" },
+          instruction: { type: "string", description: "Ex.: 'troque o título para \"...\"', 'cor primária #0B6B55', 'remova a seção FAQ', 'mova a seção planos para cima'." },
+          operations: { type: "array", items: { type: "object" }, description: "Lista de operações estruturadas {type, ...}." },
+          rollbackVersion: { type: "number", description: "Restaura o documento da versão indicada como nova versão." },
+          note: { type: "string" }, clientId: { type: "string" }, campaignId: { type: "string" },
+          issueId: { type: "string" }, waitMs: commonOutputProps.waitMs, timeoutSeconds: { type: "number" },
+        },
+        required: ["projectId"],
+      },
+    },
+    {
+      name: TOOLS.landingPagePreview,
+      displayName: "Landing Page: preview em tempo real (desktop/tablet/mobile)",
+      description:
+        "Gera preview verificável da landing page em sandbox CSP estrita (sem rede: connect-src 'none', form-action 'none', sem APIs Tauri): materializa o site versionado, captura screenshot real em Chromium headless e retorna previewUrl para o Landing Page Studio (iframe responsivo desktop/tablet/mobile) e editorUrl. O preview usa o mesmo HTML/CSS/JS e o mesmo endpoint de dados do render/export; formulários operam em modo de prévia sem enviar dados.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" }, viewport: { type: "string", enum: ["desktop", "tablet", "mobile"] },
+          issueId: { type: "string" }, waitMs: commonOutputProps.waitMs, timeoutSeconds: { type: "number" },
+        },
+        required: ["projectId"],
+      },
+    },
+    {
+      name: TOOLS.landingPageRender,
+      displayName: "Landing Page: renderizar screenshots reais e folha de contato",
+      description:
+        "Renderiza a landing page em Chromium headless real (puppeteer-core local do componente HyperFrames, offline) capturando screenshots full-page em desktop, tablet e mobile, folha de contato comparativa e opcionalmente PDF. Registra os arquivos no Artifact Manager/Artefatos, salva screenshot como ativo na biblioteca e atualiza o thumbnail do projeto; verifica consistência entre preview, render e publicação local.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" },
+          viewports: { type: "array", items: { type: "string", enum: ["desktop", "tablet", "mobile"] } },
+          formats: { type: "array", items: { type: "string", enum: ["png", "jpeg", "webp", "pdf"] } },
+          saveToLibrary: { type: "boolean" }, filename: { type: "string" },
+          issueId: { type: "string" }, waitMs: commonOutputProps.waitMs, timeoutSeconds: { type: "number" },
+        },
+        required: ["projectId"],
+      },
+    },
+    {
+      name: TOOLS.landingPageAudit,
+      displayName: "Landing Page: auditoria de qualidade (estética, UX, WCAG 2.2 AA, SEO, CWV, segurança, anti-slop)",
+      description:
+        "Executa o ciclo de qualidade com Chromium headless real em 3 resoluções: renderiza e captura screenshots, mede overflow horizontal, contraste WCAG 2.2 AA, alvos de toque, rótulos/landmarks, H1, links/imagens quebradas, peso e recursos, erros de console, DOM, formulário funcional (validação/etapas/consentimento/sucesso em prévia), SEO técnico, segurança (sem APIs Tauri/scripts remotos/eval), identidade de marca e heurísticas anti-AI-slop. Inclui análise visual por pixels e, quando provedor de visão estiver configurado e autorizado, revisão multimodal. Não usa mocks; retorna scores, falhas críticas, evidências e artefatos.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" }, threshold: { type: "number", description: "Nota mínima para aprovação (padrão 85)." },
+          visualReview: { type: "boolean", description: "Habilita revisão multimodal quando disponível (requer authorizeSpend)." },
+          authorizeSpend: { type: "boolean" }, visionProvider: { type: "string" },
+          registerArtifacts: { type: "boolean", description: "Registra screenshots/relatório como artefatos (padrão true)." },
+          issueId: { type: "string" }, waitMs: commonOutputProps.waitMs, timeoutSeconds: { type: "number" },
+        },
+        required: ["projectId"],
+      },
+    },
+    {
+      name: TOOLS.landingPageOptimize,
+      displayName: "Landing Page: otimização automática com ciclos de correção e reavaliação",
+      description:
+        "Audita a página, aplica correções determinísticas (SEO title/description/OG, contraste AA/AAA de tokens, CTAs genéricos, textos alternativos, rótulos/consentimento/privacidade de formulários, clichês/placeholders, CTA fixo mobile, reversão de risco) e instruções/ops do usuário, e reavalia em ciclos automáticos (padrão 2, máx. 5) até atingir o threshold ou não haver melhora. Persiste uma nova versão versionada com antes/depois dos scores e evidências, sem inventar provas ou resultados.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" }, instruction: { type: "string" }, operations: { type: "array", items: { type: "object" } },
+          cycles: { type: "number" }, threshold: { type: "number" }, registerArtifacts: { type: "boolean" },
+          issueId: { type: "string" }, waitMs: commonOutputProps.waitMs, timeoutSeconds: { type: "number" },
+        },
+        required: ["projectId"],
+      },
+    },
+    {
+      name: TOOLS.landingPageExport,
+      displayName: "Landing Page: exportar código-fonte (ZIP estático, HTML único, projeto React/Astro, JSON)",
+      description:
+        "Exporta a landing page versionada como: ZIP estático autocontido (index.html + styles.css + app.js + assets-data.js + landing.json editável + assets + fontes OFL + runtime Three.js local quando 3D + README/NOTICE, sem CDN), HTML único autocontido, projeto-fonte React/Vite, projeto-fonte Astro ou JSON squadia.landing.v1. Registra o artefato no Artifact Manager/Artefatos e salva na Asset Library; o site estático funciona offline e independente da infraestrutura do SquadIA (formulários usam endpoint configurado/WhatsApp/fallback explícito).",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" }, format: { type: "string", enum: ["zip", "html", "react", "astro", "json"] },
+          filename: { type: "string" }, includeAssets: { type: "boolean", default: true },
+          saveToLibrary: { type: "boolean" }, registerArtifact: { type: "boolean" },
+          issueId: { type: "string" }, waitMs: commonOutputProps.waitMs, timeoutSeconds: { type: "number" },
+        },
+        required: ["projectId"],
+      },
+    },
+    {
+      name: TOOLS.landingPagePublish,
+      displayName: "Landing Page: publicar localmente ou em provedores opcionais (Cloudflare Pages, Vercel, Netlify, S3, servidor próprio)",
+      description:
+        "Publica a landing page versionada. O adaptador local (padrão) grava o site estático no servidor local do SquadIA, expõe URL loopback pública com CSP e ativa captação de leads (consentimento, honeypot, rate limit, UTMs, eventos, webhook/CRM/CDP, distribuição ao SDR) sem credenciais. Adaptadores externos opcionais (cloudflare_pages, vercel, netlify, s3 compatível/R2, custom_server) exigem autorização explícita (authorize=true) e credenciais via secret refs do Paperclip; credenciais nunca são retornadas em logs/resultados. Nenhum fornecedor é obrigatório.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" }, adapter: { type: "string", enum: ["local", "cloudflare_pages", "vercel", "netlify", "s3", "custom_server"] },
+          authorize: { type: "boolean", description: "Obrigatório true para publicar em provedor externo." },
+          siteName: { type: "string" }, branch: { type: "string" }, commitMessage: { type: "string" },
+          projectName: { type: "string" }, accountId: { type: "string" }, siteId: { type: "string" }, teamId: { type: "string" },
+          endpoint: { type: "string" }, bucket: { type: "string" }, region: { type: "string" }, prefix: { type: "string" }, publicBaseUrl: { type: "string" }, apiBaseUrl: { type: "string" },
+          tokenRef: { type: "string" }, accessKeyIdRef: { type: "string" }, secretAccessKeyRef: { type: "string" }, sessionTokenRef: { type: "string" }, webhookSecretRef: { type: "string" },
+          credentials: { type: "object", description: "Credenciais/refs opcionais (token, accessKeyId, secretAccessKey, sessionToken, webhookSecret e sufixo Ref)." },
+          issueId: { type: "string" }, waitMs: commonOutputProps.waitMs, timeoutSeconds: { type: "number" },
+        },
+        required: ["projectId"],
+      },
+    },
+    {
+      name: TOOLS.landingPageAbTest,
+      displayName: "Landing Page: criar e avaliar testes A/B (variantes, atribuição e estatística)",
+      description:
+        "Cria/gerencia testes A/B de landing page: define variante B com mudanças estruturadas (headline, CTA, paleta ou operações/instrução), distribui visitantes de forma determinística e persistente no runtime (a página envia variant no lead e nos eventos), gera preview por variante e avalia resultados reais fornecidos (teste z de duas proporções, confiança, lift e recomendação). Nunca inventa resultados ou declara vencedor sem dados/significância.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" }, action: { type: "string", enum: ["create", "evaluate", "list"], default: "create" },
+          testId: { type: "string" }, name: { type: "string" }, hypothesis: { type: "string" }, metric: { type: "string" },
+          variant: { type: "object", description: "Mudanças da variante B: headline, subheadline, eyebrow, primaryCta, palette{...}." },
+          changes: { type: "array", items: { type: "object" } }, instruction: { type: "string" },
+          results: { type: "array", items: { type: "object" }, description: "Resultados observados: [{variant:'a', visitors: 120, conversions: 14}, ...]." },
+          issueId: { type: "string" }, waitMs: commonOutputProps.waitMs, timeoutSeconds: { type: "number" },
+        },
+        required: ["projectId"],
+      },
+    },
+    {
+      name: TOOLS.landingPageAnalyzeReference,
+      displayName: "Landing Page: analisar referência visual (Awwwards/Framer/Webflow/Land-book etc.) sem copiar",
+      description:
+        "Analisa uma referência visual (imagem da biblioteca/fonte, descrição, plataforma e/ou HTML estático informado) para extrair princípios: paleta/contraste/saturação por pixels reais, dimensões, seções, tipografia, movimento e padrões de layout. Pode usar revisão multimodal quando configurada/autorizada. Retorna o que aprender e o que NÃO copiar (política de originalidade), direção recomendada e salva na Creative Memory como style-reference para orientar futuras landings. Não baixa URLs externas automaticamente.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          name: { type: "string" }, platform: { type: "string", enum: ["awwwards", "framer", "webflow", "land-book", "landbook", "custom", "reference"] },
+          sourceUrl: { type: "string", description: "URL apenas como metadado/atribuição; não é baixada automaticamente." },
+          description: { type: "string" }, traits: { type: "object", description: "Traços observados: palette[], typography, density, sections[], motion[], layoutPatterns[], mood." },
+          html: { type: "string", description: "HTML estático de referência (não executado; apenas análise estrutural)." },
+          assetId: { type: "string" }, source: sourceSchema,
+          clientId: { type: "string" }, campaignId: { type: "string" },
+          visualReview: { type: "boolean" }, authorizeSpend: { type: "boolean" }, visionProvider: { type: "string" },
+          issueId: { type: "string" }, waitMs: commonOutputProps.waitMs, timeoutSeconds: { type: "number" },
+        },
+      },
+    },
   ],
 };
 

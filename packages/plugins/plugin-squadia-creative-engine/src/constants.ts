@@ -140,4 +140,15 @@ export const TOOLS = {
   threeSceneRender: "creative_3d_scene_render",
   threeSceneExport: "creative_3d_scene_export",
   threeSceneValidate: "creative_3d_scene_validate",
+  // Landing Page Intelligence & Website Builder (fb28)
+  landingPageCreate: "creative_landing_page_create",
+  landingPageEdit: "creative_landing_page_edit",
+  landingPagePreview: "creative_landing_page_preview",
+  landingPageRender: "creative_landing_page_render",
+  landingPageAudit: "creative_landing_page_audit",
+  landingPageOptimize: "creative_landing_page_optimize",
+  landingPageExport: "creative_landing_page_export",
+  landingPagePublish: "creative_landing_page_publish",
+  landingPageAbTest: "creative_landing_page_ab_test",
+  landingPageAnalyzeReference: "creative_landing_page_analyze_reference",
 } as const;

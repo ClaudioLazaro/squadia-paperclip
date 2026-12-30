@@ -2534,4 +2534,418 @@ export function registerStudioRoutes(router: Router, db?: Db): void {
       sendError(res, err);
     }
   });
+  // -------------------------------------------------------------------------
+  // Landing Page Intelligence & Website Builder (fb28)
+  // -------------------------------------------------------------------------
+
+  const LANDING_PROJECT_SCHEMA = "squadia.landing.project.v1";
+  const LANDING_SCHEMA = "squadia.landing.v1";
+  const LANDING_PREVIEW_CSP = THREE_PREVIEW_CSP;
+  const LANDING_FONT_FILES = new Set([
+    "Inter-Regular.ttf", "Inter-SemiBold.ttf", "Inter-Bold.ttf", "Inter-ExtraBold.ttf",
+    "Poppins-Regular.ttf", "Poppins-SemiBold.ttf", "Poppins-Bold.ttf",
+    "DMSerifDisplay-Regular.ttf", "BebasNeue-Regular.ttf",
+  ]);
+
+  const resolveLandingFontsDir = async (): Promise<string | null> =>
+    firstExistingDir([
+      ...workspacePluginCandidates("assets", "fonts"),
+      ...workspacePluginCandidates("dist", "fonts"),
+      path.join(resolveCreativeDataDir(), "studio", "three", "fonts"),
+    ]);
+
+  const landingProjectSelect = async (database: Db, companyId: string, id: string): Promise<Record<string, unknown> | null> => {
+    const rows = await rowsOf(database, sql`
+      select id, company_id, client_id, campaign_id, name, kind, width, height, fps, duration_ms, version, status, document, thumbnail_artifact_id, created_by, created_at, updated_at
+      from ${sql.raw(T.projects)}
+      where id = ${id} and company_id = ${companyId} limit 1
+    `);
+    const row = rows[0];
+    if (!row) return null;
+    const meta = asRecord(asRecord(asRecord(row.document).metadata).landing);
+    if (meta.schema !== LANDING_PROJECT_SCHEMA && meta.landingSchema !== LANDING_SCHEMA) return null;
+    return row;
+  };
+
+  const landingProjectRoute = (
+    pathPattern: string,
+    kind: string,
+    toolName: string,
+    timeoutMs: number,
+    label: string,
+    pickParams: (body: Record<string, unknown>, companyId: string, projectId: string) => Record<string, unknown>,
+  ) => {
+    router.post(pathPattern, async (req: Request, res: Response) => {
+      await withDb(async (database) => {
+        const body = asRecord(req.body);
+        const companyId = requireCompany(body.companyId ?? req.query.companyId);
+        const id = requireUuid(req.params.id, "projectId");
+        const row = await landingProjectSelect(database, companyId, id);
+        if (!row) throw new SquadiaError(404, "Projeto de landing page não encontrado.");
+        const params = { companyId, projectId: id, ...pickParams(body, companyId, id) };
+        const jobId = await enqueueCreativeJob(database, { companyId, projectId: id, toolName, kind, params, timeoutMs, label });
+        res.status(202).json({ jobId, projectId: id, status: "queued", kind });
+      }, res);
+    });
+  };
+
+  router.post("/creative/landing/create", async (req: Request, res: Response) => {
+    await withDb(async (database) => {
+      const body = asRecord(req.body);
+      const companyId = requireCompany(body.companyId ?? req.query.companyId);
+      const clientId = asString(body.clientId).trim() || null;
+      const campaignId = asString(body.campaignId).trim() || null;
+      const prompt = (asString(body.prompt) || asString(body.objective) || asString(asRecord(body.brief).objective)).trim();
+      const name = asString(body.name).trim().slice(0, 160);
+      if (!prompt && !name && Object.keys(asRecord(body.brief)).length === 0) {
+        throw new SquadiaError(400, "Descreva o objetivo da página (prompt/brief) ou informe um nome.");
+      }
+      const referenceAnalysisIdRaw = asString(body.referenceAnalysisId).trim();
+      const referenceAnalysisId = referenceAnalysisIdRaw ? requireUuid(referenceAnalysisIdRaw, "referenceAnalysisId") : null;
+      const params: Record<string, unknown> = {
+        companyId,
+        ...(clientId ? { clientId } : {}),
+        ...(campaignId ? { campaignId } : {}),
+        archetype: asString(body.archetype) || asString(body.template) || undefined,
+        name: name || undefined,
+        prompt: prompt || undefined,
+        objective: asString(body.objective) || undefined,
+        brief: body.brief && typeof body.brief === "object" && !Array.isArray(body.brief) ? body.brief : undefined,
+        palette: body.palette && typeof body.palette === "object" && !Array.isArray(body.palette) ? body.palette : undefined,
+        fonts: body.fonts && typeof body.fonts === "object" && !Array.isArray(body.fonts) ? body.fonts : undefined,
+        assets: Array.isArray(body.assets) ? body.assets : undefined,
+        logoAssetId: asString(body.logoAssetId) || undefined,
+        heroAssetId: asString(body.heroAssetId) || undefined,
+        referenceAssetIds: Array.isArray(body.referenceAssetIds) ? body.referenceAssetIds : undefined,
+        referenceAnalysisId: referenceAnalysisId ?? undefined,
+        saveMemory: body.saveMemory !== false,
+      };
+      const jobId = await enqueueCreativeJob(database, {
+        companyId, toolName: "creative_landing_page_create", kind: "landing.create", params,
+        timeoutMs: 10 * 60_000, label: "Criando landing page na fila",
+      });
+      res.status(202).json({ jobId, status: "queued", kind: "landing.create" });
+    }, res);
+  });
+
+  router.post("/creative/landing/analyze-reference", async (req: Request, res: Response) => {
+    await withDb(async (database) => {
+      const body = asRecord(req.body);
+      const companyId = requireCompany(body.companyId ?? req.query.companyId);
+      const assetIdRaw = asString(body.assetId).trim();
+      const sourceRaw = body.source && typeof body.source === "object" && !Array.isArray(body.source) ? asRecord(body.source) : null;
+      if (!assetIdRaw && !sourceRaw && !asString(body.html) && Object.keys(asRecord(body.traits)).length === 0) {
+        throw new SquadiaError(400, "Informe assetId (biblioteca), source (anexo/artefato/arquivo/dataBase64), html ou traits da referência.");
+      }
+      const clientId = asString(body.clientId).trim() || null;
+      const campaignId = asString(body.campaignId).trim() || null;
+      const params: Record<string, unknown> = {
+        companyId,
+        ...(clientId ? { clientId } : {}),
+        ...(campaignId ? { campaignId } : {}),
+        assetId: assetIdRaw ? requireUuid(assetIdRaw, "assetId") : undefined,
+        source: sourceRaw ?? undefined,
+        name: asString(body.name) || undefined,
+        platform: asString(body.platform) || undefined,
+        sourceUrl: asString(body.sourceUrl) || undefined,
+        description: asString(body.description) || undefined,
+        traits: body.traits && typeof body.traits === "object" && !Array.isArray(body.traits) ? body.traits : undefined,
+        html: asString(body.html) || undefined,
+        visualReview: body.visualReview !== false,
+        authorizeSpend: body.authorizeSpend === true,
+        visionProvider: asString(body.visionProvider) || undefined,
+      };
+      const jobId = await enqueueCreativeJob(database, {
+        companyId, toolName: "creative_landing_page_analyze_reference", kind: "landing.analyze-reference", params,
+        timeoutMs: 10 * 60_000, label: "Analisando referência visual na fila",
+      });
+      res.status(202).json({ jobId, status: "queued", kind: "landing.analyze-reference" });
+    }, res);
+  });
+
+  router.get("/creative/landing/projects/:id", async (req: Request, res: Response) => {
+    await withDb(async (database) => {
+      const companyId = requireCompany(req.query.companyId ?? req.query.company_id);
+      const id = requireUuid(req.params.id, "projectId");
+      const row = await landingProjectSelect(database, companyId, id);
+      if (!row) throw new SquadiaError(404, "Projeto de landing page não encontrado.");
+      const meta = asRecord(asRecord(asRecord(row.document).metadata).landing);
+      const landingDoc = asRecord(meta.document);
+      const versions = await rowsOf(database, sql`
+        select id, project_id, company_id, version, sha256, summary, created_at from ${sql.raw(T.versions)}
+        where project_id = ${id} and company_id = ${companyId} order by version desc limit 60
+      `);
+      const includeDocuments = asString(req.query.includeVersionDocuments) === "1" || asString(req.query.includeVersionDocuments) === "true";
+      const versionList = [];
+      for (const v of versions) {
+        const summary = asRecord(v.summary);
+        versionList.push({
+          id: String(v.id),
+          version: Number(v.version),
+          sha256: String(v.sha256 ?? ""),
+          summary,
+          createdAt: v.created_at instanceof Date ? v.created_at.toISOString() : String(v.created_at),
+          ...(includeDocuments ? { document: summary.landingDocument ?? null } : {}),
+        });
+      }
+      const filesMeta = asRecord(meta.files);
+      res.json({
+        project: mapProject(row, false),
+        document: landingDoc,
+        landing: {
+          schema: meta.schema,
+          landingSchema: meta.landingSchema,
+          archetype: asRecord(landingDoc).archetype ?? null,
+          sourceHash: meta.sourceHash ?? null,
+          previewMode: meta.previewMode ?? null,
+          publication: asRecord(meta.publication),
+          lastAudit: asRecord(meta.lastAudit),
+          lastRender: asRecord(meta.lastRender),
+          files: Object.keys(filesMeta).length > 0 ? { "index.html": String(filesMeta["index.html"] ?? "").length, "styles.css": String(filesMeta["styles.css"] ?? "").length, "app.js": String(filesMeta["app.js"] ?? "").length } : null,
+        },
+        sourceHash: meta.sourceHash ?? null,
+        previewUrl: `/api/squadia/creative/landing/projects/${id}/view/${companyId}/index.html`,
+        editorUrl: `/studio?project=${id}&tab=landing`,
+        versions: versionList,
+      });
+    }, res);
+  });
+
+  router.get("/creative/landing/projects/:id/versions/:version", async (req: Request, res: Response) => {
+    await withDb(async (database) => {
+      const companyId = requireCompany(req.query.companyId);
+      const id = requireUuid(req.params.id, "projectId");
+      const versionNum = Number(req.params.version);
+      if (!Number.isFinite(versionNum) || versionNum < 1) throw new SquadiaError(400, "Versão inválida.");
+      const rows = await rowsOf(database, sql`
+        select id, version, sha256, summary, document, created_at from ${sql.raw(T.versions)}
+        where project_id = ${id} and company_id = ${companyId} and version = ${Math.round(versionNum)} limit 1
+      `);
+      const row = rows[0];
+      if (!row) throw new SquadiaError(404, "Versão da landing page não encontrada.");
+      const document = asRecord(row.document);
+      const meta = asRecord(asRecord(document.metadata).landing);
+      res.json({
+        id: String(row.id),
+        version: Number(row.version),
+        sha256: String(row.sha256 ?? ""),
+        createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
+        summary: asRecord(row.summary),
+        landing: asRecord(meta.document),
+        files: asRecord(meta.files),
+      });
+    }, res);
+  });
+
+  router.post("/creative/landing/projects/:id/edit", async (req: Request, res: Response) => {
+    await withDb(async (database) => {
+      const body = asRecord(req.body);
+      const companyId = requireCompany(body.companyId ?? req.query.companyId);
+      const id = requireUuid(req.params.id, "projectId");
+      if (!asString(body.instruction).trim() && !Array.isArray(body.operations) && asNumber(body.rollbackVersion) === undefined) {
+        throw new SquadiaError(400, "Informe instruction, operations ou rollbackVersion para editar.");
+      }
+      const row = await landingProjectSelect(database, companyId, id);
+      if (!row) throw new SquadiaError(404, "Projeto de landing page não encontrado.");
+      const params: Record<string, unknown> = {
+        companyId, projectId: id,
+        instruction: asString(body.instruction) || undefined,
+        operations: Array.isArray(body.operations) ? body.operations : undefined,
+        rollbackVersion: asNumber(body.rollbackVersion),
+        note: asString(body.note) || undefined,
+      };
+      const jobId = await enqueueCreativeJob(database, {
+        companyId, projectId: id, toolName: "creative_landing_page_edit", kind: "landing.edit", params,
+        timeoutMs: 10 * 60_000, label: "Editando landing page na fila",
+      });
+      res.status(202).json({ jobId, projectId: id, status: "queued", kind: "landing.edit" });
+    }, res);
+  });
+
+  landingProjectRoute("/creative/landing/projects/:id/preview", "landing.preview", "creative_landing_page_preview", 10 * 60_000, "Gerando preview da landing page", (body) => ({
+    viewport: asString(body.viewport) || undefined,
+  }));
+  landingProjectRoute("/creative/landing/projects/:id/render", "landing.render", "creative_landing_page_render", 20 * 60_000, "Renderizando landing page na fila", (body) => ({
+    viewports: Array.isArray(body.viewports) ? body.viewports : undefined,
+    formats: Array.isArray(body.formats) ? body.formats : undefined,
+    pdf: body.pdf === true,
+    saveToLibrary: body.saveToLibrary !== false,
+  }));
+  landingProjectRoute("/creative/landing/projects/:id/audit", "landing.audit", "creative_landing_page_audit", 20 * 60_000, "Auditando landing page na fila", (body) => ({
+    threshold: asNumber(body.threshold),
+    visualReview: body.visualReview !== false,
+    authorizeSpend: body.authorizeSpend === true,
+    visionProvider: asString(body.visionProvider) || undefined,
+    registerArtifacts: body.registerArtifacts !== false,
+  }));
+  landingProjectRoute("/creative/landing/projects/:id/optimize", "landing.optimize", "creative_landing_page_optimize", 30 * 60_000, "Otimizando landing page na fila", (body) => ({
+    cycles: asNumber(body.cycles),
+    threshold: asNumber(body.threshold),
+    instruction: asString(body.instruction) || undefined,
+    operations: Array.isArray(body.operations) ? body.operations : undefined,
+    registerArtifacts: body.registerArtifacts !== false,
+  }));
+  landingProjectRoute("/creative/landing/projects/:id/export", "landing.export", "creative_landing_page_export", 10 * 60_000, "Exportando landing page na fila", (body) => ({
+    format: asString(body.format) || "zip",
+    filename: asString(body.filename) || undefined,
+    saveToLibrary: body.saveToLibrary !== false,
+    registerArtifact: body.registerArtifact !== false,
+  }));
+  landingProjectRoute("/creative/landing/projects/:id/publish", "landing.publish", "creative_landing_page_publish", 15 * 60_000, "Publicando landing page na fila", (body) => ({
+    adapter: asString(body.adapter) || "local",
+    authorize: body.authorize === true,
+    siteName: asString(body.siteName) || undefined,
+    branch: asString(body.branch) || undefined,
+    teamId: asString(body.teamId) || undefined,
+    projectName: asString(body.projectName) || undefined,
+    accountId: asString(body.accountId) || undefined,
+    siteId: asString(body.siteId) || undefined,
+    endpoint: asString(body.endpoint) || undefined,
+    bucket: asString(body.bucket) || undefined,
+    region: asString(body.region) || undefined,
+    prefix: asString(body.prefix) || undefined,
+    apiBaseUrl: asString(body.apiBaseUrl) || undefined,
+    publicBaseUrl: asString(body.publicBaseUrl) || undefined,
+    commitMessage: asString(body.commitMessage) || undefined,
+    // Credentials are resolved from the host secret vault by reference. Raw values are accepted only for local/self-hosted adapters and never echoed back.
+    tokenRef: asString(body.tokenRef) || undefined,
+    accessKeyIdRef: asString(body.accessKeyIdRef) || undefined,
+    secretAccessKeyRef: asString(body.secretAccessKeyRef) || undefined,
+    sessionTokenRef: asString(body.sessionTokenRef) || undefined,
+    webhookSecretRef: asString(body.webhookSecretRef) || undefined,
+    ...(asString(body.token) ? { token: asString(body.token) } : {}),
+    ...(asString(body.accessKeyId) ? { accessKeyId: asString(body.accessKeyId) } : {}),
+    ...(asString(body.secretAccessKey) ? { secretAccessKey: asString(body.secretAccessKey) } : {}),
+  }));
+  landingProjectRoute("/creative/landing/projects/:id/ab-test", "landing.ab-test", "creative_landing_page_ab_test", 10 * 60_000, "Configurando teste A/B na fila", (body) => ({
+    action: asString(body.action) || undefined,
+    testId: asString(body.testId) || undefined,
+    name: asString(body.name) || undefined,
+    hypothesis: asString(body.hypothesis) || undefined,
+    metric: asString(body.metric) || undefined,
+    variant: body.variant && typeof body.variant === "object" && !Array.isArray(body.variant) ? body.variant : undefined,
+    changes: Array.isArray(body.changes) ? body.changes : undefined,
+    instruction: asString(body.instruction) || undefined,
+    results: Array.isArray(body.results) ? body.results : undefined,
+  }));
+
+  // CSP-strict preview for landing pages (assets injected server-side from the asset library).
+  router.get(/^\/creative\/landing\/projects\/([0-9a-f-]{36})\/view\/([0-9a-f-]{36})\/(.+)$/i, async (req: Request, res: Response) => {
+    try {
+      if (!db) throw new SquadiaError(503, "Banco de dados indisponível.");
+      const params = req.params as unknown as Record<string, string>;
+      const projectId = params["0"] ?? "";
+      const companyId = params["1"] ?? "";
+      let rel = params["2"] ?? "";
+      try { rel = decodeURIComponent(rel); } catch { /* keep raw */ }
+      rel = rel.replace(/^\/+/, "") || "index.html";
+      if (rel.includes("..") || rel.includes("\0") || rel.includes("\\")) throw new SquadiaError(400, "Caminho inválido.");
+      const securityHeaders: Record<string, string> = {
+        "Content-Security-Policy": LANDING_PREVIEW_CSP,
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "Cache-Control": "private, no-store",
+      };
+      const sendHeaders = () => { for (const [k, v] of Object.entries(securityHeaders)) res.setHeader(k, v); };
+
+      if (rel === "assets/vendor/three/squadia-three-runtime.min.js") {
+        const runtimePath = await resolveThreeRuntimePath();
+        if (!runtimePath) throw new SquadiaError(404, "Runtime local Three.js não encontrado.");
+        sendHeaders();
+        res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+        res.send(await readFile(runtimePath, "utf8"));
+        return;
+      }
+      if (rel.startsWith("assets/fonts/")) {
+        const file = path.basename(rel.slice("assets/fonts/".length));
+        if (!LANDING_FONT_FILES.has(file)) throw new SquadiaError(404, "Fonte não permitida.");
+        const fontsDir = await resolveLandingFontsDir();
+        if (!fontsDir) throw new SquadiaError(404, "Fontes locais não encontradas.");
+        const fontPath = path.resolve(fontsDir, file);
+        if (!fontPath.startsWith(path.resolve(fontsDir) + path.sep)) throw new SquadiaError(400, "Caminho inválido.");
+        const info = await stat(fontPath).catch(() => null);
+        if (!info?.isFile()) throw new SquadiaError(404, "Fonte não encontrada.");
+        sendHeaders();
+        res.setHeader("Content-Type", "font/ttf");
+        res.send(await readFile(fontPath));
+        return;
+      }
+
+      const rows = await rowsOf(db, sql`select id, company_id, client_id, campaign_id, document from ${sql.raw(T.projects)} where id = ${projectId} and company_id = ${companyId} limit 1`);
+      const project = rows[0];
+      if (!project) throw new SquadiaError(404, "Projeto de landing page não encontrado.");
+      const document = asRecord(project.document);
+      const meta = asRecord(asRecord(document.metadata).landing);
+      if (meta.schema !== LANDING_PROJECT_SCHEMA && meta.landingSchema !== LANDING_SCHEMA) throw new SquadiaError(400, "Projeto não é uma landing page.");
+      const landingDoc = asRecord(meta.document);
+      if (landingDoc.schema !== LANDING_SCHEMA) throw new SquadiaError(400, "Documento de landing page ausente ou inválido.");
+      const files = asRecord(meta.files);
+
+      if (rel === "index.html" || rel === "styles.css" || rel === "app.js") {
+        let content = asString(files[rel]);
+        if (!content) throw new SquadiaError(404, rel === "index.html" ? "Preview da landing page ainda não foi gerado." : "Arquivo de preview não encontrado.");
+        if (rel === "index.html") {
+          const assetsData: Record<string, { base64: string; contentType: string }> = {};
+          const refs = Array.isArray(landingDoc.assets) ? landingDoc.assets as Array<Record<string, unknown>> : [];
+          let totalBytes = 0;
+          for (const ref of refs) {
+            const assetPath = asString(ref.path);
+            const assetId = asString(ref.assetId);
+            if (!assetPath.startsWith("assets/") || assetPath.includes("..") || assetPath.includes("\0")) continue;
+            if (!assetId || !UUID_RE.test(assetId)) continue;
+            const assetRows = await rowsOf(db, sql`
+              select id, company_id, client_id, campaign_id, content_type, file_path, status from ${sql.raw(T.assets)}
+              where id = ${assetId} and company_id = ${companyId} limit 1
+            `);
+            const asset = assetRows[0];
+            if (!asset || asset.status === "archived") continue;
+            if (asset.client_id && String(asset.client_id) !== String(project.client_id ?? "")) continue;
+            if (asset.campaign_id && String(asset.campaign_id) !== String(project.campaign_id ?? "")) continue;
+            const filePath = String(asset.file_path ?? "");
+            const info = await stat(filePath).catch(() => null);
+            if (!info?.isFile() || info.size > 64 * 1024 * 1024) continue;
+            totalBytes += info.size;
+            if (totalBytes > 128 * 1024 * 1024) throw new SquadiaError(413, "Ativos da landing page excedem 128 MB no preview.");
+            const bytes = await readFile(filePath);
+            assetsData[assetPath] = { base64: bytes.toString("base64"), contentType: String(asset.content_type || ref.contentType || "application/octet-stream") };
+          }
+          content = content.replace("/*__SQUADIA_LANDING_ASSETS_JSON__*/{}", safeThreeJsonForScript(assetsData));
+        }
+        sendHeaders();
+        res.setHeader("Content-Type", rel === "index.html" ? "text/html; charset=utf-8" : rel === "styles.css" ? "text/css; charset=utf-8" : "application/javascript; charset=utf-8");
+        if (rel === "index.html" && typeof req.query.token === "string" && req.query.token.trim()) {
+          res.setHeader("Set-Cookie", `squadia_landing_preview=${encodeURIComponent(req.query.token.trim())}; Path=/api/squadia/creative/landing; HttpOnly; SameSite=Strict`);
+        }
+        res.send(content);
+        return;
+      }
+
+      const refs = Array.isArray(landingDoc.assets) ? landingDoc.assets as Array<Record<string, unknown>> : [];
+      const assetRef = refs.find((entry) => asString(entry.path) === rel);
+      if (assetRef && asString(assetRef.assetId)) {
+        const assetId = requireUuid(asString(assetRef.assetId), "assetId");
+        const assetRows = await rowsOf(db, sql`
+          select id, company_id, client_id, campaign_id, content_type, file_path, status from ${sql.raw(T.assets)}
+          where id = ${assetId} and company_id = ${companyId} limit 1
+        `);
+        const asset = assetRows[0];
+        if (!asset) throw new SquadiaError(404, "Ativo da landing page não encontrado.");
+        if (asset.status === "archived") throw new SquadiaError(410, "Ativo arquivado.");
+        if (asset.client_id && String(asset.client_id) !== String(project.client_id ?? "")) throw new SquadiaError(403, "Ativo pertence a outro cliente.");
+        if (asset.campaign_id && String(asset.campaign_id) !== String(project.campaign_id ?? "")) throw new SquadiaError(403, "Ativo pertence a outra campanha.");
+        const info = await stat(String(asset.file_path)).catch(() => null);
+        if (!info?.isFile()) throw new SquadiaError(404, "Arquivo do ativo não encontrado.");
+        sendHeaders();
+        res.setHeader("Content-Type", String(asset.content_type || assetRef.contentType || "application/octet-stream"));
+        await new Promise<void>((resolve, reject) => {
+          res.sendFile(path.resolve(String(asset.file_path)), { dotfiles: "allow" }, (err) => (err ? reject(err) : resolve()));
+        });
+        return;
+      }
+      throw new SquadiaError(404, "Arquivo não encontrado no preview da landing page.");
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
 }
