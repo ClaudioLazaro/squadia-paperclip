@@ -592,6 +592,22 @@ async function resolveHyperframesGsapPath(): Promise<string | null> {
   return null;
 }
 
+async function resolveHyperframesCoreRuntimePath(): Promise<string | null> {
+  const base = path.join(resolveCreativeDataDir(), "components", "hyperframes");
+  const dirs = await readdir(base, { withFileTypes: true }).catch(() => []);
+  for (const dir of dirs.filter((d) => d.isDirectory()).sort((a, b) => b.name.localeCompare(a.name))) {
+    const candidates = [
+      path.join(base, dir.name, "node_modules", "@hyperframes", "core", "dist", "hyperframe.runtime.iife.js"),
+      path.join(base, dir.name, "node_modules", "@hyperframes", "player", "dist", "hyperframe.runtime.iife.js"),
+    ];
+    for (const candidate of candidates) {
+      const info = await stat(candidate).catch(() => null);
+      if (info?.isFile()) return candidate;
+    }
+  }
+  return null;
+}
+
 export function registerStudioRoutes(router: Router, db?: Db): void {
   const withDb = async (handler: (database: Db) => Promise<void>, res: Response): Promise<void> => {
     if (!db) {
@@ -2003,10 +2019,43 @@ export function registerStudioRoutes(router: Router, db?: Db): void {
         res.send(content);
         return;
       }
+      if (rel === "assets/vendor/hyperframe.runtime.iife.js") {
+        const runtimePath = await resolveHyperframesCoreRuntimePath();
+        if (!runtimePath) throw new SquadiaError(404, "Runtime local do HyperFrames não encontrado.");
+        const content = await readFile(runtimePath, "utf8");
+        for (const [k, v] of Object.entries(securityHeaders)) res.setHeader(k, v);
+        res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+        res.send(content);
+        return;
+      }
       if (typeof files[rel] === "string") {
-        const content = files[rel]!;
+        let content = files[rel] as string;
         const ext = path.extname(rel).toLowerCase();
         const contentType = ext === ".html" || ext === ".htm" ? "text/html; charset=utf-8" : ext === ".css" ? "text/css; charset=utf-8" : ext === ".js" || ext === ".mjs" ? "application/javascript; charset=utf-8" : ext === ".json" ? "application/json; charset=utf-8" : ext === ".svg" ? "image/svg+xml" : "text/plain; charset=utf-8";
+        if ((ext === ".html" || ext === ".htm") && rel === "index.html") {
+          // Embedded preview runs under strict CSP (connect-src 'none', offline).
+          // The HyperFrames runtime mounts sub-compositions via fetch(); inject a
+          // tiny in-memory fetch shim backed by the project's own text files so
+          // no network request is ever made. Older projects also get the local
+          // runtime script tag they were created without.
+          const inlineFiles: Record<string, string> = {};
+          for (const [fileRel, fileContent] of Object.entries(files)) {
+            if (typeof fileContent === "string") inlineFiles[fileRel] = fileContent;
+          }
+          const safeFilesJson = JSON.stringify(inlineFiles).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026");
+          const fetchShim = `<script data-hf-preview-files="1">(function(){try{var F=${safeFilesJson};var B=new URL("./",location.href).pathname;var O=window.fetch?window.fetch.bind(window):null;window.fetch=function(input,init){try{var u=new URL(typeof input==="string"?input:(input&&input.url)||"",location.href);if(u.origin===location.origin&&u.pathname.indexOf(B)===0){var r=decodeURIComponent(u.pathname.slice(B.length));if(Object.prototype.hasOwnProperty.call(F,r)){var t=r.slice(-5).toLowerCase()===".html"?"text/html; charset=utf-8":r.slice(-4).toLowerCase()===".css"?"text/css; charset=utf-8":r.slice(-3).toLowerCase()===".js"||r.slice(-4).toLowerCase()===".mjs"?"application/javascript; charset=utf-8":r.slice(-5).toLowerCase()===".json"?"application/json; charset=utf-8":"text/plain; charset=utf-8";return Promise.resolve(new Response(F[r],{status:200,headers:{"content-type":t}}));}return Promise.resolve(new Response("",{status:404,headers:{"content-type":"text/plain"}}));}}catch(e){}return O?O(input,init):Promise.reject(new Error("fetch indisponível"));};}catch(e){}})();</script>`;
+          if (/<head[^>]*>/i.test(content)) {
+            content = content.replace(/<head[^>]*>/i, (m) => `${m}\n${fetchShim}`);
+          } else {
+            content = `${fetchShim}\n${content}`;
+          }
+          if (!content.includes("hyperframe.runtime.iife.js")) {
+            const runtimeTag = `<script data-hyperframes-runtime="1" src="assets/vendor/hyperframe.runtime.iife.js"></script>`;
+            content = /<\/head\s*>/i.test(content)
+              ? content.replace(/<\/head\s*>/i, `${runtimeTag}\n</head>`)
+              : `${runtimeTag}\n${content}`;
+          }
+        }
         for (const [k, v] of Object.entries(securityHeaders)) res.setHeader(k, v);
         res.setHeader("Content-Type", contentType);
         if ((ext === ".html" || ext === ".htm") && typeof req.query.token === "string" && req.query.token.trim()) {

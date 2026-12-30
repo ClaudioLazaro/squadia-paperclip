@@ -140,6 +140,7 @@ export function HyperFramesStudio({ companyId, clientId, campaignId, referenceAn
   const [renderQuality, setRenderQuality] = useState("standard");
   const [renderResolution, setRenderResolution] = useState("");
   const [renderResult, setRenderResult] = useState<Record<string, unknown> | null>(null);
+  const [renderedVideoUrl, setRenderedVideoUrl] = useState("");
   const [validationResult, setValidationResult] = useState<Record<string, unknown> | null>(null);
   const [exportResult, setExportResult] = useState<Record<string, unknown> | null>(null);
   const [snapshots, setSnapshots] = useState<Array<{ timeSeconds?: number | null; artifact?: Record<string, unknown> }>>([]);
@@ -196,7 +197,7 @@ export function HyperFramesStudio({ companyId, clientId, campaignId, referenceAn
     }
   }, [companyId, clientId, campaignId]);
 
-  const loadProject = useCallback(async (projectId: string) => {
+  const loadProject = useCallback(async (projectId: string, options?: { preserveResults?: boolean }) => {
     if (!companyId) return;
     try {
       const response = await creativeStudioApi.getProject(companyId, projectId) as unknown as HfProjectPayload;
@@ -212,11 +213,13 @@ export function HyperFramesStudio({ companyId, clientId, campaignId, referenceAn
       setTimelineClips(clips);
       setSelectedClipId((current) => current || asString(clips[0]?.id));
       setEditTarget((current) => current || "role:headline");
-      setEditResult(null);
-      setValidationResult(null);
-      setRenderResult(null);
-      setExportResult(null);
-      setSnapshots([]);
+      if (!options?.preserveResults) {
+        setEditResult(null);
+        setValidationResult(null);
+        setRenderResult(null);
+        setExportResult(null);
+        setSnapshots([]);
+      }
     } catch (err) {
       showNotice("err", err instanceof Error ? err.message : String(err));
     }
@@ -362,9 +365,9 @@ export function HyperFramesStudio({ companyId, clientId, campaignId, referenceAn
       });
       pollJob(response.jobId, tr("Aplicando edição incremental no HTML via SDK"), async (finished) => {
         const result = asRecord(finished.result);
-        setEditResult(result);
         setEditInstruction("");
         await loadProject(activeProject.project.id);
+        setEditResult(result);
         await loadProjectsWithHf();
         const warnings = Array.isArray(result.warnings) ? result.warnings.length : 0;
         showNotice(warnings > 0 ? "err" : "ok", warnings > 0 ? tr("Edição aplicada com avisos: {n}", { n: warnings }) : tr("Edição incremental aplicada e nova versão criada."));
@@ -412,8 +415,8 @@ export function HyperFramesStudio({ companyId, clientId, campaignId, referenceAn
       });
       pollJob(response.jobId, tr("Renderizando com HyperFrames (Chromium + FFmpeg)"), async (finished) => {
         const result = asRecord(finished.result);
+        await loadProject(activeProject.project.id, { preserveResults: true });
         setRenderResult(result);
-        await loadProject(activeProject.project.id);
         await loadProjectsWithHf();
         showNotice("ok", tr("Vídeo HyperFrames renderizado e registrado no Artifact Manager."));
       });
@@ -480,7 +483,8 @@ export function HyperFramesStudio({ companyId, clientId, campaignId, referenceAn
   const projectWidth = asNum(hfDoc.width) ?? activeProject?.project.width ?? 1920;
   const projectHeight = asNum(hfDoc.height) ?? activeProject?.project.height ?? 1080;
   const previewPath = activeProject && companyId ? `/api/squadia/creative/hyperframes/projects/${encodeURIComponent(activeProject.project.id)}/view/${encodeURIComponent(companyId)}/index.html` : "";
-  const previewSrc = previewPath ? `${sourceUrl(previewPath)}&v=${encodeURIComponent(`${activeProject?.project.version ?? 0}-${sourceHash}`)}` : "";
+  const previewBase = previewPath ? sourceUrl(previewPath) : "";
+  const previewSrc = previewBase ? `${previewBase}${previewBase.includes("?") ? "&" : "?"}v=${encodeURIComponent(`${activeProject?.project.version ?? 0}-${sourceHash}`)}` : "";
   const installedRegistry = useMemo<string[]>(() => {
     const items = Array.isArray(componentMeta.registryItems) ? componentMeta.registryItems as Array<Record<string, unknown>> : [];
     return items.map((i) => asString(i.name)).filter(Boolean);
@@ -497,6 +501,25 @@ export function HyperFramesStudio({ companyId, clientId, campaignId, referenceAn
   const editChanged = editResult && Array.isArray(editResult.changed) ? editResult.changed.map(String) : [];
   const editPreserved = editResult && Array.isArray(editResult.preserved) ? editResult.preserved.map(String) : [];
   const consistency = asRecord(renderResult?.previewConsistency);
+  const renderArtifactId = asString(renderArtifact.id);
+  const renderFormatValue = asString(renderResult?.format).toLowerCase();
+  useEffect(() => {
+    if (!companyId || !renderResult || !renderArtifactId || !["mp4", "webm", "mov"].includes(renderFormatValue)) {
+      setRenderedVideoUrl("");
+      return;
+    }
+    let cancelled = false;
+    let objectUrl = "";
+    void creativeStudioApi.fetchArtifactBlob(companyId, renderArtifactId).then((blob) => {
+      if (cancelled) return;
+      objectUrl = URL.createObjectURL(blob);
+      setRenderedVideoUrl(objectUrl);
+    }).catch(() => undefined);
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [companyId, renderArtifactId, renderFormatValue, renderResult]);
 
   if (!companyId) return null;
 
@@ -691,6 +714,7 @@ export function HyperFramesStudio({ companyId, clientId, campaignId, referenceAn
                         {createElement("hyperframes-player" as never, {
                           key: `${activeProject.project.id}-${activeProject.project.version}-${sourceHash}`,
                           src: previewSrc,
+                          "runtime-src": "/hyperframe.runtime.iife.js",
                           width: projectWidth,
                           height: projectHeight,
                           controls: true,
@@ -819,6 +843,14 @@ export function HyperFramesStudio({ companyId, clientId, campaignId, referenceAn
                             <div className={cn("mt-1", consistency.passed === true ? "text-emerald-500" : "text-amber-500")}>
                               {tr("Consistência preview × render")}: {String(consistency.similarityPct ?? "—")}% (limiar {String(consistency.thresholdPct ?? 85)}%)
                             </div>
+                          )}
+                          {renderedVideoUrl && (
+                            <video
+                              controls
+                              playsInline
+                              src={renderedVideoUrl}
+                              className="mt-2 w-full rounded-lg border border-border bg-black"
+                            />
                           )}
                           {asString(renderArtifact.id) && (
                             <Button size="sm" variant="outline" className="mt-2" onClick={() => void downloadArtifact(asString(renderArtifact.id), asString(renderResult.filename))} disabled={downloadingArtifactId === asString(renderArtifact.id)}>
