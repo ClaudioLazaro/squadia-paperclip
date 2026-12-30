@@ -1536,6 +1536,88 @@ export function registerStudioRoutes(router: Router, db?: Db): void {
   });
 
   // -------------------------------------------------------------------------
+  // Artifact thumbnails (compact top-fold previews for Artifacts cards)
+  // -------------------------------------------------------------------------
+
+  const artifactThumbnailCache = new Map<string, { body: Buffer; contentType: string }>();
+  let artifactThumbnailSlots = 2;
+  const artifactThumbnailWaiters: Array<() => void> = [];
+
+  const acquireArtifactThumbnailSlot = async (): Promise<() => void> => {
+    if (artifactThumbnailSlots > 0) {
+      artifactThumbnailSlots -= 1;
+    } else {
+      await new Promise<void>((resolve) => artifactThumbnailWaiters.push(resolve));
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const next = artifactThumbnailWaiters.shift();
+      if (next) next();
+      else artifactThumbnailSlots += 1;
+    };
+  };
+
+  router.get("/creative/artifacts/:id/thumbnail", async (req: Request, res: Response) => {
+    await withDb(async (database) => {
+      const companyId = requireCompany(req.query.companyId);
+      const artifactId = requireUuid(req.params.id, "artifactId");
+      const size = Math.round(clamp(req.query.size, 160, 1280, 640));
+      const cacheKey = `${companyId}:${artifactId}:${size}`;
+      const cached = artifactThumbnailCache.get(cacheKey);
+      if (cached) {
+        res.setHeader("Content-Type", cached.contentType);
+        res.setHeader("Cache-Control", "private, max-age=300");
+        res.end(cached.body);
+        return;
+      }
+      const rows = await rowsOf(database, sql`
+        select file_path, content_type, filename from ${sql.raw(T.artifacts)}
+        where id = ${artifactId} and company_id = ${companyId} limit 1
+      `);
+      if (!rows[0]) throw new SquadiaError(404, "Artefato não encontrado.");
+      const contentType = String(rows[0].content_type || "").toLowerCase();
+      if (!contentType.startsWith("image/")) {
+        throw new SquadiaError(415, "Miniatura disponível apenas para artefatos de imagem.");
+      }
+      const filePath = path.resolve(String(rows[0].file_path || ""));
+      const [info, bytes] = await Promise.all([
+        stat(filePath).catch(() => null),
+        readFile(filePath).catch(() => null),
+      ]);
+      if (!info || !info.isFile() || !bytes) {
+        throw new SquadiaError(404, "Arquivo não encontrado no armazenamento local.");
+      }
+      let body: Buffer;
+      const releaseSlot = await acquireArtifactThumbnailSlot();
+      try {
+        const source = sharp(bytes, { limitInputPixels: 40_000_000 });
+        const meta = await source.metadata();
+        const width = meta.width ?? 0;
+        const height = meta.height ?? 0;
+        const cropHeight = width > 0 && height > 0 ? Math.min(height, Math.max(1, Math.round(width * 0.75))) : 0;
+        const pipeline = cropHeight > 0 && cropHeight < height
+          ? sharp(bytes, { limitInputPixels: 40_000_000 }).extract({ left: 0, top: 0, width, height: cropHeight })
+          : sharp(bytes, { limitInputPixels: 40_000_000 });
+        body = await pipeline.resize({ width: size, withoutEnlargement: true }).webp({ quality: 80 }).toBuffer();
+      } catch {
+        throw new SquadiaError(415, "Não foi possível gerar a miniatura deste artefato.");
+      } finally {
+        releaseSlot();
+      }
+      if (artifactThumbnailCache.size >= 64) {
+        const oldest = artifactThumbnailCache.keys().next().value;
+        if (oldest !== undefined) artifactThumbnailCache.delete(oldest);
+      }
+      artifactThumbnailCache.set(cacheKey, { body, contentType: "image/webp" });
+      res.setHeader("Content-Type", "image/webp");
+      res.setHeader("Cache-Control", "private, max-age=300");
+      res.end(body);
+    }, res);
+  });
+
+  // -------------------------------------------------------------------------
   // Artifact content streaming (renders / pipeline deliveries)
   // -------------------------------------------------------------------------
 

@@ -366,7 +366,7 @@ export function Artifacts() {
             graphic={<ArtifactEmptyGraphic kind="link" />}
           />
         ) : (
-          <LandingPagesArtifactsView projects={landingProjects} layout={layout} />
+          <LandingPagesArtifactsView companyId={selectedCompanyId} projects={landingProjects} layout={layout} />
         )
       ) : artifactsView.kind === "loading" || artifactsView.kind === "reconnecting" ? (
         <PageSkeleton variant="list" />

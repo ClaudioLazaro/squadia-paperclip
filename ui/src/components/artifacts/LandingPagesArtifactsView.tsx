@@ -1,9 +1,9 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { AlertCircle, ExternalLink, LayoutTemplate } from "lucide-react";
 import { Link } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import { openUrlInDefaultBrowser } from "@/lib/open-external";
-import { getSquadiaSessionToken, type CreativeLandingSummary } from "@/api/squadia";
+import { creativeStudioApi, getSquadiaSessionToken, type CreativeLandingSummary } from "@/api/squadia";
 import { useSquadiaText, type SquadiaTextFn } from "@/i18n/squadia-text";
 import type { ArtifactsLayout } from "@/components/artifacts/ArtifactsToolbar";
 import {
@@ -18,6 +18,48 @@ import {
 const PILL_CLASS =
   "artifact-pill pointer-events-auto relative z-10 inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-normal leading-4 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring";
 
+const landingThumbnailCache = new Map<string, Promise<string>>();
+
+function loadLandingThumbnail(companyId: string, artifactId: string): Promise<string> {
+  const key = `${companyId}:${artifactId}`;
+  const existing = landingThumbnailCache.get(key);
+  if (existing) return existing;
+  const pending = creativeStudioApi
+    .fetchArtifactThumbnailBlob(companyId, artifactId, 640)
+    .then((blob) => URL.createObjectURL(blob))
+    .catch((err) => {
+      landingThumbnailCache.delete(key);
+      throw err;
+    });
+  landingThumbnailCache.set(key, pending);
+  return pending;
+}
+
+function useLandingThumbnails(
+  companyId: string,
+  projects: CreativeLandingSummary[],
+): Record<string, string> {
+  const [thumbnails, setThumbnails] = useState<Record<string, string>>({});
+  useEffect(() => {
+    let active = true;
+    for (const project of projects) {
+      if (!project.thumbnailArtifactId) continue;
+      loadLandingThumbnail(companyId, project.thumbnailArtifactId)
+        .then((url) => {
+          if (!active) return;
+          setThumbnails((prev) => (prev[project.id] === url ? prev : { ...prev, [project.id]: url }));
+        })
+        .catch(() => {
+          // Keep the named paper fallback when a thumbnail is unavailable.
+        });
+    }
+    return () => {
+      active = false;
+    };
+  }, [companyId, projects]);
+  return thumbnails;
+}
+
 function previewUrlFor(project: CreativeLandingSummary): string {
   if (!project.previewUrl) return "";
   const token = getSquadiaSessionToken();
@@ -30,10 +72,19 @@ function landingOpenTarget(project: CreativeLandingSummary): string {
   return project.openUrl || previewUrlFor(project);
 }
 
-function landingSubject(project: CreativeLandingSummary): ArtifactSubject {
+function landingSubject(project: CreativeLandingSummary, thumbnailUrl?: string): ArtifactSubject {
+  if (thumbnailUrl) {
+    return {
+      kind: "image",
+      title: project.name,
+      thumbnailUrl,
+      updatedAt: project.updatedAt,
+    };
+  }
   return {
-    kind: "link",
+    kind: "document",
     title: project.name,
+    hasText: true,
     updatedAt: project.updatedAt,
   };
 }
@@ -144,10 +195,12 @@ function LandingTileCaption({
 
 function LandingListRow({
   project,
+  thumbnailUrl,
   onOpen,
   tr,
 }: {
   project: CreativeLandingSummary;
+  thumbnailUrl?: string;
   onOpen: () => void;
   tr: SquadiaTextFn;
 }) {
@@ -164,7 +217,7 @@ function LandingListRow({
   return (
     <li className="relative">
       <ArtifactRow
-        subject={{ ...landingSubject(project), sizeLabel: facts }}
+        subject={{ ...landingSubject(project, thumbnailUrl), sizeLabel: facts }}
         onClick={onOpen}
         smallIcon
         className="rounded-none border-b border-(--task-row-rule-color) bg-transparent pl-8 hover:bg-accent/50"
@@ -199,13 +252,16 @@ function LandingListRow({
 }
 
 export function LandingPagesArtifactsView({
+  companyId,
   projects,
   layout,
 }: {
+  companyId: string;
   projects: CreativeLandingSummary[];
   layout: ArtifactsLayout;
 }) {
   const tr = useSquadiaText();
+  const thumbnails = useLandingThumbnails(companyId, projects);
   const [openError, setOpenError] = useState<string | null>(null);
 
   const handleOpen = useCallback(
@@ -235,6 +291,7 @@ export function LandingPagesArtifactsView({
             <LandingListRow
               key={project.id}
               project={project}
+              thumbnailUrl={thumbnails[project.id]}
               onOpen={() => void handleOpen(project)}
               tr={tr}
             />
@@ -257,7 +314,7 @@ export function LandingPagesArtifactsView({
                 />
               }
             >
-              <ArtifactFront subject={landingSubject(project)} />
+              <ArtifactFront subject={landingSubject(project, thumbnails[project.id])} />
             </ArtifactTile>
           ))}
         </ArtifactTileGrid>

@@ -1080,6 +1080,8 @@ export const creativeStudioApi = {
     squadiaFetchBlob(`/creative/assets/${encodeURIComponent(assetId)}/content${queryString({ companyId })}`),
   fetchArtifactBlob: (companyId: string, artifactId: string) =>
     squadiaFetchBlob(`/creative/artifacts/${encodeURIComponent(artifactId)}/content${queryString({ companyId })}`),
+  fetchArtifactThumbnailBlob: (companyId: string, artifactId: string, size = 640) =>
+    squadiaFetchBlob(`/creative/artifacts/${encodeURIComponent(artifactId)}/thumbnail${queryString({ companyId, size })}`),
   listRuns: (companyId: string, filters: Record<string, string | number | undefined> = {}) =>
     squadiaRequest<{ runs: CreativeProductionRun[] }>(
       "GET",
