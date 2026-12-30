@@ -16,7 +16,10 @@ export const SQUADIA_DEFAULT_AGENT_ICON = "/brands/squadia/app-icon.svg";
 
 const SQUADIA_AGENT_ICONS: ReadonlyArray<readonly [RegExp, string]> = [
   [/landing\s*page|lead\s*page|p[aá]ginas?\s+de\s+landing/i, "engenharia"],
+  [/dev|automa[cç][oõ]es|automa[cç][aã]o/i, "engenharia"],
   [/engenharia|engenheir|developer|desenvolvedor|frontend|front-end/i, "engenharia"],
+  [/copywriter|copy\s*lead/i, "copywriting"],
+  [/social\s*media/i, "trafego"],
   [/diretor\s+criativo|copywriting/i, "copywriting"],
   [/pesquisador|pesquisa|analista\s+de\s+mercado|dados/i, "dados"],
   [/head\s+de\s+aquisi|aquisi|tr[aá]fego|marketing/i, "trafego"],

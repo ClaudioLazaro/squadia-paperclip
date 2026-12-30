@@ -103,6 +103,9 @@ it("uses the SquadIA brand kit tile for agency specialists and as default for ev
     <AgentAvatar name="Diretor Criativo" size={24} />
     <AgentAvatar name="Pesquisador / Analista de Mercado" size={24} />
     <AgentAvatar name="Landing Page Agent" size={24} />
+    <AgentAvatar name="Copywriter / Copy Lead" size={24} />
+    <AgentAvatar name="Social Media" size={24} />
+    <AgentAvatar name="Dev / Automações" size={24} />
     <AgentAvatar agent={{ id: "agent", name: "Agente novo", appearance: genericAppearance }} size={24} />
   </>);
   const images = container.querySelectorAll("img");
@@ -110,6 +113,9 @@ it("uses the SquadIA brand kit tile for agency specialists and as default for ev
     "/brands/squadia/agents/orquestrador.svg",
     "/brands/squadia/agents/copywriting.svg",
     "/brands/squadia/agents/dados.svg",
+    "/brands/squadia/agents/engenharia.svg",
+    "/brands/squadia/agents/copywriting.svg",
+    "/brands/squadia/agents/trafego.svg",
     "/brands/squadia/agents/engenharia.svg",
     "/brands/squadia/app-icon.svg",
   ]);

@@ -17,6 +17,7 @@ import {
 import { useCompany } from "@/context/CompanyContext";
 import { useNavigate } from "@/lib/router";
 import { EMPTY_CONTEXT, type AgencyTab } from "./constants";
+import { findAgentByTarget, type RoutingAgent } from "./agent-routing";
 
 export type OAuthKind = "google_ads" | "ga4" | "meta";
 
@@ -538,19 +539,25 @@ export function useSquadia() {
     }
   }, [flash]);
 
-  async function handleDispatchPlaybook(title: string, description: string, agentRole: string, stay = false) {
+  async function loadRoutingAgents(): Promise<RoutingAgent[]> {
+    if (!selectedCompanyId) return [];
+    const agents = await api
+      .get<RoutingAgent[]>(`/companies/${selectedCompanyId}/agents`)
+      .catch(() => []);
+    return Array.isArray(agents) ? agents : [];
+  }
+
+  async function handleDispatchPlaybook(title: string, description: string, agentTarget: string, stay = false) {
     if (!selectedCompanyId) {
       flash("err", "Nenhuma empresa selecionada ainda.");
       return;
     }
     try {
-      const agents = await api
-        .get<Array<{ id: string; role: string }>>(`/companies/${selectedCompanyId}/agents`)
-        .catch(() => []);
-      const found = agents.find((a) => a.role === agentRole);
+      const agents = await loadRoutingAgents();
+      const found = findAgentByTarget(agents, agentTarget);
       if (!found)
         throw new Error(
-          "Especialista indisponível. Confira a equipe em Minha agência antes de tentar novamente.",
+          `Especialista "${agentTarget}" indisponível. Confira a equipe em Minha agência antes de tentar novamente.`,
         );
 
       const created = await api.post<{ id: string; identifier?: string }>(
@@ -568,6 +575,17 @@ export function useSquadia() {
     } catch (err) {
       flash("err", errorMessage(err));
     }
+  }
+
+  async function openAgentChat(agentTarget: string) {
+    const agents = await loadRoutingAgents();
+    const found = findAgentByTarget(agents, agentTarget);
+    const ref = found?.urlKey || found?.id;
+    if (ref) {
+      navigate(`/chats/${encodeURIComponent(ref)}`);
+      return;
+    }
+    navigate("/chats");
   }
 
   function applyWhatsAppPreset(preset: "boas-vindas" | "d1" | "d3" | "d7") {
@@ -678,6 +696,7 @@ export function useSquadia() {
     handleStartOAuth,
     refreshState: () => loadState(false),
     handleDispatchPlaybook,
+    openAgentChat,
   };
 }
 

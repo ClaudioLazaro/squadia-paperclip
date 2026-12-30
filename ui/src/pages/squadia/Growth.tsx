@@ -450,7 +450,7 @@ export function Results({ squadia: s, compact }: Props) {
                                 totals,
                                 rows: rows.slice(0, 20),
                               }),
-                            "cmo",
+                            "Head de Aquisição",
                           )
                         }
                       >
@@ -719,7 +719,7 @@ export function Journey({ squadia: s }: Props) {
                         "Plano e materiais · " + plan.name,
                         "Prepare diagnóstico, estratégia, duas imagens, textos, página rastreável e plano de mensuração. Delegue à equipe. Não publique nem altere gastos. Dados do cliente: " +
                           brief,
-                        "ceo",
+                        "CEO / Estrategista",
                         true,
                       );
                       if (issue) change({ issue });

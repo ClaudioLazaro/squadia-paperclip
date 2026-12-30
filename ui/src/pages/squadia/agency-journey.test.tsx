@@ -3,7 +3,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { Wizard } from "./Wizard";
 import { Results, Journey } from "./Growth";
 import { WhatsAppTab } from "./WhatsAppTab";
-import { EMPTY_CONTEXT } from "./constants";
+import { EMPTY_CONTEXT, QUICK_PLAYBOOKS, SPECIALISTS } from "./constants";
+import { TodayTab } from "./TodayTab";
 import type { SquadiaController } from "./useSquadia";
 
 vi.mock("@/i18n/squadia-text", () => ({ useSquadiaText: () => (text: string) => text }));
@@ -65,5 +66,30 @@ describe("SquadIA agency journeys", () => {
     const html = renderToStaticMarkup(<WhatsAppTab squadia={fixture({ leadError: true })} />);
     expect(html).toContain("Tentar novamente");
     expect(html).not.toContain("Adicione o primeiro contato");
+  });
+  it("lists the full ten-agent team and routes every playbook to an existing specialist name", () => {
+    expect(SPECIALISTS).toHaveLength(10);
+    const agentNames = SPECIALISTS.map((specialist) => specialist.agentName);
+    expect(agentNames).toEqual(expect.arrayContaining([
+      "Copywriter / Copy Lead",
+      "Diretor Criativo",
+      "Landing Page Agent",
+      "Head de Aquisição",
+      "Social Media",
+      "Dev / Automações",
+    ]));
+    for (const playbook of QUICK_PLAYBOOKS) {
+      expect(agentNames).toContain(playbook.agentName);
+    }
+    const html = renderToStaticMarkup(
+      <TodayTab squadia={fixture({ openAgentChat: vi.fn(), handleDispatchPlaybook: vi.fn() })} />,
+    );
+    expect(html).toContain("Copywriter / Copy Lead");
+    expect(html).toContain("Landing Page Agent");
+    expect(html).toContain("Social Media");
+    expect(html).toContain("Dev / Automações");
+    expect(html).toContain("Copy de Oferta");
+    expect(html).toContain("Calendário Social Media");
+    expect(html).toContain("Automação / Integração");
   });
 });

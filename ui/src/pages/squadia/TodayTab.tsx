@@ -9,7 +9,7 @@ export function TodayTab({ squadia, reportsOnly }: { squadia: SquadiaController;
   const tr = useSquadiaText();
   const [chosen, choose] = useState("");
   const [sending, wait] = useState(false);
-  const { navigate, reports, generatingReport, handleGenerateReport, handleDispatchPlaybook } = squadia;
+  const { navigate, openAgentChat, reports, generatingReport, handleGenerateReport, handleDispatchPlaybook } = squadia;
   return (
     <div className="space-y-6">
       {!reportsOnly && (
@@ -32,7 +32,7 @@ export function TodayTab({ squadia, reportsOnly }: { squadia: SquadiaController;
                     <p className="text-xs text-muted-foreground">{tr(sp.desc)}</p>
                   </div>
                   <div className="flex gap-2">
-                    <Button variant="outline" size="sm" className="flex-1" onClick={() => navigate("/chats")}>
+                    <Button variant="outline" size="sm" className="flex-1" onClick={() => void openAgentChat(sp.agentName)}>
                       {tr("Chat")}
                     </Button>
                     <Button
@@ -53,7 +53,7 @@ export function TodayTab({ squadia, reportsOnly }: { squadia: SquadiaController;
                         if (!request) return;
                         wait(true);
                         try {
-                          await handleDispatchPlaybook(request.slice(0, 100), request, sp.role);
+                          await handleDispatchPlaybook(request.slice(0, 100), request, sp.agentName);
                         } finally {
                           wait(false);
                         }
@@ -88,7 +88,7 @@ export function TodayTab({ squadia, reportsOnly }: { squadia: SquadiaController;
                   <button
                     key={pb.title}
                     type="button"
-                    onClick={() => void handleDispatchPlaybook(pb.title, pb.desc, pb.agentRole)}
+                    onClick={() => void handleDispatchPlaybook(pb.title, pb.desc, pb.agentName)}
                     className="squadia-quick-card rounded-xl border bg-card p-3.5 text-left"
                   >
                     <div className="text-sm font-semibold">{tr(pb.title)}</div>
