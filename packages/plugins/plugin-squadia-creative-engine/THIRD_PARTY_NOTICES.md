@@ -51,6 +51,22 @@ Os binários nativos por plataforma do `sharp` (`@img/sharp-*`, `@img/sharp-libv
 
 URLs, SHA-256 e tamanhos exatos ficam em `src/components.ts` (`COMPONENT_CATALOG`).
 
+### Componente ReaVideo e runtime Python/pesos (`reavideo`)
+
+O componente `reavideo` baixa, sob autorização explícita (~720 MB), `uv` 0.14.0 (Apache-2.0/MIT — mesma origem/versões do ComfyUI), o código-fonte do **ReaVideo** no commit fixo `fc2879f92e7392311aa312bbba2fe5c1a7c30362` (Apache-2.0, `https://github.com/JuneYaooo/rea-video`, zip SHA-256 `f7dceb1dbf1457b9c14530a9cbcf814123dade9ca587b4c5c6687aa6912e6214`), Python 3.12 gerenciado e as dependências Python pinadas via `uv pip install` (`numpy==2.6.0` BSD-3-Clause, `opencv-python-headless==4.14.0.94` Apache-2.0, `pillow==13.0.0` MIT-CMU, `pyyaml==6.0.5` MIT, `videomd==1.2.0` Apache-2.0, `onnxruntime==1.32.0` (Linux/Windows) ou `onnxruntime==1.23.2` (macOS; última versão com wheel Python 3.12 para macOS x64/arm64 macOS 13+) MIT, `rapidocr-onnxruntime==1.4.4` Apache-2.0; transitivas conforme metadados PyPI). O instalador remove `opencv-python` (GUI) e força `opencv-python-headless` para uso headless. FFmpeg/FFprobe são reaproveitados do componente existente (LGPL).
+
+Pesos ONNX fixados (tamanho e SHA-256 em `src/components.ts`), baixados em tempo de instalação com verificação de integridade:
+
+| Modelo | Origem | Licença | Uso |
+|---|---|---|---|
+| `UVR-MDX-NET-Inst_HQ_3.onnx` | UVR/MDX-Net (download público fixado no código do ReaVideo) | Licença do projeto UVR/MDX-Net (verificar termos antes de redistribuição comercial) | Separação de stems de áudio |
+| `bandit-v2-multi.onnx` | BandIt (fixado no código do ReaVideo) | **CC BY-SA 4.0** | Separação de áudio/música/voz |
+| `face_detection_yunet_2023mar.onnx` | OpenCV Zoo | Apache-2.0 (verificar aviso do modelo) | Detecção de rostos |
+| `face_landmarker.task` | Google MediaPipe | Apache-2.0 | Landmarks faciais |
+| `en_PP-OCRv4_rec_mobile.onnx` | PaddleOCR/RapidOCR | Apache-2.0 | OCR de legendas/texto em tela |
+
+Os arquivos `VIDEO.md`/`breakdown.json` gerados são dados do usuário; o ReaVideo é executado como processo isolado com launcher por plataforma e ambiente mínimo. O plugin não redistribui os pesos no pacote npm — apenas os baixa do código fixo do projeto sob autorização.
+
 ### Runtime ComfyUI (dependências Python e modelos)
 
 O componente `comfyui` baixa apenas `uv` e o código do ComfyUI em commit fixo (verificados por SHA-256). As dependências Python (torch, torchvision, transformers, etc.) são resolvidas e baixadas pelo `uv` a partir do PyPI e do índice CPU oficial do PyTorch (`https://download.pytorch.org/whl/cpu`), com verificação de integridade do próprio gerenciador. Modelos/checkpoints (ex.: Stable Diffusion, Flux) **não** são baixados automaticamente: o usuário/operador deve baixá-los respeitando as licenças de cada modelo. O Blender não é redistribuído pelo plugin; é baixado do site oficial com SHA-256 fixado no catálogo e licença GPL-3.0-or-later.

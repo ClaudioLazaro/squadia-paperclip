@@ -27,12 +27,24 @@ export interface ComponentFileAsset {
   size?: number;
 }
 
-export interface ComponentRuntimeDownload {
+export interface ComponentComfyRuntime {
   kind: "comfyui";
   pythonVersion?: string;
   uv: { name: string; url: string; sha256: string; size: number; archive: "tar.gz" | "zip" };
   comfy: { url: string; sha256: string; size: number; commit: string };
 }
+
+export interface ComponentReaVideoRuntime {
+  kind: "reavideo";
+  pythonVersion?: string;
+  uv: { name: string; url: string; sha256: string; size: number; archive: "tar.gz" | "zip" };
+  /** Pinned source archive for managed Python tools (e.g. ReaVideo). */
+  source: { url: string; sha256: string; size: number; commit: string };
+  /** Model weights prefetched/verified during component install (SHA-256 pinned). */
+  models?: ComponentFileAsset[];
+}
+
+export type ComponentRuntimeDownload = ComponentComfyRuntime | ComponentReaVideoRuntime;
 
 export interface ComponentPlatformDownload {
   url: string;
@@ -49,7 +61,7 @@ export interface ComponentPlatformDownload {
 
 export interface ComponentCatalogEntry {
   id: string;
-  installer?: "comfyui";
+  installer?: "comfyui" | "reavideo";
   title: string;
   description: string;
   kind: "tool" | "model" | "voice" | "runtime";
@@ -65,6 +77,40 @@ export interface ComponentCatalogEntry {
   provides: string[];
   platforms: Partial<Record<PlatformKey, ComponentPlatformDownload>>;
 }
+
+const REA_COMMIT = "fc2879f92e7392311aa312bbba2fe5c1a7c30362";
+const REA_SOURCE = {
+  url: `https://codeload.github.com/JuneYaooo/rea-video/zip/${REA_COMMIT}`,
+  sha256: "f7dceb1dbf1457b9c14530a9cbcf814123dade9ca587b4c5c6687aa6912e6214",
+  size: 75394951,
+  commit: REA_COMMIT,
+};
+const REA_UV: Record<PlatformKey, { name: string; url: string; sha256: string; size: number; archive: "tar.gz" | "zip" }> = {
+  "linux-x64": { name: "uv-linux-x64.tar.gz", url: "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz", sha256: "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9", size: 17300110, archive: "tar.gz" },
+  "linux-arm64": { name: "uv-linux-arm64.tar.gz", url: "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-aarch64-unknown-linux-gnu.tar.gz", sha256: "8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef", size: 16372297, archive: "tar.gz" },
+  "win32-x64": { name: "uv-windows-x64.zip", url: "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-pc-windows-msvc.zip", sha256: "4599e5fcab7f4eb1c1524c2ead0a95f825971b5d32015cdc22477193b4b7e27f", size: 15809813, archive: "zip" },
+  "win32-arm64": { name: "uv-windows-arm64.zip", url: "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-aarch64-pc-windows-msvc.zip", sha256: "8499027486706f43a068b484e8ff22cc2eafe84d9207da46de848832544ff404", size: 16033577, archive: "zip" },
+  "darwin-arm64": { name: "uv-macos-arm64.tar.gz", url: "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-aarch64-apple-darwin.tar.gz", sha256: "9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1", size: 14761448, archive: "tar.gz" },
+  "darwin-x64": { name: "uv-macos-x64.tar.gz", url: "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-apple-darwin.tar.gz", sha256: "07fdb9ee2c47f75a690aa112499a47795d16f4d4c6003e1fb039d129a7f75f45", size: 17705571, archive: "tar.gz" },
+};
+/** Pinned Python dependencies for ReaVideo (tested with Python 3.12); avoids opencv GUI/headless conflict. */
+export const REAVIDEO_PINNED_PACKAGES = [
+  "numpy==2.6.0",
+  "opencv-python-headless==4.14.0.94",
+  "pillow==13.0.0",
+  "pyyaml==6.0.5",
+  "videomd==1.2.0",
+  "onnxruntime==1.32.0; sys_platform != 'darwin'",
+  "onnxruntime==1.23.2; sys_platform == 'darwin'",
+  "rapidocr-onnxruntime==1.4.4",
+] as const;
+const REA_MODELS: ComponentFileAsset[] = [
+  { name: "UVR-MDX-NET-Inst_HQ_3.onnx", url: "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR-MDX-NET-Inst_HQ_3.onnx", sha256: "317554b07fe1ea5279a77f2b1520a41ea4b93432560c4ffd08792c30fddf9adc", size: 66759214 },
+  { name: "bandit-v2-multi.onnx", url: "https://github.com/xuankhanh/MediaDownloader/releases/download/separator-models-v1/bandit-v2-multi.onnx", sha256: "319b6293f007e27b43026953ef80d88bb000cf52bbc5ffc382683c97445171e4", size: 149188142 },
+  { name: "face_detection_yunet_2023mar.onnx", url: "https://github.com/opencv/opencv_zoo/raw/f12e12798e8314f7c074a6656816c048dcc95b7a/models/face_detection_yunet/face_detection_yunet_2023mar.onnx", sha256: "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4", size: 232589 },
+  { name: "face_landmarker.task", url: "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task", sha256: "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff", size: 3758596 },
+  { name: "en_PP-OCRv4_rec_mobile.onnx", url: "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv4/rec/en_PP-OCRv4_rec_mobile.onnx", sha256: "e8770c967605983d1570cdf5352041dfb68fa0c21664f49f47b155abd3e0e318", size: 7653044 },
+];
 
 const BTBN_TAG = "autobuild-2026-12-28-13-27";
 const btbn = (asset: string) =>
@@ -484,6 +530,36 @@ export const COMPONENT_CATALOG: readonly ComponentCatalogEntry[] = [
         },
       },
     },
+  },
+  {
+    id: "reavideo",
+    title: "ReaVideo (inteligência audiovisual local)",
+    description:
+      "Componente opcional gerenciado: instala ReaVideo em commit fixo (Apache-2.0) com Python 3.12 via uv, dependências pinadas (numpy, OpenCV Headless, Pillow, PyYAML, videomd, ONNX Runtime, RapidOCR) e pesos auxiliares verificados por SHA-256 (separação vocal/música/efeitos, rostos e OCR EN). Gera breakdown por cena, keyframes, áudio separado e pacote VIDEO.md; modelos de visão/LLM são usados pelo Provider Gateway, nunca por configuração paralela.",
+    kind: "runtime",
+    installer: "reavideo",
+    license: "Apache-2.0 (ReaVideo); dependências e pesos têm licenças próprias (BandIt CC BY-SA 4.0; modelos UVR/OpenCV/MediaPipe/RapidOCR conforme upstream)",
+    licenseUrl: "https://github.com/JuneYaooo/rea-video/blob/main/LICENSE",
+    homepage: "https://github.com/JuneYaooo/rea-video",
+    autoInstall: false,
+    requiresAuthorization: true,
+    heavy: true,
+    approxBytes: 720_000_000,
+    provides: ["reavideo"],
+    platforms: Object.fromEntries((Object.keys(REA_UV) as PlatformKey[]).map((platform) => [platform, {
+      url: REA_SOURCE.url,
+      sha256: REA_SOURCE.sha256,
+      size: REA_SOURCE.size,
+      archive: "zip" as const,
+      binaries: ["reavideo"],
+      runtime: {
+        kind: "reavideo" as const,
+        pythonVersion: "3.12",
+        uv: REA_UV[platform],
+        source: REA_SOURCE,
+        models: REA_MODELS,
+      },
+    }])) as Partial<Record<PlatformKey, ComponentPlatformDownload>>,
   },
 ];
 
@@ -965,6 +1041,11 @@ export class ComponentManager {
         binaries = runtimeResult.binaries;
         Object.assign(metadata, runtimeResult.metadata);
         primarySha = download.sha256 ?? null;
+      } else if (download.runtime?.kind === "reavideo") {
+        const runtimeResult = await this.installReaVideoRuntime(entry, download.runtime, stagingDir, tmpDir, fetchImpl, options.signal, options.onProgress);
+        binaries = runtimeResult.binaries;
+        Object.assign(metadata, runtimeResult.metadata);
+        primarySha = download.sha256 ?? null;
       } else if (download.archive === "files") {
         const files = download.files ?? [];
         if (files.length === 0) throw new CreativeError("component_catalog_invalid", "Componente sem arquivos definidos");
@@ -1038,6 +1119,10 @@ export class ComponentManager {
         await fs.rm(stagingDir, { recursive: true, force: true });
       });
 
+      // Managed Python runtimes (uv venv) contain absolute symlinks/shebangs/pyvenv.cfg
+      // pointing into the staging directory; rewrite them after the atomic rename.
+      await this.relocateRuntimePaths(finalDir, stagingDir);
+
       if (download.archive !== "files") {
         // Rebase binary paths onto the final directory.
         const rebased: Record<string, string> = {};
@@ -1049,6 +1134,12 @@ export class ComponentManager {
         }
         binaries = rebased;
         metadata.binaries = binaries;
+        for (const key of ["launcher", "pythonPath", "modelsDir", "homeDir"] as const) {
+          const value = metadata[key];
+          if (typeof value === "string" && (value === stagingDir || value.startsWith(`${stagingDir}${path.sep}`))) {
+            metadata[key] = path.join(finalDir, path.relative(stagingDir, value));
+          }
+        }
       } else {
         const rebasedFiles: Record<string, string> = {};
         for (const [name, oldPath] of Object.entries(filesMap)) {
@@ -1087,6 +1178,48 @@ export class ComponentManager {
     }
   }
 
+  private async relocateRuntimePaths(finalDir: string, stagingDir: string): Promise<void> {
+    const fs = await import("node:fs/promises");
+    const roots = [path.join(finalDir, "venv"), path.join(finalDir, "python")];
+    if (!(await stat(roots[0]!).then((entry) => entry.isDirectory()).catch(() => false))) return;
+    const rewrite = (value: string): string => {
+      if (value === stagingDir) return finalDir;
+      if (value.startsWith(`${stagingDir}${path.sep}`)) return path.join(finalDir, path.relative(stagingDir, value));
+      return value;
+    };
+    const walk = async (dir: string, depth = 0): Promise<void> => {
+      if (depth > 8) return;
+      const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+      for (const entry of entries) {
+        const full = path.join(dir, entry.name);
+        if (entry.isSymbolicLink()) {
+          const target = await fs.readlink(full).catch(() => null);
+          if (!target || !path.isAbsolute(target)) continue;
+          const fixed = rewrite(target);
+          if (fixed !== target) {
+            const mode = await fs.lstat(full).then((info) => info.mode).catch(() => 0o777);
+            await fs.unlink(full).catch(() => undefined);
+            await fs.symlink(fixed, full).catch(() => undefined);
+            if (process.platform !== "win32" && mode) await chmod(full, mode & 0o777).catch(() => undefined);
+          }
+        } else if (entry.isDirectory()) {
+          await walk(full, depth + 1);
+        } else if (entry.isFile()) {
+          const info = await fs.stat(full).catch(() => null);
+          if (!info || info.size > 1024 * 1024) continue;
+          const text = await fs.readFile(full, "utf8").catch(() => null);
+          if (!text || !text.includes(stagingDir)) continue;
+          const mode = info.mode & 0o777;
+          await fs.writeFile(full, text.split(stagingDir).join(finalDir), "utf8");
+          if (process.platform !== "win32" && mode) await chmod(full, mode).catch(() => undefined);
+        }
+      }
+    };
+    for (const root of roots) {
+      if (await stat(root).then((entry) => entry.isDirectory()).catch(() => false)) await walk(root);
+    }
+  }
+
   private async extractTarXz(archivePath: string, destDir: string, signal?: AbortSignal): Promise<void> {
     const result = await runProcess("tar", ["-xJf", archivePath, "-C", destDir], {
       timeoutMs: 180_000,
@@ -1102,14 +1235,216 @@ export class ComponentManager {
     }
   }
 
+  private async installReaVideoRuntime(
+    entry: ComponentCatalogEntry,
+    runtime: ComponentReaVideoRuntime,
+    stagingDir: string,
+    tmpDir: string,
+    fetchImpl: typeof fetch,
+    signal?: AbortSignal,
+    onProgress?: (progress: InstallProgress) => void,
+  ): Promise<{ binaries: Record<string, string>; metadata: Record<string, unknown> }> {
+    const source = runtime.source;
+    if (!source) throw new CreativeError("component_catalog_invalid", "Runtime ReaVideo sem fonte definida.");
+    const fs = await import("node:fs/promises");
+    const progress = (phase: InstallProgress["phase"], percent: number, message: string) => onProgress?.({ phase, percent, message });
+    const toolsDir = path.join(stagingDir, "tools");
+    await fs.mkdir(toolsDir, { recursive: true });
+
+    progress("download", 3, "Baixando uv gerenciado");
+    const uvArchive = path.join(tmpDir, runtime.uv.name);
+    await this.downloadUrl(fetchImpl, runtime.uv.url, uvArchive, { expectedSha256: runtime.uv.sha256, expectedSize: runtime.uv.size, signal });
+    progress("extract", 8, "Extraindo uv");
+    await extractArchiveBuffer(await fs.readFile(uvArchive), runtime.uv.name, toolsDir);
+    const uvBinary = (await walkForBinaries(toolsDir, ["uv"])).uv;
+    if (!uvBinary) throw new CreativeError("component_archive_invalid", "Binário uv não encontrado no pacote baixado.");
+    if (process.platform !== "win32") await chmod(uvBinary, 0o755).catch(() => undefined);
+    await fs.rm(uvArchive, { force: true }).catch(() => undefined);
+
+    progress("download", 12, "Baixando ReaVideo (commit fixo)");
+    const sourceArchive = path.join(tmpDir, "reavideo-source.zip");
+    await this.downloadUrl(fetchImpl, source.url, sourceArchive, { expectedSha256: source.sha256, expectedSize: source.size, signal });
+    progress("extract", 22, "Extraindo ReaVideo");
+    const extractDir = path.join(stagingDir, "source-extract");
+    await fs.mkdir(extractDir, { recursive: true });
+    await extractArchiveBuffer(await fs.readFile(sourceArchive), "reavideo-source.zip", extractDir);
+    await fs.rm(sourceArchive, { force: true }).catch(() => undefined);
+    const findProject = async (dir: string, depth = 0): Promise<string | null> => {
+      if (depth > 3) return null;
+      const hasPyproject = await fs.readFile(path.join(dir, "pyproject.toml"), "utf8").then((text) => /name\s*=\s*["']rea-video["']/.test(text)).catch(() => false);
+      if (hasPyproject) return dir;
+      const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+      for (const child of entries) {
+        if (!child.isDirectory()) continue;
+        const found = await findProject(path.join(dir, child.name), depth + 1);
+        if (found) return found;
+      }
+      return null;
+    };
+    const projectRoot = await findProject(extractDir);
+    if (!projectRoot) throw new CreativeError("component_archive_invalid", "pyproject.toml do ReaVideo não encontrado no arquivo baixado.");
+    const reaDest = path.join(stagingDir, "rea-video");
+    await fs.rename(projectRoot, reaDest).catch(async () => {
+      await fs.cp(projectRoot, reaDest, { recursive: true });
+    });
+    await fs.rm(extractDir, { recursive: true, force: true }).catch(() => undefined);
+
+    const uvEnv = {
+      UV_CACHE_DIR: path.join(tmpDir, "uv-cache"),
+      UV_PYTHON_INSTALL_DIR: path.join(stagingDir, "python"),
+      UV_PYTHON_DOWNLOADS: "automatic",
+      UV_NO_CONFIG: "1",
+      UV_LINK_MODE: "copy",
+    };
+    const venvDir = path.join(stagingDir, "venv");
+    progress("extract", 28, "Criando ambiente Python 3.12 gerenciado");
+    const venvResult = await runProcess(uvBinary, ["venv", venvDir, "--python", runtime.pythonVersion ?? "3.12"], {
+      cwd: stagingDir,
+      env: uvEnv,
+      timeoutMs: 10 * 60_000,
+      signal,
+      maxOutputBytes: 256 * 1024,
+    });
+    if (venvResult.exitCode !== 0) {
+      throw new CreativeError("component_install_failed", `Falha ao criar ambiente Python do ReaVideo: ${(venvResult.stderr || venvResult.stdout).slice(-400)}`);
+    }
+    const pythonBinary = process.platform === "win32"
+      ? path.join(venvDir, "Scripts", "python.exe")
+      : path.join(venvDir, "bin", "python");
+    if (!(await stat(pythonBinary).then((s) => s.isFile()).catch(() => false))) {
+      throw new CreativeError("component_install_failed", "Python do ambiente virtual do ReaVideo não foi criado pelo uv.");
+    }
+    progress("extract", 36, "Instalando dependências Python pinadas do ReaVideo");
+    const installDeps = await runProcess(uvBinary, ["pip", "install", "--python", pythonBinary, ...REAVIDEO_PINNED_PACKAGES], {
+      cwd: stagingDir,
+      env: uvEnv,
+      timeoutMs: 20 * 60_000,
+      signal,
+      maxOutputBytes: 512 * 1024,
+    });
+    if (installDeps.exitCode !== 0) {
+      throw new CreativeError("component_install_failed", `Falha ao instalar dependências do ReaVideo: ${(installDeps.stderr || installDeps.stdout).slice(-500)}`);
+    }
+    progress("extract", 52, "Instalando pacote ReaVideo (--no-deps)");
+    const installPkg = await runProcess(uvBinary, ["pip", "install", "--python", pythonBinary, "--no-deps", reaDest], {
+      cwd: stagingDir,
+      env: uvEnv,
+      timeoutMs: 10 * 60_000,
+      signal,
+      maxOutputBytes: 512 * 1024,
+    });
+    if (installPkg.exitCode !== 0) {
+      throw new CreativeError("component_install_failed", `Falha ao instalar ReaVideo: ${(installPkg.stderr || installPkg.stdout).slice(-500)}`);
+    }
+    // rapidocr brings the GUI opencv-python build; keep a single headless cv2 installation.
+    await runProcess(uvBinary, ["pip", "uninstall", "--python", pythonBinary, "opencv-python"], {
+      cwd: stagingDir, env: uvEnv, timeoutMs: 60_000, signal, maxOutputBytes: 128 * 1024,
+    }).catch(() => undefined);
+    const reinstallHeadless = await runProcess(uvBinary, ["pip", "install", "--python", pythonBinary, "--force-reinstall", "--no-deps", "opencv-python-headless==4.14.0.94"], {
+      cwd: stagingDir, env: uvEnv, timeoutMs: 5 * 60_000, signal, maxOutputBytes: 256 * 1024,
+    });
+    if (reinstallHeadless.exitCode !== 0) {
+      throw new CreativeError("component_install_failed", `Falha ao fixar OpenCV Headless do ReaVideo: ${(reinstallHeadless.stderr || reinstallHeadless.stdout).slice(-400)}`);
+    }
+    const modelsDir = path.join(stagingDir, "models");
+    await fs.mkdir(modelsDir, { recursive: true });
+    const models = runtime.models ?? [];
+    const totalModels = models.reduce((sum, model) => sum + (model.size ?? 0), 0) || 1;
+    let completedModels = 0;
+    for (const model of models) {
+      const target = path.join(modelsDir, model.name);
+      await this.downloadUrl(fetchImpl, model.url, target, {
+        expectedSha256: model.sha256,
+        expectedSize: model.size,
+        signal,
+        onProgress: (bytes) => {
+          const percent = 55 + Math.min(38, Math.round(((completedModels + bytes) / totalModels) * 38));
+          progress("download", percent, `Baixando modelo ReaVideo (${model.name})`);
+        },
+      });
+      completedModels += model.size ?? 0;
+    }
+    const homeDir = path.join(stagingDir, "home");
+    await fs.mkdir(homeDir, { recursive: true });
+    const launcher = path.join(stagingDir, process.platform === "win32" ? "reavideo.cmd" : "reavideo");
+    if (process.platform === "win32") {
+      await fs.writeFile(launcher, `@echo off\r\nsetlocal\r\nset "DIR=%~dp0"\r\nif not defined REA_VIDEO_MODELS set "REA_VIDEO_MODELS=%DIR%models"\r\nif not defined REA_VIDEO_HOME set "REA_VIDEO_HOME=%DIR%home"\r\n"%DIR%venv\\Scripts\\python.exe" -m rea_video %*\r\n`, "utf8");
+    } else {
+      await fs.writeFile(launcher, `#!/bin/sh\nDIR="$(cd "$(dirname "$0")" && pwd)"\nexport REA_VIDEO_MODELS="\${REA_VIDEO_MODELS:-$DIR/models}"\nexport REA_VIDEO_HOME="\${REA_VIDEO_HOME:-$DIR/home}"\nmkdir -p "$REA_VIDEO_MODELS" "$REA_VIDEO_HOME" 2>/dev/null || true\nexec "$DIR/venv/bin/python" -m rea_video "$@"\n`, "utf8");
+      await chmod(launcher, 0o755).catch(() => undefined);
+    }
+    progress("finalize", 96, "Finalizando componente ReaVideo");
+    return {
+      binaries: { reavideo: launcher },
+      metadata: {
+        runtime: "reavideo",
+        sourceCommit: source.commit,
+        pythonVersion: runtime.pythonVersion ?? "3.12",
+        pythonPath: pythonBinary,
+        launcher,
+        modelsDir,
+        models: models.map((model) => ({ name: model.name, sha256: model.sha256, size: model.size ?? null })),
+        pinnedPackages: [...REAVIDEO_PINNED_PACKAGES],
+        note: "ReaVideo roda localmente (determinístico/ONNX). Análises multimodais usam o Provider Gateway do Creative Engine, sem configuração paralela de provedores.",
+        license: entry.license,
+        licenseUrl: entry.licenseUrl ?? null,
+      },
+    };
+  }
+
+  async resolveReaVideo(): Promise<{
+    launcherPath: string;
+    pythonPath: string;
+    installPath: string;
+    version: string;
+    modelsDir: string;
+    sourceCommit: string | null;
+  } | null> {
+    const state = await this.getState("reavideo");
+    if (!state || state.status !== "installed") return null;
+    const binaries = (state.metadata?.binaries ?? {}) as Record<string, string>;
+    const launcherPath = binaries.reavideo;
+    if (!launcherPath || !(await isExecutableFile(launcherPath))) return null;
+    const pythonPath = process.platform === "win32"
+      ? path.join(state.installPath, "venv", "Scripts", "python.exe")
+      : path.join(state.installPath, "venv", "bin", "python");
+    if (!(await isExecutableFile(pythonPath))) return null;
+    return {
+      launcherPath,
+      pythonPath,
+      installPath: state.installPath,
+      version: state.version,
+      modelsDir: path.join(state.installPath, "models"),
+      sourceCommit: typeof state.metadata?.sourceCommit === "string" ? state.metadata.sourceCommit : null,
+    };
+  }
+
+  async uninstallComponent(componentId: string): Promise<{ uninstalled: boolean; componentId: string; removedPath: string | null }> {
+    const state = await this.getState(componentId);
+    if (state?.installPath) {
+      await rm(state.installPath, { recursive: true, force: true }).catch(() => undefined);
+    }
+    if (this.db) {
+      try {
+        await this.db.removeComponent(componentId);
+        return { uninstalled: true, componentId, removedPath: state?.installPath ?? null };
+      } catch (err) {
+        this.logger?.warn?.(`Falha ao remover estado do componente ${componentId}: ${String(err)}`);
+      }
+    }
+    this.memoryStates.delete(componentId);
+    return { uninstalled: true, componentId, removedPath: state?.installPath ?? null };
+  }
+
   private async installComfyUiRuntime(
     entry: ComponentCatalogEntry,
-    runtime: ComponentRuntimeDownload,
+    runtime: ComponentComfyRuntime,
     stagingDir: string,
     tmpDir: string,
     fetchImpl: typeof fetch,
     signal?: AbortSignal,
   ): Promise<{ binaries: Record<string, string>; metadata: Record<string, unknown> }> {
+    const comfy = runtime.comfy;
     const fs = await import("node:fs/promises");
     const toolsDir = path.join(stagingDir, "tools");
     await fs.mkdir(toolsDir, { recursive: true });
@@ -1131,7 +1466,7 @@ export class ComponentManager {
 
     progress("download", 18, "Baixando ComfyUI (commit fixo)");
     const comfyArchive = path.join(tmpDir, "comfyui.zip");
-    await this.downloadUrl(fetchImpl, runtime.comfy.url, comfyArchive, { expectedSha256: runtime.comfy.sha256, expectedSize: runtime.comfy.size, signal });
+    await this.downloadUrl(fetchImpl, comfy.url, comfyArchive, { expectedSha256: comfy.sha256, expectedSize: comfy.size, signal });
     progress("extract", 25, "Extraindo ComfyUI");
     const extractDir = path.join(stagingDir, "comfyui-extract");
     await fs.mkdir(extractDir, { recursive: true });
@@ -1217,7 +1552,7 @@ export class ComponentManager {
       binaries: { comfyui: launcher },
       metadata: {
         runtime: "comfyui",
-        comfyCommit: runtime.comfy.commit,
+        comfyCommit: comfy.commit,
         pythonVersion: runtime.pythonVersion ?? "3.12",
         launcher,
         note: "Runtime ComfyUI local sem Python/Node/Docker manuais. Modelos/checkpoints devem ser baixados pelo usuário respeitando licenças.",

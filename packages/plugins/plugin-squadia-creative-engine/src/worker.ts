@@ -225,6 +225,22 @@ export async function dispatchTool(
       return engine.incrementalEditTool(params, runCtx);
     case TOOLS.providerUsage:
       return engine.providerUsageTool(runCtx.companyId, params);
+    case TOOLS.videoAnalyze:
+      return engine.videoAnalyzeTool(params, runCtx);
+    case TOOLS.videoDecompose:
+      return engine.videoDecomposeTool(params, runCtx);
+    case TOOLS.storyboardExtract:
+      return engine.storyboardExtractTool(params, runCtx);
+    case TOOLS.cameraAnalyze:
+      return engine.cameraAnalyzeTool(params, runCtx);
+    case TOOLS.audioSeparate:
+      return engine.audioSeparateTool(params, runCtx);
+    case TOOLS.videoReferenceImport:
+      return engine.videoReferenceImportTool(params, runCtx);
+    case TOOLS.videoPlan:
+      return engine.videoPlanTool(params, runCtx);
+    case TOOLS.videoCompare:
+      return engine.videoCompareTool(params, runCtx);
     default:
       return { error: `Ferramenta desconhecida: ${name}` };
   }

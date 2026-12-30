@@ -83,7 +83,7 @@ export const PROVIDER_ADAPTERS: readonly ProviderAdapterDescriptor[] = [
     defaultBaseUrl: "https://api.openai.com/v1",
     docsUrl: "https://platform.openai.com/docs/api-reference/images",
     licenseNote: "Termos de uso da API OpenAI; conteúdo gerado sujeito aos termos do provedor.",
-    operations: ["text_to_image", "image_to_image", "inpainting", "outpainting", "upscaling"],
+    operations: ["text_to_image", "image_to_image", "inpainting", "outpainting", "upscaling", "vision_analyze"],
     supportsVisualReference: true,
     inputFormats: ["png", "jpeg", "webp"],
     outputFormats: ["png", "jpeg", "webp"],
@@ -100,7 +100,7 @@ export const PROVIDER_ADAPTERS: readonly ProviderAdapterDescriptor[] = [
     defaultBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
     docsUrl: "https://ai.google.dev/gemini-api/docs/image-generation",
     licenseNote: "Termos da API Gemini; não treine modelos com dados sem direito.",
-    operations: ["text_to_image", "image_to_image", "inpainting", "outpainting", "upscaling", "segmentation"],
+    operations: ["text_to_image", "image_to_image", "inpainting", "outpainting", "upscaling", "segmentation", "vision_analyze"],
     supportsVisualReference: true,
     inputFormats: ["png", "jpeg", "webp"],
     outputFormats: ["png", "jpeg", "webp"],
@@ -117,7 +117,7 @@ export const PROVIDER_ADAPTERS: readonly ProviderAdapterDescriptor[] = [
     defaultBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
     docsUrl: "https://ai.google.dev/gemini-api/docs/video",
     licenseNote: "Termos da API Google; vídeos gerados incluem marca d'água sintética (SynthID) quando aplicável.",
-    operations: ["text_to_video", "image_to_video", "text_to_image", "image_to_image"],
+    operations: ["text_to_video", "image_to_video", "text_to_image", "image_to_image", "vision_analyze"],
     supportsVisualReference: true,
     inputFormats: ["png", "jpeg", "webp"],
     outputFormats: ["mp4", "png", "jpeg"],
@@ -904,6 +904,212 @@ export class MultimodalProviderGateway {
       };
     } catch (err) {
       await this.recordUsage(provider, callCtx, "text_generation", "failed", { error: errorMessageOf(err).slice(0, 300), model });
+      throw err;
+    }
+  }
+
+  /** Providers that can analyze reference images/video frames (vision/multimodal) through the gateway. */
+  listVisionProviders(config: RuntimeConfig): GatewayProvider[] {
+    return listGatewayProviders(config).filter((provider) => {
+      if (provider.type !== "openai" && provider.type !== "gemini" && provider.type !== "google") return false;
+      if (resolvedOperations(provider).includes("vision_analyze")) return true;
+      if (provider.kind === "vision" || provider.kind === "multimodal") return true;
+      if (provider.models?.vision_analyze) return true;
+      return provider.type === "openai" && Boolean(config.openaiVisionModel);
+    });
+  }
+
+  /**
+   * Multimodal analysis of images/frames (reference-video intelligence) through the configured
+   * Provider Gateway: OpenAI-compatible chat.completions or Google Gemini generateContent.
+   * BYOK, capabilities, cost authorization, usage accounting, fallback and cancellation are shared
+   * with the media generation path; ReaVideo never configures a second provider system.
+   */
+  async analyzeImages(
+    config: RuntimeConfig,
+    input: {
+      prompt: string;
+      systemPrompt?: string;
+      images: GatewayInputAsset[];
+      providerId?: string;
+      model?: string;
+      maxTokens?: number;
+      temperature?: number;
+      authorizeSpend?: boolean;
+      fallbackProviderIds?: string[];
+      responseSchema?: JsonObject;
+    },
+    ctx: ProviderCallContext,
+  ): Promise<{ providerId: string; providerType: ProviderType; model: string; text: string; metadata: JsonObject }> {
+    if (config.externalProvidersEnabled !== true) {
+      throw new CreativeError("external_providers_disabled", "Provedores externos estão desativados; análise multimodal indisponível (análise determinística local permanece disponível).", { operation: "vision_analyze" });
+    }
+    const providers = this.listVisionProviders(config);
+    if (providers.length === 0) {
+      throw new CreativeError("provider_not_configured", "Nenhum provedor multimodal configurado para análise de referências audiovisuais.", { operation: "vision_analyze" });
+    }
+    if (!Array.isArray(input.images) || input.images.length === 0) {
+      throw new CreativeError("provider_input_required", "A análise multimodal requer ao menos uma imagem/keyframe.", { operation: "vision_analyze" });
+    }
+    const images = input.images.slice(0, 12);
+    let primary: GatewayProvider | undefined;
+    if (input.providerId) {
+      primary = providers.find((entry) => entry.id === input.providerId);
+      if (!primary) {
+        throw new CreativeError("provider_not_found", `Provedor multimodal "${input.providerId}" não está configurado ou não suporta análise de imagens.`, {
+          available: providers.map((entry) => entry.id),
+        });
+      }
+    } else {
+      primary = providers.find((entry) => entry.type === "openai") ?? providers[0];
+    }
+    if (!primary) throw new CreativeError("provider_not_configured", "Nenhum provedor multimodal disponível.");
+    const all = listGatewayProviders(config);
+    const explicitFallback = (input.fallbackProviderIds ?? []).filter(Boolean);
+    const fallbackIds = explicitFallback.length > 0 ? explicitFallback : (primary.fallbackProviderIds ?? []);
+    const candidates: GatewayProvider[] = [primary];
+    for (const id of fallbackIds) {
+      const candidate = providers.find((entry) => entry.id === id);
+      if (candidate && candidate.id !== primary.id && !candidates.some((entry) => entry.id === candidate.id)) candidates.push(candidate);
+    }
+    // Compatibility: if primary has no fallback list but another configured text provider is listed in all, don't auto-switch.
+    void all;
+    const callCtx: ProviderCallContext = { ...ctx, authorizeSpend: input.authorizeSpend === true || ctx.authorizeSpend === true };
+    let lastError: unknown = null;
+    for (let index = 0; index < candidates.length; index += 1) {
+      const provider = candidates[index]!;
+      try {
+        const outcome = await this.analyzeImagesWithProvider(provider, config, input, images, callCtx);
+        if (index > 0) {
+          outcome.metadata = {
+            ...outcome.metadata,
+            fallbackUsed: true,
+            primaryProviderId: primary.id,
+            fallbackIndex: index,
+          };
+        }
+        return outcome;
+      } catch (err) {
+        lastError = err;
+        if (index >= candidates.length - 1 || !this.isRetryableProviderFailure(err)) throw err;
+        this.logger?.warn(`Provedor multimodal ${provider.id} falhou (${errorMessageOf(err)}); tentando fallback ${candidates[index + 1]!.id}`);
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error("Nenhum provedor multimodal disponível para análise");
+  }
+
+  private async analyzeImagesWithProvider(
+    provider: GatewayProvider,
+    config: RuntimeConfig,
+    input: {
+      prompt: string;
+      systemPrompt?: string;
+      model?: string;
+      maxTokens?: number;
+      temperature?: number;
+      responseSchema?: JsonObject;
+    },
+    images: GatewayInputAsset[],
+    ctx: ProviderCallContext,
+  ): Promise<{ providerId: string; providerType: ProviderType; model: string; text: string; metadata: JsonObject }> {
+    await this.authorizeCall(provider, config, ctx);
+    let secret: string | null = null;
+    try {
+      secret = await this.secretFor(provider, provider.secretRef, provider.configPath, ctx);
+    } catch (err) {
+      await this.recordUsage(provider, ctx, "vision_analyze", "failed", { error: errorMessageOf(err).slice(0, 300) });
+      throw err;
+    }
+    const adapter = adapterFor(provider.type);
+    const keylessLocalOpenAi = provider.type === "openai" && !secret
+      && (provider.extra?.allowNoSecret === true || (() => {
+        try {
+          const host = new URL(provider.baseUrl).hostname.replace(/^\[|\]$/g, "");
+          return host === "localhost" || host === "127.0.0.1" || host === "::1";
+        } catch {
+          return false;
+        }
+      })());
+    if (adapter.requiresSecret && !secret && !keylessLocalOpenAi) {
+      const err = new CreativeError("provider_secret_required", `O provedor ${provider.id} requer secretRef configurado.`, { providerId: provider.id, type: provider.type });
+      await this.recordUsage(provider, ctx, "vision_analyze", "failed", { error: err.message });
+      throw err;
+    }
+    const model = input.model
+      || provider.models?.vision_analyze
+      || provider.model
+      || (provider.type === "openai" ? config.openaiVisionModel : undefined)
+      || (provider.type === "openai" ? "gpt-4o-mini" : "gemini-2.5-flash");
+    try {
+      let text = "";
+      if (provider.type === "openai") {
+        const content: Array<Record<string, unknown>> = [{ type: "text", text: input.prompt }];
+        for (const image of images) {
+          content.push({ type: "image_url", image_url: { url: dataUrl(image) } });
+        }
+        const body = {
+          model,
+          temperature: input.temperature ?? 0,
+          max_tokens: input.maxTokens ?? 2400,
+          ...(provider.extra?.responseFormat === "json_schema" && input.responseSchema
+            ? { response_format: { type: "json_schema", json_schema: { name: "video_semantic_analysis", strict: true, schema: input.responseSchema } } }
+            : provider.extra?.responseFormat === "json_object"
+              ? { response_format: { type: "json_object" } }
+              : {}),
+          messages: [
+            { role: "system", content: input.systemPrompt ?? "Você é um analista audiovisual sênior. Responda somente JSON válido quando solicitado." },
+            { role: "user", content },
+          ],
+        };
+        const response = await this.request(
+          provider,
+          `${provider.baseUrl}/chat/completions`,
+          { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) },
+          this.authHeaders(provider, secret, "bearer"),
+          provider.timeoutMs,
+          ctx.signal,
+        );
+        const json = await response.json() as { choices?: Array<{ message?: { content?: string | Array<{ type?: string; text?: string }> } }> };
+        const raw = json.choices?.[0]?.message?.content;
+        text = typeof raw === "string" ? raw : Array.isArray(raw) ? raw.map((part) => part.text ?? "").join("") : "";
+      } else {
+        const parts: Array<Record<string, unknown>> = [{ text: input.prompt }];
+        for (const image of images) {
+          const contentType = image.contentType || mimeForExtension(image.filename ?? "frame.jpg") || "image/jpeg";
+          parts.push({ inlineData: { mimeType: contentType, data: image.bytes.toString("base64") } });
+        }
+        const body: Record<string, unknown> = {
+          contents: [{ role: "user", parts }],
+          generationConfig: {
+            temperature: input.temperature ?? 0,
+            maxOutputTokens: input.maxTokens ?? 2400,
+          },
+        };
+        if (input.systemPrompt) body.systemInstruction = { parts: [{ text: input.systemPrompt }] };
+        const response = await this.request(
+          provider,
+          `${provider.baseUrl}/models/${encodeURIComponent(model)}:generateContent`,
+          { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) },
+          { ...this.authHeaders(provider, secret, "google"), "content-type": "application/json" },
+          provider.timeoutMs,
+          ctx.signal,
+        );
+        const json = await response.json() as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+        text = (json.candidates?.[0]?.content?.parts ?? []).map((part) => part.text ?? "").join("");
+      }
+      if (!text.trim()) {
+        throw new CreativeError("provider_invalid_response", `Provedor ${provider.id} não retornou análise multimodal.`, { providerId: provider.id, model });
+      }
+      await this.recordUsage(provider, ctx, "vision_analyze", "succeeded", { model, images: images.length, chars: text.length, kind: "reference-analysis" });
+      return {
+        providerId: provider.id,
+        providerType: provider.type,
+        model,
+        text,
+        metadata: { model, providerId: provider.id, providerType: provider.type, operation: "vision_analyze", images: images.length },
+      };
+    } catch (err) {
+      await this.recordUsage(provider, ctx, "vision_analyze", "failed", { error: errorMessageOf(err).slice(0, 300), model, images: images.length });
       throw err;
     }
   }

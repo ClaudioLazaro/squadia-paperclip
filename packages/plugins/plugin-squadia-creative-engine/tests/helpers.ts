@@ -30,6 +30,8 @@ import type {
   CreativeMemoryFilter,
   CreativeMemoryRow,
   ProviderUsageFilter,
+  VideoAnalysisRow,
+  VideoAnalysisFilter,
   ProductionRunRow,
   ProductionRunFilter,
   ProductionRunPatch,
@@ -55,6 +57,7 @@ export class MemoryCreativeDb implements CreativeDb {
   productionRuns = new Map<string, ProductionRunRow>();
   productionSteps: ProductionStepRow[] = [];
   memoryItems = new Map<string, CreativeMemoryRow>();
+  videoAnalyses = new Map<string, VideoAnalysisRow>();
 
   async getBrandKit(companyId: string): Promise<BrandKit | null> {
     return this.brands.get(companyId) ?? null;
@@ -149,6 +152,9 @@ export class MemoryCreativeDb implements CreativeDb {
   }
   async upsertComponent(row: ComponentStateRow): Promise<void> {
     this.components.set(row.componentId, { ...row });
+  }
+  async removeComponent(componentId: string): Promise<void> {
+    this.components.delete(componentId);
   }
   async recordProviderUsage(row: ProviderUsageRow): Promise<void> {
     this.usage.push({ ...row });
@@ -325,6 +331,29 @@ export class MemoryCreativeDb implements CreativeDb {
     if (filter.tags && filter.tags.length > 0) rows = rows.filter((row) => filter.tags!.some((tag) => row.tags.includes(tag)));
     rows.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     return rows.slice(0, filter.limit ?? 200).map((row) => ({ ...row }));
+  }
+  async insertVideoAnalysis(row: VideoAnalysisRow): Promise<void> {
+    this.videoAnalyses.set(row.id, { ...row });
+  }
+  async updateVideoAnalysis(id: string, patch: Partial<VideoAnalysisRow>): Promise<boolean> {
+    const row = this.videoAnalyses.get(id);
+    if (!row) return false;
+    Object.assign(row, patch);
+    return true;
+  }
+  async getVideoAnalysis(id: string): Promise<VideoAnalysisRow | null> {
+    const row = this.videoAnalyses.get(id);
+    return row ? { ...row } : null;
+  }
+  async listVideoAnalyses(filter: VideoAnalysisFilter): Promise<VideoAnalysisRow[]> {
+    let rows = [...this.videoAnalyses.values()].filter((row) => row.companyId === filter.companyId);
+    if (filter.clientId) rows = rows.filter((row) => row.clientId === filter.clientId);
+    if (filter.campaignId) rows = rows.filter((row) => row.campaignId === filter.campaignId);
+    if (filter.sourceSha256) rows = rows.filter((row) => row.sourceSha256 === filter.sourceSha256);
+    if (filter.statuses?.length) rows = rows.filter((row) => filter.statuses!.includes(row.status));
+    if (filter.kinds?.length) rows = rows.filter((row) => filter.kinds!.includes(row.kind));
+    rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return rows.slice(0, filter.limit ?? 100).map((row) => ({ ...row }));
   }
   async listProviderUsageByCompany(filter: ProviderUsageFilter): Promise<ProviderUsageRow[]> {
     let rows = this.usage.filter((row) => row.companyId === filter.companyId);

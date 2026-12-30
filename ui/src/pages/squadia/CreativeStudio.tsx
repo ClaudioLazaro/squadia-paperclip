@@ -25,6 +25,7 @@ import {
   Clapperboard,
   Copy,
   Download,
+  Film,
   Image as ImageIcon,
   Layers,
   Loader2,
@@ -58,6 +59,8 @@ import {
   type CreativeStudioLayer,
   type CreativeStudioProject,
   type CreativeStudioVersion,
+  type CreativeVideoAnalysis,
+  type CreativeVideoAnalysisDetail,
   type CreativeVisualReview,
 } from "@/api/squadia";
 import { Button } from "@/components/ui/button";
@@ -65,7 +68,7 @@ import { useCompany } from "@/context/CompanyContext";
 import { useSquadiaText } from "@/i18n/squadia-text";
 import { cn } from "@/lib/utils";
 
-type StudioTab = "create" | "materials" | "library" | "advanced";
+type StudioTab = "create" | "reference" | "materials" | "library" | "advanced";
 
 const FONT_OPTIONS = ["Inter", "Poppins", "DM Serif Display", "Bebas Neue", "system-ui"];
 const KIND_OPTIONS = [
@@ -437,9 +440,29 @@ export function CreativeStudio() {
   const [projectVersions, setProjectVersions] = useState<CreativeStudioVersion[]>([]);
   const [restoringVersion, setRestoringVersion] = useState<number | null>(null);
   const [runSidecarPreviews, setRunSidecarPreviews] = useState<Array<{ url: string; filename: string; role: string }>>([]);
+  // ReaVideo audiovisual reference journey
+  const [videoAnalyses, setVideoAnalyses] = useState<CreativeVideoAnalysis[]>([]);
+  const [videoAnalysesLoading, setVideoAnalysesLoading] = useState(false);
+  const [selectedAnalysis, setSelectedAnalysis] = useState<CreativeVideoAnalysisDetail | null>(null);
+  const [videoAnalysisJob, setVideoAnalysisJob] = useState<CreativeRenderJob | null>(null);
+  const [videoAnalysisBusy, setVideoAnalysisBusy] = useState(false);
+  const [videoUseGateway, setVideoUseGateway] = useState(false);
+  const [videoQuestion, setVideoQuestion] = useState("");
+  const [videoAuthorized, setVideoAuthorized] = useState(false);
+  const [videoUploading, setVideoUploading] = useState(false);
+  const [referenceAnalysisId, setReferenceAnalysisId] = useState<string | null>(null);
+  const [videoStoryboardBusy, setVideoStoryboardBusy] = useState(false);
+  const [videoCompareTargetRunId, setVideoCompareTargetRunId] = useState("");
+  const [videoCompareBusy, setVideoCompareBusy] = useState(false);
+  const [videoCompareResult, setVideoCompareResult] = useState<Record<string, unknown> | null>(null);
+  const [analysisAssetUrls, setAnalysisAssetUrls] = useState<Record<string, string>>({});
+  const [reavideoInstalled, setReavideoInstalled] = useState<boolean | null>(null);
+  const [componentInstallAuthorize, setComponentInstallAuthorize] = useState(false);
+  const [componentInstalling, setComponentInstalling] = useState(false);
   const stageRef = useRef<Konva.Stage | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const referenceUploadRef = useRef<HTMLInputElement | null>(null);
+  const videoUploadRef = useRef<HTMLInputElement | null>(null);
   const projectImportRef = useRef<HTMLInputElement | null>(null);
   const assetUrlsRef = useRef<Record<string, string>>({});
   assetUrlsRef.current = assetUrls;
@@ -560,6 +583,261 @@ export function CreativeStudio() {
       if (/não encontrado|not found/i.test(message)) void loadProjects();
     }
   }, [companyId, loadProjects, showNotice]);
+
+  const loadComponents = useCallback(async () => {
+    if (!companyId) return;
+    try {
+      const response = await creativeStudioApi.listComponents(companyId);
+      setReavideoInstalled(response.components.some((component) => component.componentId === "reavideo" && component.status === "installed"));
+    } catch {
+      setReavideoInstalled(null);
+    }
+  }, [companyId]);
+
+  const loadVideoAnalyses = useCallback(async () => {
+    if (!companyId) return;
+    setVideoAnalysesLoading(true);
+    try {
+      const response = await creativeStudioApi.listVideoAnalyses(companyId, {
+        clientId: createClientId.trim() || undefined,
+        campaignId: createCampaignId.trim() || undefined,
+      });
+      setVideoAnalyses(response.analyses);
+    } catch (err) {
+      showNotice("err", errorMessage(err));
+    } finally {
+      setVideoAnalysesLoading(false);
+    }
+  }, [companyId, createClientId, createCampaignId, showNotice]);
+
+  const openVideoAnalysis = useCallback(async (analysisId: string) => {
+    if (!companyId) return;
+    try {
+      const detail = await creativeStudioApi.getVideoAnalysis(companyId, analysisId, ["video", "timeline", "sound", "camera", "analysis"]);
+      setSelectedAnalysis(detail);
+      setVideoCompareResult(null);
+    } catch (err) {
+      showNotice("err", errorMessage(err));
+    }
+  }, [companyId, showNotice]);
+
+  const pollVideoJob = useCallback((jobId: string, onSuccess?: (job: CreativeRenderJob) => Promise<void> | void) => {
+    const startedAt = Date.now();
+    const tick = async () => {
+      if (!companyId) return;
+      try {
+        const response = await creativeStudioApi.getJob(companyId, jobId);
+        setVideoAnalysisJob(response.job);
+        if (["succeeded", "failed", "canceled", "timed_out"].includes(response.job.status)) {
+          setVideoAnalysisBusy(false);
+          setVideoStoryboardBusy(false);
+          setVideoCompareBusy(false);
+          setComponentInstalling(false);
+          if (response.job.status === "succeeded") {
+            await onSuccess?.(response.job);
+          } else {
+            showNotice("err", response.job.error || tr("O processamento audiovisual falhou."));
+          }
+          return;
+        }
+      } catch (err) {
+        setVideoAnalysisBusy(false);
+        setVideoStoryboardBusy(false);
+        setVideoCompareBusy(false);
+        setComponentInstalling(false);
+        showNotice("err", errorMessage(err));
+        return;
+      }
+      if (Date.now() - startedAt < 25 * 60 * 1000) {
+        window.setTimeout(() => { void tick(); }, 1500);
+      } else {
+        setVideoAnalysisBusy(false);
+        setVideoStoryboardBusy(false);
+        setVideoCompareBusy(false);
+        setComponentInstalling(false);
+        showNotice("err", tr("Tempo esgotado aguardando o processamento audiovisual."));
+      }
+    };
+    void tick();
+  }, [companyId, showNotice, tr]);
+
+  const installReavideo = useCallback(async () => {
+    if (!companyId || componentInstalling) return;
+    if (!componentInstallAuthorize) {
+      showNotice("err", tr("Autorize a instalação do componente ReaVideo (Apache-2.0; ~720 MB incluindo Python/dependências/pesos com licenças próprias) antes de continuar."));
+      return;
+    }
+    setComponentInstalling(true);
+    try {
+      const response = await creativeStudioApi.installComponent(companyId, "reavideo", true, "install");
+      showNotice("ok", tr("Instalando componente ReaVideo com verificação de integridade. O progresso aparece aqui."));
+      pollVideoJob(response.jobId, async () => {
+        await loadComponents();
+        showNotice("ok", tr("Componente ReaVideo instalado. Envie um vídeo autorizado para analisar."));
+      });
+    } catch (err) {
+      setComponentInstalling(false);
+      showNotice("err", errorMessage(err));
+    }
+  }, [companyId, componentInstalling, componentInstallAuthorize, pollVideoJob, loadComponents, showNotice, tr]);
+
+  const onVideoReferenceUpload = useCallback((event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || !companyId) return;
+    if (!videoAuthorized) {
+      showNotice("err", tr("Confirme que tenho autorização para usar este vídeo como referência de técnicas (sem copiar conteúdo protegido)."));
+      return;
+    }
+    if (!/^video\/(mp4|webm)$/.test(file.type)) {
+      showNotice("err", tr("Formato não suportado. Envie MP4 ou WebM."));
+      return;
+    }
+    if (file.size > 20 * 1024 * 1024) {
+      showNotice("err", tr("A referência excede o limite de 20 MB."));
+      return;
+    }
+    setVideoUploading(true);
+    setVideoAnalysisBusy(true);
+    setVideoCompareResult(null);
+    const reader = new FileReader();
+    reader.onload = () => {
+      void (async () => {
+        try {
+          const dataUrl = typeof reader.result === "string" ? reader.result : "";
+          const uploaded = await creativeStudioApi.uploadAsset(companyId, {
+            kind: "reference",
+            name: file.name.replace(/\.[^.]+$/, ""),
+            description: "Vídeo de referência audiovisual autorizado para análise e planejamento original.",
+            filename: file.name,
+            contentType: file.type,
+            dataBase64: dataUrl,
+            approved: true,
+            status: "approved",
+            clientId: createClientId.trim() || undefined,
+            campaignId: createCampaignId.trim() || undefined,
+            tags: ["reavideo", "video-reference", "reference-authorized"],
+            metadata: { mediaType: "video", referenceAuthorized: true, authorizationNote: "Autorização confirmada na UI do Estúdio Criativo" },
+          });
+          setAssets((current) => [uploaded.asset, ...current.filter((asset) => asset.id !== uploaded.asset.id)]);
+          const response = await creativeStudioApi.createVideoAnalysis(companyId, {
+            assetId: uploaded.asset.id,
+            clientId: createClientId.trim() || undefined,
+            campaignId: createCampaignId.trim() || undefined,
+            language: "pt",
+            kind: "analysis",
+            useGateway: videoUseGateway,
+            authorizedUse: true,
+            question: videoQuestion.trim() || undefined,
+            ...(createProviderId.trim() ? { providerId: createProviderId.trim() } : {}),
+            ...(createModel.trim() ? { model: createModel.trim() } : {}),
+            authorizeSpend: videoUseGateway && createAuthorizeSpend,
+          });
+          setSelectedAnalysis(null);
+          showNotice("ok", tr("Análise audiovisual iniciada. O progresso aparece aqui."));
+          setVideoUploading(false);
+          pollVideoJob(response.jobId, async () => {
+            await loadVideoAnalyses();
+            await openVideoAnalysis(response.analysisId);
+            showNotice("ok", tr("Análise audiovisual concluída e salva na biblioteca e memória criativa."));
+          });
+        } catch (err) {
+          setVideoUploading(false);
+          setVideoAnalysisBusy(false);
+          showNotice("err", errorMessage(err));
+        }
+      })();
+    };
+    reader.onerror = () => {
+      setVideoUploading(false);
+      setVideoAnalysisBusy(false);
+      showNotice("err", tr("Não foi possível ler o arquivo."));
+    };
+    reader.readAsDataURL(file);
+  }, [companyId, videoAuthorized, createClientId, createCampaignId, videoUseGateway, videoQuestion, createProviderId, createModel, createAuthorizeSpend, pollVideoJob, loadVideoAnalyses, openVideoAnalysis, showNotice, tr]);
+
+  const extractStoryboardFromAnalysis = useCallback(async () => {
+    if (!companyId || !selectedAnalysis || videoStoryboardBusy) return;
+    setVideoStoryboardBusy(true);
+    try {
+      const analysis = selectedAnalysis.analysis;
+      const response = await creativeStudioApi.extractVideoStoryboard(companyId, analysis.analysisId, {
+        brief: {
+          objective: prompt.trim() || `Crie um vídeo original inspirado nas técnicas da referência ${analysis.sourceFilename}`,
+          ...(detailProduct.trim() ? { product: detailProduct.trim() } : {}),
+          ...(detailOffer.trim() ? { offer: detailOffer.trim() } : {}),
+          ...(detailAudience.trim() ? { audience: detailAudience.trim() } : {}),
+        },
+        ...(detailCta.trim() ? { callToAction: detailCta.trim() } : {}),
+        name: `Storyboard — ${analysis.sourceFilename}`.slice(0, 110),
+        createProject: true,
+      });
+      pollVideoJob(response.jobId, async (job) => {
+        const result = (job.result ?? {}) as Record<string, unknown>;
+        const projectId = typeof result.projectId === "string" ? result.projectId : null;
+        const storyboardId = typeof result.storyboardId === "string" ? result.storyboardId : null;
+        showNotice("ok", tr("Storyboard extraído e projeto editável criado."));
+        if (projectId) {
+          await openProject(projectId);
+        } else if (storyboardId) {
+          await loadProjects();
+        }
+        await openVideoAnalysis(analysis.analysisId);
+      });
+    } catch (err) {
+      setVideoStoryboardBusy(false);
+      showNotice("err", errorMessage(err));
+    }
+  }, [companyId, selectedAnalysis, videoStoryboardBusy, prompt, detailProduct, detailOffer, detailAudience, detailCta, pollVideoJob, openProject, loadProjects, openVideoAnalysis, showNotice, tr]);
+
+  const compareAnalysisWithRun = useCallback(async () => {
+    if (!companyId || !selectedAnalysis || !videoCompareTargetRunId || videoCompareBusy) return;
+    const run = runs.find((entry) => entry.id === videoCompareTargetRunId);
+    const delivered = (run?.result?.delivered ?? null) as Record<string, unknown> | null;
+    const artifactId = typeof delivered?.artifactId === "string" ? delivered.artifactId : null;
+    if (!artifactId) {
+      showNotice("err", tr("Selecione uma criação com arquivo entregue para comparar."));
+      return;
+    }
+    setVideoCompareBusy(true);
+    setVideoCompareResult(null);
+    try {
+      const response = await creativeStudioApi.compareVideoAnalysis(companyId, selectedAnalysis.analysis.analysisId, { targetArtifactId: artifactId });
+      pollVideoJob(response.jobId, (job) => {
+        const result = (job.result ?? {}) as Record<string, unknown>;
+        setVideoCompareResult((result.comparison ?? null) as Record<string, unknown> | null);
+        showNotice("ok", tr("Comparação audiovisual concluída."));
+      });
+    } catch (err) {
+      setVideoCompareBusy(false);
+      showNotice("err", errorMessage(err));
+    }
+  }, [companyId, selectedAnalysis, videoCompareTargetRunId, videoCompareBusy, runs, pollVideoJob, showNotice, tr]);
+
+  useEffect(() => {
+    if (!companyId || tab !== "reference") return;
+    void loadVideoAnalyses();
+    void loadComponents();
+  }, [companyId, tab, loadVideoAnalyses, loadComponents]);
+
+  useEffect(() => {
+    if (!companyId || !selectedAnalysis) return;
+    const analysis = selectedAnalysis.analysis;
+    const assetIds = new Set<string>();
+    const keyframes = Array.isArray(analysis.artifacts?.keyframeAssets) ? analysis.artifacts.keyframeAssets as Array<Record<string, unknown>> : [];
+    for (const frame of keyframes) {
+      if (frame.role === "first_frame" && typeof frame.assetId === "string") assetIds.add(frame.assetId);
+    }
+    if (typeof analysis.videoMdAssetId === "string") assetIds.add(analysis.videoMdAssetId);
+    for (const assetId of assetIds) {
+      if (analysisAssetUrls[assetId]) continue;
+      void creativeStudioApi.fetchAssetBlob(companyId, assetId).then((blob) => {
+        if (!blob.type.startsWith("image/")) return;
+        const url = URL.createObjectURL(blob);
+        setAnalysisAssetUrls((current) => ({ ...current, [assetId]: url }));
+      }).catch(() => undefined);
+    }
+  }, [companyId, selectedAnalysis, analysisAssetUrls]);
 
   const createProject = useCallback(async () => {
     if (!companyId) return;
@@ -1006,6 +1284,7 @@ export function CreativeStudio() {
           ...sharedOptions,
           ...(selectedReferenceIds.length > 0 ? { referenceAssetIds: selectedReferenceIds } : {}),
           ...(selectedMemoryIds.length > 0 ? { memoryIds: selectedMemoryIds } : {}),
+          ...(referenceAnalysisId ? { referenceAnalysisId } : {}),
           ...(createKind === "video" && createVideoMode !== "auto" ? { videoMode: createVideoMode } : {}),
           ...(detailProduct.trim() ? { product: detailProduct.trim() } : {}),
           ...(detailOffer.trim() ? { offer: detailOffer.trim() } : {}),
@@ -1040,7 +1319,7 @@ export function CreativeStudio() {
       setCreating(false);
       showNotice("err", errorMessage(err));
     }
-  }, [companyId, creating, prompt, creationRunId, selectedRun, detailProduct, detailOffer, detailAudience, detailCta, detailMandatory, detailPhotorealism, createKind, createQuality, selectedReferenceIds, selectedMemoryIds, createBudget, createAuthorizeSpend, createProviderId, createModel, createVideoMode, createClientId, createCampaignId, showNotice, tr]);
+  }, [companyId, creating, prompt, creationRunId, selectedRun, detailProduct, detailOffer, detailAudience, detailCta, detailMandatory, detailPhotorealism, createKind, createQuality, selectedReferenceIds, selectedMemoryIds, referenceAnalysisId, createBudget, createAuthorizeSpend, createProviderId, createModel, createVideoMode, createClientId, createCampaignId, showNotice, tr]);
 
   // Poll the autonomous production job and update live pipeline steps.
   useEffect(() => {
@@ -1580,6 +1859,9 @@ export function CreativeStudio() {
           <Button variant={tab === "create" ? "default" : "outline"} size="sm" onClick={() => setTab("create")}>
             <Wand2 className="mr-1.5 size-4" /> {tr("Criar com IA")}
           </Button>
+          <Button variant={tab === "reference" ? "default" : "outline"} size="sm" onClick={() => { setTab("reference"); void loadVideoAnalyses(); }}>
+            <Film className="mr-1.5 size-4" /> {tr("Referência audiovisual")}
+          </Button>
           <Button variant={tab === "materials" ? "default" : "outline"} size="sm" onClick={() => setTab("materials")}>
             <ShieldCheck className="mr-1.5 size-4" /> {tr("Minhas criações")}
           </Button>
@@ -1630,6 +1912,16 @@ export function CreativeStudio() {
                 className="mt-4 w-full resize-y rounded-xl border border-border bg-background px-3.5 py-3 text-sm leading-relaxed outline-none focus:border-[color:var(--squadia-blue)]"
                 aria-label={tr("Descreva o que você quer criar")}
               />
+              {referenceAnalysisId && (
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[color:var(--squadia-blue)]/40 bg-[color:var(--squadia-blue)]/10 px-3 py-2 text-xs">
+                  <span className="font-medium">
+                    {tr("Orientado pela referência audiovisual: {name}", { name: selectedAnalysis?.analysis.sourceFilename ?? referenceAnalysisId })}
+                  </span>
+                  <Button size="sm" variant="ghost" onClick={() => setReferenceAnalysisId(null)}>
+                    {tr("Remover referência")}
+                  </Button>
+                </div>
+              )}
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
                 <span className="text-[11px] font-medium text-muted-foreground">{tr("Ideias rápidas:")}</span>
                 {AI_IDEAS.map((idea) => (
@@ -2646,6 +2938,266 @@ export function CreativeStudio() {
               {tr("Nenhum ativo encontrado. Peça ao Diretor Criativo para salvar referências, fotos de produto, logos ou templates na biblioteca.")}
             </p>
           )}
+        </div>
+      )}
+
+      {tab === "reference" && (
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
+          <div className="space-y-4">
+            <section className="rounded-2xl border border-border bg-card p-5 shadow-sm">
+              <div className="flex items-start gap-3">
+                <div className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-[color:var(--squadia-blue)]/15 text-[color:var(--squadia-blue)]">
+                  <Film className="size-5" />
+                </div>
+                <div>
+                  <h2 className="text-lg font-semibold">{tr("Analisar vídeo de referência")}</h2>
+                  <p className="text-sm text-muted-foreground">
+                    {tr("A análise local roda no computador (ReaVideo/ONNX). A IA multimodal é opcional e usa os provedores já configurados no Creative Engine.")}
+                  </p>
+                </div>
+              </div>
+              <label className="mt-4 flex items-start gap-2 text-xs">
+                <input type="checkbox" checked={videoAuthorized} onChange={(event) => setVideoAuthorized(event.target.checked)} className="mt-0.5" />
+                <span>{tr("Confirmo que tenho autorização para usar este vídeo como referência de técnicas (sem copiar conteúdo protegido).")}</span>
+              </label>
+              <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                <label className="block text-xs sm:col-span-2">
+                  <span className="text-muted-foreground">{tr("Pergunta ou foco da análise (opcional)")}</span>
+                  <input value={videoQuestion} onChange={(event) => setVideoQuestion(event.target.value)} placeholder={tr("Ex.: Como o vídeo prende atenção e quais técnicas de câmera usa?")} className="mt-1 w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-sm" />
+                </label>
+                <label className="flex items-center gap-2 text-xs">
+                  <input type="checkbox" checked={videoUseGateway} onChange={(event) => setVideoUseGateway(event.target.checked)} />
+                  <span>{tr("Analisar com IA multimodal (Provider Gateway)")}</span>
+                </label>
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <input ref={videoUploadRef} type="file" accept="video/mp4,video/webm" className="hidden" onChange={onVideoReferenceUpload} />
+                  <Button size="sm" onClick={() => videoUploadRef.current?.click()} disabled={videoUploading || videoAnalysisBusy}>
+                    {videoUploading || videoAnalysisBusy ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : <Upload className="mr-1.5 size-3.5" />}
+                    {videoUploading || videoAnalysisBusy ? tr("Enviando e analisando vídeo de referência...") : tr("Enviar vídeo de referência")}
+                  </Button>
+                </div>
+              </div>
+              {videoAnalysisBusy && videoAnalysisJob && (
+                <div className="mt-3 rounded-lg border border-border bg-background px-3 py-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span>{videoAnalysisJob.progressLabel ?? tr("Análise audiovisual iniciada. O progresso aparece aqui.")}</span>
+                    <span className="font-semibold">{videoAnalysisJob.progress}%</span>
+                  </div>
+                  <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted">
+                    <div className="h-full rounded-full bg-[color:var(--squadia-blue)] transition-all" style={{ width: `${Math.max(4, Math.min(100, videoAnalysisJob.progress))}%` }} />
+                  </div>
+                </div>
+              )}
+            </section>
+            {reavideoInstalled === false && (
+              <section className="rounded-2xl border border-amber-500/40 bg-amber-500/5 p-4 text-sm">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <div className="font-semibold">{tr("Componente ReaVideo não instalado")}</div>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {tr("A instalação automática baixa ReaVideo em commit fixo (Apache-2.0), Python 3.12 gerenciado, dependências pinadas e pesos ONNX verificados por SHA-256. São cerca de 720 MB; a análise local depois funciona offline.")}
+                    </p>
+                    <label className="mt-2 flex items-start gap-2 text-xs">
+                      <input type="checkbox" checked={componentInstallAuthorize} onChange={(event) => setComponentInstallAuthorize(event.target.checked)} className="mt-0.5" />
+                      <span>{tr("Autorizo a instalação do componente ReaVideo e li que pesos/dependências têm licenças próprias (BandIt CC BY-SA 4.0, UVR, OpenCV, MediaPipe, RapidOCR).")}</span>
+                    </label>
+                  </div>
+                  <Button size="sm" onClick={() => void installReavideo()} disabled={componentInstalling || !componentInstallAuthorize}>
+                    {componentInstalling ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : <Download className="mr-1.5 size-3.5" />}
+                    {componentInstalling ? tr("Instalando componente ReaVideo...") : tr("Instalar ReaVideo")}
+                  </Button>
+                </div>
+              </section>
+            )}
+
+            {selectedAnalysis ? (
+              <section className="space-y-4 rounded-2xl border border-border bg-card p-5 shadow-sm">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-lg font-semibold">{tr("Análise audiovisual")}</h2>
+                    <p className="text-sm text-muted-foreground">
+                      {selectedAnalysis.analysis.sourceFilename}
+                      {selectedAnalysis.analysis.durationMs ? ` · ${(selectedAnalysis.analysis.durationMs / 1000).toFixed(1)}s` : ""}
+                      {selectedAnalysis.analysis.width ? ` · ${selectedAnalysis.analysis.width}×${selectedAnalysis.analysis.height}` : ""}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <span className={cn("rounded-full px-2.5 py-0.5 text-[11px] font-semibold", selectedAnalysis.analysis.status === "succeeded" ? "bg-emerald-500/15 text-emerald-500" : selectedAnalysis.analysis.status === "failed" ? "bg-red-500/15 text-red-400" : "bg-amber-500/15 text-amber-500")}>
+                      {selectedAnalysis.analysis.status}
+                    </span>
+                    <span className="rounded-full bg-muted px-2.5 py-0.5 text-[11px]">
+                      {selectedAnalysis.analysis.semantic?.status === "available" ? tr("Análise multimodal") : tr("Multimodal não aplicado")}
+                    </span>
+                  </div>
+                </div>
+                {selectedAnalysis.analysis.error && (
+                  <p className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-400">{selectedAnalysis.analysis.error}</p>
+                )}
+                <div className="rounded-xl border border-border bg-background p-3 text-sm">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{tr("Veredito")}</div>
+                  <div className="mt-1 font-medium">{selectedAnalysis.analysis.verdict?.summary ?? String(selectedAnalysis.analysis.summary?.verdict ?? "—")}</div>
+                  {selectedAnalysis.analysis.verdict?.confidence !== null && selectedAnalysis.analysis.verdict?.confidence !== undefined && (
+                    <div className="mt-1 text-xs text-muted-foreground">
+                      {tr("Confiança")}: {Math.round(Number(selectedAnalysis.analysis.verdict.confidence) * 100)}% · {tr("Cenas")}: {(selectedAnalysis.analysis.shots ?? []).length}
+                    </div>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      const analysis = selectedAnalysis.analysis;
+                      setReferenceAnalysisId(analysis.analysisId);
+                      setCreateKind("video");
+                      setPrompt((current) => current.trim() || `Crie um vídeo original inspirado nas técnicas audiovisuais da referência "${analysis.sourceFilename}", seguindo o briefing e a identidade da marca, sem copiar conteúdo protegido.`);
+                      setTab("create");
+                    }}
+                  >
+                    <Sparkles className="mr-1.5 size-3.5" /> {tr("Criar vídeo original a partir desta análise")}
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => void extractStoryboardFromAnalysis()} disabled={videoStoryboardBusy}>
+                    {videoStoryboardBusy ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : <Layers className="mr-1.5 size-3.5" />}
+                    {tr("Extrair storyboard editável")}
+                  </Button>
+                </div>
+                <div className="grid gap-3 xl:grid-cols-2">
+                  {(selectedAnalysis.analysis.shots ?? []).map((shot) => {
+                    const keyframeAssets = Array.isArray(selectedAnalysis.analysis.artifacts?.keyframeAssets) ? selectedAnalysis.analysis.artifacts.keyframeAssets as Array<Record<string, unknown>> : [];
+                    const firstFrame = keyframeAssets.find((entry) => entry.shotIndex === shot.index && entry.role === "first_frame");
+                    const imageUrl = typeof firstFrame?.assetId === "string" ? analysisAssetUrls[firstFrame.assetId] : undefined;
+                    return (
+                      <div key={shot.id} className="rounded-xl border border-border bg-background p-3">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="text-xs font-semibold">#{shot.index} · {shot.startSeconds.toFixed(2)}–{shot.endSeconds.toFixed(2)}s</div>
+                          <span className="rounded-full bg-muted px-2 py-0.5 text-[10px]">
+                            {shot.productionMethod?.evidenceType === "observed" ? tr("Observado") : tr("Inferido")} · {Math.round(Number(shot.productionMethod?.confidence ?? 0) * 100)}%
+                          </span>
+                        </div>
+                        {imageUrl && <img src={imageUrl} alt={`Cena ${shot.index}`} className="mt-2 max-h-56 w-full rounded-lg object-contain" />}
+                        <div className="mt-2 text-xs">
+                          <div><span className="text-muted-foreground">{tr("Método provável")}:</span> {shot.productionMethod?.label ?? "—"}</div>
+                          {shot.description && <div className="mt-1 text-muted-foreground">{shot.description}</div>}
+                          <div className="mt-1"><span className="text-muted-foreground">{tr("Câmera")}:</span> {shot.camera?.movement ?? shot.camera?.shotSize ?? "—"} · <span className="text-muted-foreground">{tr("Iluminação")}:</span> {shot.lighting?.summary ?? shot.lighting?.direction ?? "—"}</div>
+                          {shot.onScreenText && shot.onScreenText.length > 0 && (
+                            <div className="mt-1 text-muted-foreground">{shot.onScreenText.slice(0, 4).join(" · ")}</div>
+                          )}
+                          {shot.prompts?.imagePrompt && (
+                            <div className="mt-2 rounded-md bg-muted/50 p-2 text-[11px] text-muted-foreground">{shot.prompts.imagePrompt}</div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                {((selectedAnalysis.analysis.evidence ?? []).length > 0 || (selectedAnalysis.analysis.inferences ?? []).length > 0) && (
+                  <div className="grid gap-3 md:grid-cols-2">
+                    <div className="rounded-xl border border-border bg-background p-3">
+                      <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{tr("Evidências observadas")}</div>
+                      <ul className="mt-2 space-y-1 text-xs text-muted-foreground">
+                        {(selectedAnalysis.analysis.evidence ?? []).filter((item) => item.kind !== "inferred").slice(0, 8).map((item, index) => (
+                          <li key={index}>[{item.source}] {item.text}</li>
+                        ))}
+                      </ul>
+                    </div>
+                    <div className="rounded-xl border border-border bg-background p-3">
+                      <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{tr("Inferências")}</div>
+                      <ul className="mt-2 space-y-1 text-xs text-muted-foreground">
+                        {(selectedAnalysis.analysis.inferences ?? []).slice(0, 8).map((item, index) => (
+                          <li key={index}>{item.text}{item.confidence !== null && item.confidence !== undefined ? ` · ${Math.round(Number(item.confidence) * 100)}%` : ""}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                )}
+                {Array.isArray(selectedAnalysis.analysis.creativeGuidance?.productionTechniques) && (selectedAnalysis.analysis.creativeGuidance?.productionTechniques as unknown[]).length > 0 && (
+                  <div className="rounded-xl border border-border bg-background p-3">
+                    <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{tr("Técnicas de produção")}</div>
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {(selectedAnalysis.analysis.creativeGuidance?.productionTechniques as unknown[]).slice(0, 14).map((entry, index) => (
+                        <span key={index} className="rounded-full border border-border px-2 py-0.5 text-[11px]">{String(entry)}</span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {selectedAnalysis.videoMd?.video && (
+                  <div className="rounded-xl border border-border bg-background p-3">
+                    <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{tr("Prévia do VIDEO.md")}</div>
+                    <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap text-[11px] leading-relaxed text-muted-foreground">{selectedAnalysis.videoMd.video.slice(0, 6000)}</pre>
+                  </div>
+                )}
+                {(selectedAnalysis.analysis.limitations ?? []).length > 0 && (
+                  <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 text-xs">
+                    <div className="font-semibold">{tr("Limitações da análise")}</div>
+                    <ul className="mt-1 list-disc space-y-1 pl-4 text-muted-foreground">
+                      {(selectedAnalysis.analysis.limitations ?? []).slice(0, 6).map((item, index) => <li key={index}>{item}</li>)}
+                    </ul>
+                  </div>
+                )}
+                <div className="rounded-xl border border-border bg-background p-3">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{tr("Comparar com uma criação")}</div>
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <select value={videoCompareTargetRunId} onChange={(event) => setVideoCompareTargetRunId(event.target.value)} className="rounded-md border border-border bg-background px-2 py-1.5 text-xs">
+                      <option value="">{tr("Selecione uma criação entregue")}</option>
+                      {runs.filter((run) => typeof ((run.result?.delivered ?? {}) as Record<string, unknown>).artifactId === "string").map((run) => (
+                        <option key={run.id} value={run.id}>{run.name}</option>
+                      ))}
+                    </select>
+                    <Button size="sm" variant="outline" onClick={() => void compareAnalysisWithRun()} disabled={videoCompareBusy || !videoCompareTargetRunId}>
+                      {videoCompareBusy ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : <RefreshCw className="mr-1.5 size-3.5" />}
+                      {videoCompareBusy ? tr("Comparando estruturas audiovisuais...") : tr("Comparar")}
+                    </Button>
+                  </div>
+                  {videoCompareResult && (
+                    <div className="mt-3 rounded-lg border border-border bg-card p-3 text-xs">
+                      <div className="font-semibold">{tr("Comparação audiovisual")}: {String(videoCompareResult.score ?? "—")}/100</div>
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {Object.entries((videoCompareResult.dimensions ?? {}) as Record<string, unknown>).map(([key, value]) => (
+                          <span key={key} className="rounded-full border border-border px-2 py-0.5">{key}: {String(value)}%</span>
+                        ))}
+                      </div>
+                      {Array.isArray(videoCompareResult.suggestions) && (videoCompareResult.suggestions as unknown[]).length > 0 && (
+                        <ul className="mt-2 list-disc space-y-1 pl-4 text-muted-foreground">
+                          {(videoCompareResult.suggestions as unknown[]).slice(0, 5).map((item, index) => <li key={index}>{String(item)}</li>)}
+                        </ul>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </section>
+            ) : (
+              <p className="rounded-lg border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
+                {tr("Nenhuma análise ainda. Envie um vídeo autorizado para extrair cenas, keyframes, câmera, áudio e VIDEO.md.")}
+              </p>
+            )}
+          </div>
+          <div className="space-y-3 rounded-xl border border-border bg-card p-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold">{tr("Análises recentes")}</h2>
+              <Button size="sm" variant="outline" onClick={() => void loadVideoAnalyses()} disabled={videoAnalysesLoading}>
+                <RefreshCw className={cn("mr-1 size-3.5", videoAnalysesLoading && "animate-spin")} /> {tr("Atualizar")}
+              </Button>
+            </div>
+            <div className="max-h-[620px] space-y-2 overflow-y-auto">
+              {videoAnalyses.map((analysis) => (
+                <button
+                  key={analysis.analysisId}
+                  type="button"
+                  onClick={() => void openVideoAnalysis(analysis.analysisId)}
+                  className={cn("w-full rounded-lg border p-2.5 text-left text-sm transition", selectedAnalysis?.analysis.analysisId === analysis.analysisId ? "border-[color:var(--squadia-blue)] bg-[color:var(--squadia-blue)]/10" : "border-border bg-background hover:border-[color:var(--squadia-blue)]/60")}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate font-medium">{analysis.sourceFilename}</span>
+                    <span className={cn("shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase", analysis.status === "succeeded" ? "bg-emerald-500/15 text-emerald-500" : analysis.status === "failed" ? "bg-red-500/15 text-red-400" : "bg-amber-500/15 text-amber-500")}>{analysis.status}</span>
+                  </div>
+                  <div className="mt-1 truncate text-xs text-muted-foreground">{analysis.verdict?.summary ?? analysis.sourceFilename}</div>
+                  {referenceAnalysisId === analysis.analysisId && <div className="mt-1 text-[10px] font-semibold text-[color:var(--squadia-blue)]">{tr("Selecionada para novo vídeo")}</div>}
+                </button>
+              ))}
+              {videoAnalyses.length === 0 && !videoAnalysesLoading && (
+                <p className="p-4 text-center text-xs text-muted-foreground">{tr("Nenhuma análise ainda.")}</p>
+              )}
+            </div>
+          </div>
         </div>
       )}
 

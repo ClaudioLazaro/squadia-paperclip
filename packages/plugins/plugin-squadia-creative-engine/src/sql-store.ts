@@ -11,6 +11,7 @@ import type {
   CreativeMemoryFilter,
   CreativeMemoryRow,
   JobEventRow,
+  JsonObject,
   JobPatch,
   JobRow,
   ProductionRunFilter,
@@ -19,6 +20,8 @@ import type {
   ProductionStepRow,
   ProviderUsageRow,
   ProviderUsageFilter,
+  VideoAnalysisRow,
+  VideoAnalysisFilter,
   SceneFilter,
   SceneRow,
   StudioProjectFilter,
@@ -49,6 +52,7 @@ const T = {
   productionRuns: `${DB_NAMESPACE}.creative_production_runs`,
   productionSteps: `${DB_NAMESPACE}.creative_production_steps`,
   memory: `${DB_NAMESPACE}.creative_memory_items`,
+  videoAnalyses: `${DB_NAMESPACE}.creative_video_analyses`,
 };
 
 function asIso(value: unknown): string {
@@ -226,6 +230,53 @@ function rowToMemoryItem(row: Record<string, unknown>): CreativeMemoryRow {
     createdBy: row.created_by === null || row.created_by === undefined ? null : String(row.created_by),
     createdAt: asIso(row.created_at),
     updatedAt: asIso(row.updated_at),
+  };
+}
+
+function rowToVideoAnalysis(row: Record<string, unknown>): VideoAnalysisRow {
+  const asStringArray = (value: unknown): string[] => {
+    const parsed = asJson<unknown>(value, []);
+    return Array.isArray(parsed) ? parsed.map(String).filter(Boolean) : [];
+  };
+  return {
+    id: String(row.id),
+    companyId: String(row.company_id),
+    clientId: row.client_id === null || row.client_id === undefined ? null : String(row.client_id),
+    campaignId: row.campaign_id === null || row.campaign_id === undefined ? null : String(row.campaign_id),
+    issueId: row.issue_id === null || row.issue_id === undefined ? null : String(row.issue_id),
+    sourceAssetId: row.source_asset_id === null || row.source_asset_id === undefined ? null : String(row.source_asset_id),
+    sourceArtifactId: row.source_artifact_id === null || row.source_artifact_id === undefined ? null : String(row.source_artifact_id),
+    sourceSha256: String(row.source_sha256 ?? ""),
+    sourceFilename: String(row.source_filename ?? ""),
+    sourceContentType: String(row.source_content_type ?? "video/mp4"),
+    durationMs: row.duration_ms === null || row.duration_ms === undefined ? null : asNumber(row.duration_ms),
+    width: row.width === null || row.width === undefined ? null : asNumber(row.width),
+    height: row.height === null || row.height === undefined ? null : asNumber(row.height),
+    fps: row.fps === null || row.fps === undefined ? null : asNumber(row.fps),
+    kind: String(row.kind ?? "analysis"),
+    status: String(row.status ?? "queued"),
+    language: String(row.language ?? "en"),
+    options: asJson(row.options, {}),
+    summary: asJson(row.summary, {}),
+    knowledge: asJson(row.knowledge, {}),
+    semantic: asJson(row.semantic, {}),
+    limitations: asStringArray(row.limitations),
+    packageDir: String(row.package_dir ?? ""),
+    videoMdAssetId: row.video_md_asset_id === null || row.video_md_asset_id === undefined ? null : String(row.video_md_asset_id),
+    breakdownAssetId: row.breakdown_asset_id === null || row.breakdown_asset_id === undefined ? null : String(row.breakdown_asset_id),
+    reportAssetId: row.report_asset_id === null || row.report_asset_id === undefined ? null : String(row.report_asset_id),
+    storyboardAssetId: row.storyboard_asset_id === null || row.storyboard_asset_id === undefined ? null : String(row.storyboard_asset_id),
+    timelineAssetId: row.timeline_asset_id === null || row.timeline_asset_id === undefined ? null : String(row.timeline_asset_id),
+    keyframes: Array.isArray(asJson<unknown>(row.keyframes, [])) ? asJson<JsonObject[]>(row.keyframes, []) : [],
+    artifacts: asJson(row.artifacts, {}),
+    providerIds: asStringArray(row.provider_ids),
+    costCents: asNumber(row.cost_cents),
+    error: row.error === null || row.error === undefined ? null : String(row.error),
+    errorCode: row.error_code === null || row.error_code === undefined ? null : String(row.error_code),
+    createdBy: row.created_by === null || row.created_by === undefined ? null : String(row.created_by),
+    createdAt: asIso(row.created_at),
+    updatedAt: asIso(row.updated_at),
+    completedAt: asIsoOrNull(row.completed_at),
   };
 }
 
@@ -739,6 +790,10 @@ export class SqlCreativeDb implements CreativeDb {
     );
   }
 
+  async removeComponent(componentId: string): Promise<void> {
+    await this.host.execute(`delete from ${T.components} where component_id = $1`, [componentId]);
+  }
+
   async recordProviderUsage(row: ProviderUsageRow): Promise<void> {
     await this.host.execute(
       `insert into ${T.usage} (id, company_id, job_id, provider_id, kind, cost_cents, status, metadata, created_at) values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9)`,
@@ -1238,6 +1293,88 @@ export class SqlCreativeDb implements CreativeDb {
     return rows.map(rowToUsage);
   }
 
+
+  async insertVideoAnalysis(row: VideoAnalysisRow): Promise<void> {
+    await this.host.execute(
+      `insert into ${T.videoAnalyses} (id, company_id, client_id, campaign_id, issue_id, source_asset_id, source_artifact_id, source_sha256, source_filename, source_content_type, duration_ms, width, height, fps, kind, status, language, options, summary, knowledge, semantic, limitations, package_dir, video_md_asset_id, breakdown_asset_id, report_asset_id, storyboard_asset_id, timeline_asset_id, keyframes, artifacts, provider_ids, cost_cents, error, error_code, created_by, created_at, updated_at, completed_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::jsonb, $19::jsonb, $20::jsonb, $21::jsonb, $22::jsonb, $23, $24, $25, $26, $27, $28, $29::jsonb, $30::jsonb, $31::jsonb, $32, $33, $34, $35, $36, $37, $38)`,
+      [
+        row.id, row.companyId, row.clientId, row.campaignId, row.issueId, row.sourceAssetId, row.sourceArtifactId,
+        row.sourceSha256, row.sourceFilename, row.sourceContentType, row.durationMs, row.width, row.height, row.fps,
+        row.kind, row.status, row.language, JSON.stringify(row.options), JSON.stringify(row.summary), JSON.stringify(row.knowledge),
+        JSON.stringify(row.semantic), JSON.stringify(row.limitations), row.packageDir, row.videoMdAssetId, row.breakdownAssetId,
+        row.reportAssetId, row.storyboardAssetId, row.timelineAssetId, JSON.stringify(row.keyframes), JSON.stringify(row.artifacts),
+        JSON.stringify(row.providerIds), row.costCents, row.error, row.errorCode, row.createdBy, row.createdAt, row.updatedAt, row.completedAt,
+      ],
+    );
+  }
+
+  async updateVideoAnalysis(id: string, patch: Partial<VideoAnalysisRow>): Promise<boolean> {
+    const sets: string[] = [];
+    const params: unknown[] = [id];
+    const add = (column: string, value: unknown, cast = "") => {
+      params.push(value);
+      sets.push(`${column} = $${params.length}${cast}`);
+    };
+    const jsonColumns: Array<[keyof VideoAnalysisRow, string]> = [
+      ["options", "options"], ["summary", "summary"], ["knowledge", "knowledge"], ["semantic", "semantic"],
+      ["limitations", "limitations"], ["keyframes", "keyframes"], ["artifacts", "artifacts"], ["providerIds", "provider_ids"],
+    ];
+    for (const [key, column] of jsonColumns) {
+      if (patch[key] !== undefined) add(column, JSON.stringify(patch[key]), "::jsonb");
+    }
+    const plainColumns: Array<[keyof VideoAnalysisRow, string]> = [
+      ["clientId", "client_id"], ["campaignId", "campaign_id"], ["sourceAssetId", "source_asset_id"],
+      ["sourceArtifactId", "source_artifact_id"], ["sourceSha256", "source_sha256"], ["sourceFilename", "source_filename"],
+      ["sourceContentType", "source_content_type"], ["durationMs", "duration_ms"], ["width", "width"], ["height", "height"],
+      ["fps", "fps"], ["kind", "kind"], ["status", "status"], ["language", "language"], ["packageDir", "package_dir"],
+      ["videoMdAssetId", "video_md_asset_id"], ["breakdownAssetId", "breakdown_asset_id"], ["reportAssetId", "report_asset_id"],
+      ["storyboardAssetId", "storyboard_asset_id"], ["timelineAssetId", "timeline_asset_id"], ["costCents", "cost_cents"],
+      ["error", "error"], ["errorCode", "error_code"], ["updatedAt", "updated_at"], ["completedAt", "completed_at"],
+    ];
+    for (const [key, column] of plainColumns) {
+      if (patch[key] !== undefined) add(column, patch[key]);
+    }
+    if (sets.length === 0) return true;
+    const result = await this.host.execute(`update ${T.videoAnalyses} set ${sets.join(", ")} where id = $1`, params);
+    return result.rowCount > 0;
+  }
+
+  async getVideoAnalysis(id: string): Promise<VideoAnalysisRow | null> {
+    const rows = await this.host.query<Record<string, unknown>>(`select * from ${T.videoAnalyses} where id = $1 limit 1`, [id]);
+    return rows[0] ? rowToVideoAnalysis(rows[0]) : null;
+  }
+
+  async listVideoAnalyses(filter: VideoAnalysisFilter): Promise<VideoAnalysisRow[]> {
+    const params: unknown[] = [filter.companyId];
+    const where = ["company_id = $1"];
+    for (const [key, column] of [["clientId", "client_id"], ["campaignId", "campaign_id"], ["sourceSha256", "source_sha256"]] as const) {
+      const value = filter[key];
+      if (value) {
+        params.push(value);
+        where.push(`${column} = $${params.length}`);
+      }
+    }
+    if (filter.statuses && filter.statuses.length > 0) {
+      const placeholders = filter.statuses.map((status) => {
+        params.push(status);
+        return `$${params.length}`;
+      });
+      where.push(`status in (${placeholders.join(", ")})`);
+    }
+    if (filter.kinds && filter.kinds.length > 0) {
+      const placeholders = filter.kinds.map((kind) => {
+        params.push(kind);
+        return `$${params.length}`;
+      });
+      where.push(`kind in (${placeholders.join(", ")})`);
+    }
+    params.push(Math.max(1, Math.min(filter.limit ?? 100, 300)));
+    const rows = await this.host.query<Record<string, unknown>>(
+      `select * from ${T.videoAnalyses} where ${where.join(" and ")} order by created_at desc limit $${params.length}`,
+      params,
+    );
+    return rows.map(rowToVideoAnalysis);
+  }
 }
 
 // Keep a reference so a future rename of DB_NAMESPACE fails at type-check.

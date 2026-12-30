@@ -63,6 +63,10 @@ export const CREATIVE_MEMORY_KINDS: readonly CreativeMemoryKind[] = [
   "scene-continuity",
   "campaign",
   "style-reference",
+  "video-reference",
+  "video-analysis",
+  "storyboard",
+  "camera-style",
   "negative",
   "other",
 ];
@@ -211,12 +215,16 @@ export function memoryRoleForKind(kind: string): MemoryPromptReference["role"] {
     case "photo-style":
       return "photo-style";
     case "scene-continuity":
+    case "video-reference":
+    case "video-analysis":
+    case "storyboard":
       return "scene-continuity";
     case "campaign":
       return "campaign";
     case "typography":
     case "palette":
     case "style-reference":
+    case "camera-style":
       return "style";
     default:
       return "other";

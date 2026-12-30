@@ -269,6 +269,44 @@ export interface CreativeOrchestrationPlan {
     fallbackReason?: string | null;
     rawSummary?: JsonObject;
   };
+  referenceVideo?: {
+    analysisId: string | null;
+    sourceSha256: string | null;
+    evidencePolicy: string;
+    doNotCopy: string[];
+  };
+}
+
+export interface ReferenceVideoGuidance {
+  analysisId?: string | null;
+  sourceSha256?: string;
+  sourceFilename?: string;
+  durationSeconds?: number;
+  aspectRatio?: string | null;
+  shots: Array<{
+    index: number;
+    durationSeconds: number;
+    purpose?: string;
+    camera?: string;
+    framing?: string | null;
+    lighting?: string | null;
+    transitionIn?: string;
+    productionMethod?: string;
+    evidenceType?: string;
+    confidence?: number | null;
+  }>;
+  pacing?: JsonObject;
+  styleTokens?: string[];
+  cameraGrammar?: string[];
+  lightingGrammar?: string[];
+  transitionPlan?: string[];
+  palette?: string[];
+  audioPlan?: JsonObject;
+  productionTechniques?: string[];
+  originalScenePrompts?: JsonObject[];
+  narrative?: JsonObject;
+  doNotCopy?: string[];
+  limitations?: string[];
 }
 
 export interface OrchestrationInput {
@@ -284,6 +322,8 @@ export interface OrchestrationInput {
     referenceAssetIds?: string[];
     items?: CreativeMemoryInput[];
   };
+  /** Optional audiovisual reference guidance (ReaVideo) for original, technique-driven planning. */
+  referenceVideo?: ReferenceVideoGuidance | null;
   llm?: CreativeLlmPlanner | null;
 }
 
@@ -433,6 +473,7 @@ function buildScenePlans(input: {
   memoryTokens: string[];
   styleReferenceIds: string[];
   seedBase: number;
+  referenceVideo?: ReferenceVideoGuidance | null;
 }): CreativeScenePlan[] {
   const { brief, plan, brand, format } = input;
   const totalSeconds = Math.max(1, format.durationMs / 1000);
@@ -485,6 +526,8 @@ function buildScenePlans(input: {
     subtitle?: string;
     body?: string;
     cta?: string;
+    transition?: string;
+    motion?: string;
     narration: string;
     shot: string;
     camera: string;
@@ -571,6 +614,39 @@ function buildScenePlans(input: {
     });
   }
 
+  const referenceShots = input.referenceVideo?.shots ?? [];
+  if (referenceShots.length > 0) {
+    beats.length = 0;
+    const totalRef = referenceShots.reduce((sum, shot) => sum + Math.max(0.1, Number(shot.durationSeconds) || 0.1), 0) || 1;
+    const copySentences = body.split(/(?<=[.!?;])\s+/).map((entry) => entry.trim()).filter(Boolean);
+    referenceShots.slice(0, 8).forEach((ref, index) => {
+      const first = index === 0;
+      const last = index === referenceShots.length - 1;
+      const title = first ? headline : last ? cta : truncate(copySentences[(index - 1) % Math.max(1, copySentences.length)] || product || `Cena ${index + 1}`, 70);
+      const sceneBody = first ? (body || undefined) : last ? undefined : (copySentences[index % Math.max(1, copySentences.length)] || undefined);
+      const camera = ref.camera || plan.motion.camera;
+      const lighting = ref.lighting || plan.photography.lighting;
+      const confidence = typeof ref.confidence === "number" ? `${Math.round(ref.confidence * 100)}%` : "n/d";
+      const framing = ref.framing ? `, enquadramento ${ref.framing}` : "";
+      const technique = `Técnica audiovisual observada (${ref.evidenceType || "inferred"}, confiança ${confidence}, ${ref.productionMethod || "referência"}): câmera ${camera}${framing}; iluminação ${lighting}; transição ${ref.transitionIn || "cut"}.`;
+      beats.push({
+        title,
+        purpose: first ? "hook" : last ? "cta" : "value",
+        subtitle: first ? sceneBody : undefined,
+        body: !first && !last ? sceneBody : undefined,
+        cta: last ? cta : undefined,
+        narration: first ? (body || headline) : last ? `${cta}. ${brand.name}.` : (sceneBody || title),
+        shot: technique,
+        camera,
+        lighting,
+        subject: product,
+        imagePrompt: `${index === 0 ? basePrompt : `${plan.creativeConcept}. ${title}. ${plan.photography.subject}`}, ${technique} Cena ORIGINAL para ${product}; não copiar pessoas, marcas, textos ou imagens da referência. ${styleSuffix}`,
+        weight: Math.max(0.1, Number(ref.durationSeconds) || 0.1) / totalRef,
+        transition: ref.transitionIn,
+        motion: /zoom|push|dolly|approach/i.test(camera) ? "zoom" : /pan|slide|track|truck/i.test(camera) ? "slide-left" : undefined,
+      });
+    });
+  }
   const weightSum = beats.reduce((sum, beat) => sum + beat.weight, 0) || 1;
   let remaining = totalSeconds;
   const minDuration = Math.min(0.8, Math.max(0.1, (totalSeconds / beats.length) * 0.5));
@@ -586,10 +662,17 @@ function buildScenePlans(input: {
       duration = Math.round(duration * 100) / 100;
     }
     remaining = Math.max(0, Math.round((remaining - duration) * 100) / 100);
-    const transition = index === 0 ? "cut" as const : (transitions.filter((entry) => entry !== "cut")[index % Math.max(1, transitions.filter((entry) => entry !== "cut").length)] as CreativeScenePlan["transition"] || "fade");
-    const motion: CreativeScenePlan["motion"] = beat.purpose === "cta"
-      ? "zoom"
-      : pacing === "energetic" ? (index % 2 === 0 ? "zoom" : "slide-up") : pacing === "calm" ? "fade" : (index % 2 === 0 ? "slide-up" : "fade");
+    const refTransitionRaw = referenceShots[index]?.transitionIn || beat.transition || "";
+    const mappedRefTransition: CreativeScenePlan["transition"] | null = /fade|dissolve|flash/i.test(refTransitionRaw)
+      ? "fade"
+      : /slide|wipe|pan/i.test(refTransitionRaw)
+        ? "slide-left"
+        : /cut|jump|hard/i.test(refTransitionRaw) ? "cut" : null;
+    const transition = index === 0 ? "cut" as const : (mappedRefTransition ?? (transitions.filter((entry) => entry !== "cut")[index % Math.max(1, transitions.filter((entry) => entry !== "cut").length)] as CreativeScenePlan["transition"] || "fade"));
+    const motion: CreativeScenePlan["motion"] = (beat.motion as CreativeScenePlan["motion"] | undefined)
+      ?? (beat.purpose === "cta"
+        ? "zoom"
+        : pacing === "energetic" ? (index % 2 === 0 ? "zoom" : "slide-up") : pacing === "calm" ? "fade" : (index % 2 === 0 ? "slide-up" : "fade"));
     return {
       id: `scene-${index + 1}`,
       title: beat.title,
@@ -1070,7 +1153,7 @@ export async function orchestrateCreativePlan(input: OrchestrationInput): Promis
   const palette = { ...plan.color.palette } as unknown as Record<string, string>;
   const fonts = { heading: plan.typography.headingFont || brand.fonts.heading, body: plan.typography.bodyFont || brand.fonts.body };
   const memory = input.memory ?? {};
-  const styleTokens = [...(memory.styleTokens ?? [])].slice(0, 12);
+  const styleTokens = [...new Set([...(memory.styleTokens ?? []), ...(input.referenceVideo?.styleTokens ?? [])])].slice(0, 16);
   const negativeTokens = [...(memory.negativeTokens ?? [])].slice(0, 8);
   const referenceAssetIds = [...new Set(memory.referenceAssetIds ?? [])].slice(0, 30);
   const seedBase = stableSeed(`${input.companyId ?? brand.companyId}|${input.brief.objective}|${plan.seed ?? plan.conceptName}`);
@@ -1114,9 +1197,15 @@ export async function orchestrateCreativePlan(input: OrchestrationInput): Promis
   })();
 
   const scenes = needs.isVideo
-    ? buildScenePlans({ brief: input.brief, plan, brand, format, memoryTokens: styleTokens, styleReferenceIds: referenceAssetIds, seedBase })
+    ? buildScenePlans({ brief: input.brief, plan, brand, format, memoryTokens: styleTokens, styleReferenceIds: referenceAssetIds, seedBase, referenceVideo: input.referenceVideo ?? null })
     : [];
   const limitations: string[] = [];
+  if (input.referenceVideo) {
+    limitations.push(`Plano original orientado por referência audiovisual${input.referenceVideo.analysisId ? ` (análise ${input.referenceVideo.analysisId})` : ""}: ritmo, câmera, iluminação e transições foram adaptados como técnica; conteúdo, copy e ativos são originais, sem cópia de material protegido.`);
+    for (const limitation of input.referenceVideo.limitations ?? []) {
+      if (limitation) limitations.push(limitation.slice(0, 300));
+    }
+  }
   if (needs.wants3d && !input.capabilities.engines.blender) {
     limitations.push("Blender não está instalado; a tarefa 3D fica disponível para instalação sob demanda e a produção usa composição 2D com limitação explícita.");
   }
@@ -1406,6 +1495,14 @@ export async function orchestrateCreativePlan(input: OrchestrationInput): Promis
     risks: [...new Set(risks)],
     limitations: [...new Set(limitations)],
     planning,
+    ...(input.referenceVideo ? {
+      referenceVideo: {
+        analysisId: input.referenceVideo.analysisId ?? null,
+        sourceSha256: input.referenceVideo.sourceSha256 ?? null,
+        evidencePolicy: "Técnicas/estrutura observadas ou inferidas com confiança; conteúdo original sem cópia de material protegido.",
+        doNotCopy: input.referenceVideo.doNotCopy ?? [],
+      },
+    } : {}),
   };
   planOut.engineBudget.requiresGenerative = Boolean(
     needs.wantsFoto

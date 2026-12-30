@@ -1300,6 +1300,142 @@ const manifest: PaperclipPluginManifestV1 = {
         },
       },
     },
+    {
+      name: TOOLS.videoAnalyze,
+      displayName: "ReaVideo: analisar referência audiovisual (VIDEO.md)",
+      description:
+        "Analisa um vídeo de referência com o componente gerenciado ReaVideo (local/offline): decomposição por cenas, keyframes, enquadramento/câmera/iluminação, ritmo/transições, legendas/packaging, separação de voz/música/efeitos, técnicas de produção, evidências vs inferências com confiança e pacote VIDEO.md/breakdown.json/report. Persiste na biblioteca e memória criativa com isolamento empresa/cliente/campanha. Opcionalmente enriquece com modelo multimodal via Provider Gateway (useGateway=true; respeita BYOK, capacidades, orçamento e authorizeSpend) e aplica a revisão no breakdown/VIDEO.md. Use action=get/query/sections com analysisId para consultar seletivamente sem reprocessar.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: ["analyze", "get", "query", "sections"], description: "analyze (padrão) executa; get/query/sections retornam conhecimento persistido seletivamente." },
+          analysisId: { type: "string" }, source: sourceSchema, assetId: { type: "string", description: "Ativo de vídeo da biblioteca." },
+          clientId: { type: "string" }, campaignId: { type: "string" },
+          language: { type: "string", enum: ["en", "zh", "pt"], description: "Idioma do relatório/conhecimento (pt usa en no ReaVideo e tradução dos campos SquadIA)." },
+          useGateway: { type: "boolean", description: "Habilita enriquecimento multimodal via Provider Gateway (requer provedor configurado/autorização de gasto)." },
+          providerId: { type: "string" }, model: { type: "string" }, authorizeSpend: { type: "boolean" },
+          authorizedUse: { type: "boolean", description: "Confirma que o usuário tem autorização para analisar o vídeo de referência (obrigatório para origem bruta)." },
+          question: { type: "string", description: "Pergunta em linguagem natural para orientar o enriquecimento multimodal ou a consulta seletiva." },
+          sections: { type: "array", items: { type: "string" }, description: "Seções VIDEO.md para consulta seletiva: video, timeline, content, cast, sound, rhythm, packaging, remake, shots, look, moments." },
+          options: { type: "object", description: "Opções ReaVideo: ocr, ocrLang, packaging, stems, moments, force, maxImages, includeRaw." },
+          force: { type: "boolean" }, approved: { type: "boolean" },
+          issueId: { type: "string" }, waitMs: commonOutputProps.waitMs, timeoutSeconds: { type: "number" },
+        },
+      },
+    },
+    {
+      name: TOOLS.videoDecompose,
+      displayName: "ReaVideo: decompor vídeo em cenas e keyframes",
+      description:
+        "Executa a decomposição determinística local do ReaVideo (sem VLM obrigatório): cortes/cenas, durações, transições, keyframes, packaging/OCR, áudio separado e breakdown.json/VIDEO.md. Reutiliza análise em cache para o mesmo vídeo/escopo. Retorna cenas, keyframes, evidências medidas e limitações explícitas; para análise semântica completa use creative_video_analyze.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          analysisId: { type: "string" }, source: sourceSchema, assetId: { type: "string" },
+          clientId: { type: "string" }, campaignId: { type: "string" }, language: { type: "string", enum: ["en", "zh"] },
+          authorizedUse: { type: "boolean" }, options: { type: "object" }, force: { type: "boolean" },
+          issueId: { type: "string" }, waitMs: commonOutputProps.waitMs, timeoutSeconds: { type: "number" },
+        },
+      },
+    },
+    {
+      name: TOOLS.storyboardExtract,
+      displayName: "ReaVideo: extrair storyboard editável",
+      description:
+        "Extrai um storyboard estruturado squadia.storyboard.v1 a partir da análise ReaVideo (análise por cenas, ritmo, câmera, iluminação e transições), com copy ORIGINAL do briefing (nunca copia textos/personagens/marcas da referência). Persiste cena/timeline no Creative Studio (projeto editável + OTIO) e retorna storyboard, storyboardId, projectId, OTIO e ativos.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          analysisId: { type: "string" }, source: sourceSchema, assetId: { type: "string" },
+          clientId: { type: "string" }, campaignId: { type: "string" }, authorizedUse: { type: "boolean" },
+          brief: { type: "object", description: "Briefing original (objective, product, headline, body, callToAction, offer, audience)." },
+          headline: { type: "string" }, body: { type: "string" }, callToAction: { type: "string" },
+          width: { type: "number" }, height: { type: "number" }, fps: { type: "number" }, durationSeconds: { type: "number" },
+          maxScenes: { type: "number" }, createProject: { type: "boolean" }, name: { type: "string" },
+          options: { type: "object" }, issueId: { type: "string" }, waitMs: commonOutputProps.waitMs, timeoutSeconds: { type: "number" },
+        },
+      },
+    },
+    {
+      name: TOOLS.cameraAnalyze,
+      displayName: "ReaVideo: analisar câmera, fotografia e composição",
+      description:
+        "Analisa câmera/enquadramento/iluminação/composição por cena a partir do ReaVideo (medições + revisão multimodal quando houver), separando evidência observada de inferência e registrando fonte/confiança. Retorna recomendações de reprodução técnica e persiste relatório de câmera como artefato/ativo.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          analysisId: { type: "string" }, source: sourceSchema, assetId: { type: "string" },
+          clientId: { type: "string" }, campaignId: { type: "string" }, authorizedUse: { type: "boolean" },
+          options: { type: "object" }, issueId: { type: "string" }, waitMs: commonOutputProps.waitMs, timeoutSeconds: { type: "number" },
+        },
+      },
+    },
+    {
+      name: TOOLS.audioSeparate,
+      displayName: "ReaVideo: separar voz, música e efeitos",
+      description:
+        "Separa o áudio do vídeo em stems reais (original, vocals, music, effects) com ReaVideo/ONNX local (UVR MDX-Net + BandIt v2), persiste cada stem como ativo/artefato de áudio com proveniência e retorna métricas de níveis/BPM/fala/música/efeitos. Reutiliza stems já gerados na análise quando disponíveis.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          analysisId: { type: "string" }, source: sourceSchema, assetId: { type: "string" },
+          clientId: { type: "string" }, campaignId: { type: "string" }, authorizedUse: { type: "boolean" },
+          options: { type: "object" }, issueId: { type: "string" }, waitMs: commonOutputProps.waitMs, timeoutSeconds: { type: "number" },
+        },
+      },
+    },
+    {
+      name: TOOLS.videoReferenceImport,
+      displayName: "ReaVideo: importar referência audiovisual autorizada",
+      description:
+        "Importa um vídeo de referência para a biblioteca criativa e memória (escopo empresa/cliente/campanha), validando autorização de uso, direitos/licença e metadados técnicos. Registra proveniência, SHA-256, duração/dimensões e política de não cópia; retorna ativo e memória video-reference para uso em análises/planejamentos isolados.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          source: sourceSchema, assetId: { type: "string" }, filename: { type: "string" },
+          name: { type: "string" }, description: { type: "string" }, tags: { type: "array", items: { type: "string" } },
+          clientId: { type: "string" }, campaignId: { type: "string" }, scope: { type: "string", enum: ["company", "client", "campaign"] },
+          authorizedUse: { type: "boolean", description: "Atesta autorização para usar o vídeo como referência; obrigatório." },
+          rightsHolder: { type: "string" }, authorizationNote: { type: "string" },
+          license: { type: "object", description: "Licença/termos: type, holder, url, restrictions, commercialUse, attributionRequired." },
+          approved: { type: "boolean" },
+        },
+        required: ["authorizedUse"],
+      },
+    },
+    {
+      name: TOOLS.videoPlan,
+      displayName: "ReaVideo: planejar produção original orientada pela referência",
+      description:
+        "Transforma uma análise ReaVideo em plano de produção ORIGINAL squadia.creative-plan.v1: entende estrutura/técnicas da referência, adapta ritmo/câmera/transições/áudio ao briefing e marca do cliente, gera storyboard e prompts originais por cena, seleciona motores (Skia/FFmpeg/Blender/ComfyUI/gateway) e respeita direitos autorais. Com execute=true dispara o pipeline de produção usando a análise como referência (referenceAnalysisId) sem copiar conteúdo protegido.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          analysisId: { type: "string", description: "Análise ReaVideo que orienta o planejamento." },
+          name: { type: "string" }, brief: { type: "object", description: "Briefing original (objective obrigatório, product, offer, audience, headline, body, callToAction...)." },
+          spec: { type: "object", description: "Especificação de produção (kind=video, width, height, fps, durationMs, quality, videoMode, clientId, campaignId, referenceAnalysisId etc.)." },
+          execute: { type: "boolean", description: "Executa creative_production_run com o plano e referenceAnalysisId." },
+          issueId: { type: "string" }, waitMs: commonOutputProps.waitMs,
+        },
+        required: ["analysisId"],
+      },
+    },
+    {
+      name: TOOLS.videoCompare,
+      displayName: "ReaVideo: comparar referência e resultado criativo",
+      description:
+        "Compara estrutura/ritmo/câmera/transições/áudio/overlays/estilo entre a referência e um vídeo produzido (análises ReaVideo), com métricas determinísticas, evidências, sugestões de refinamento e aviso de propriedade intelectual. Aceita analysisIds ou origens de vídeo (analisa em cache quando necessário) e persiste relatório de comparação.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          referenceAnalysisId: { type: "string" }, referenceSource: sourceSchema, referenceAssetId: { type: "string" },
+          targetAnalysisId: { type: "string" }, targetSource: sourceSchema, targetAssetId: { type: "string" }, targetArtifactId: { type: "string" },
+          clientId: { type: "string" }, campaignId: { type: "string" }, authorizedUse: { type: "boolean" },
+          question: { type: "string" }, options: { type: "object" },
+          issueId: { type: "string" }, waitMs: commonOutputProps.waitMs, timeoutSeconds: { type: "number" },
+        },
+      },
+    },
   ],
 };
 

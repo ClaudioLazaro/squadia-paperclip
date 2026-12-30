@@ -108,4 +108,13 @@ export const TOOLS = {
   memoryUpdate: "creative_memory_update",
   incrementalEdit: "creative_incremental_edit",
   providerUsage: "creative_provider_usage",
+  // ReaVideo audiovisual intelligence integration (fb28)
+  videoAnalyze: "creative_video_analyze",
+  videoDecompose: "creative_video_decompose",
+  storyboardExtract: "creative_storyboard_extract",
+  cameraAnalyze: "creative_camera_analyze",
+  audioSeparate: "creative_audio_separate",
+  videoReferenceImport: "creative_video_reference_import",
+  videoPlan: "creative_video_plan",
+  videoCompare: "creative_video_compare",
 } as const;

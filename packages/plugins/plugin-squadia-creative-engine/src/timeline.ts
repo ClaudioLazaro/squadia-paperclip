@@ -54,7 +54,7 @@ export interface StoryboardScene {
   imagePrompt?: string;
   negativePrompt?: string;
   referenceAssetIds?: string[];
-  continuity?: { seed?: number; palette?: string[]; fonts?: { heading?: string; body?: string }; characterRefs?: string[] };
+  continuity?: { seed?: number; palette?: string[]; fonts?: { heading?: string; body?: string }; characterRefs?: string[]; sourceAnalysisId?: string | null; referenceTechnique?: string };
   narration: string;
   onScreen: {
     title?: string;
@@ -72,6 +72,7 @@ export interface StoryboardScene {
   backgroundImage?: StarterSceneContent["backgroundImage"];
   scene?: SceneDocument;
   animations?: SceneAnimation[];
+  metadata?: JsonObject;
 }
 
 export interface VideoStoryboard {

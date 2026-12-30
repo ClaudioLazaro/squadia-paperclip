@@ -4,6 +4,16 @@ Plugin nativo do Paperclip que evolui o Creative Engine 2.0 para um **estúdio d
 
 > Documento arquitetural completo, matriz de decisão tecnológica e detalhes de segurança: [`docs/CREATIVE_STUDIO.md`](../../../../docs/CREATIVE_STUDIO.md) no repositório raiz.
 
+## Novidades 3.3 — Integração nativa do ReaVideo (fb28)
+
+- **Camada de inteligência audiovisual** (`src/reavideo.ts`, migração `005_reavideo.sql`, tabela `creative_video_analyses`): analisa/decompõe vídeos autorizados e persiste `VIDEO.md` (formato aberto videomd, validado por `rea-video videomd --check`), `breakdown.json`, storyboard, keyframes, timeline/OTIO, relatório, stems de áudio, metadados/proveniência, `knowledge` estruturado (evidência observada × inferência com `confidence`), `semantic` (gateway opcional) e limitações. Cache por SHA-256 + escopo empresa/cliente/campanha e leitura seletiva de seções do `VIDEO.md` para economizar tokens/reprocessamento. ReaVideo **não** substitui Skia/Konva/FFmpeg/Blender/ComfyUI/gateway — apenas informa e valida.
+- **8 ferramentas novas** (`src/constants.ts`, `MANIFEST`): `creative_video_analyze`, `creative_video_decompose`, `creative_storyboard_extract`, `creative_camera_analyze`, `creative_audio_separate`, `creative_video_reference_import`, `creative_video_plan`, `creative_video_compare`. Execução assíncrona/persistente na fila (`reavideo.analyze`, `reavideo.stems`, `reavideo.camera`, `reavideo.storyboard`, `reavideo.plan`, `reavideo.compare`), com progresso, cancelamento, timeout e artefatos no Artifact Manager.
+- **Componente gerenciado opcional `reavideo`** (`src/components.ts`): Apache-2.0 commit `fc2879f92e7392311aa312bbba2fe5c1a7c30362`, Python 3.12 via `uv` 0.14.0 (reaproveitando o runtime existente), dependências pinadas (`numpy`, `opencv-python-headless`, `pillow`, `pyyaml`, `videomd`, `onnxruntime` 1.32.0 em Linux/Windows e 1.23.2 em macOS — wheel disponível para macOS x64/arm64, `rapidocr-onnxruntime`, com remoção de `opencv-python` GUI), pesos ONNX fixos com tamanho/SHA-256 (UVR-MDX-NET-Inst_HQ_3, BandIt-v2, YuNet, MediaPipe FaceLandmarker, PP-OCRv4), progresso, verificação de integridade, launcher por plataforma, desinstalação e isolamento de processo; requer autorização explícita (~720 MB). FFmpeg/FFprobe existentes são reutilizados.
+- **Provider Gateway**: nova operação `vision_analyze` (`analyzeImages`/`analyzeImagesWithProvider`) para provedores OpenAI-compatíveis e Gemini já configurados, com BYOK/segredos, autorização de gasto, custo/uso e fallback — sem segundo sistema de configuração de provedores. Sem provedor de visão, a análise local determinística continua e `semantic` declara indisponibilidade.
+- **Planejamento e produção guiada**: `orchestrator.ts`/`pipeline.ts` aceitam `referenceVideo`/`spec.referenceAnalysisId` com validação de escopo cliente/campanha e status; usam ritmo, duração, enquadramento, luz e transições como técnica, mas reescrevem copy/prompts/ativos para o briefing e brand kit do cliente, registrando aviso de IP e limitações. `creative_storyboard_extract` cria projeto editável do Studio + OTIO + memória `storyboard`; `creative_video_compare` gera comparação determinística referência × entrega.
+- **API/UI**: rotas `POST/GET /api/squadia/creative/video/analyses`, `GET /video/analyses/:id` (seções seletivas do `VIDEO.md`), `POST /video/analyses/:id/storyboard`, `POST /video/analyses/:id/compare`, `GET /components`, `POST /components/install` (install/uninstall). Aba “Referência audiovisual” em `/studio`: instalação autorizada, upload autorizado, pergunta em linguagem natural, gateway opcional, cenas/keyframes/evidências/inferências/técnicas/limitações, extrair storyboard, criar vídeo original e comparar com criação entregue.
+- **Skills/agente e docs**: `producao-multimidia`, `identidade-visual`, `criativos-anuncios`, `artefatos-entregaveis` e `agents/diretor-criativo/AGENTS.md` adaptam a skill oficial do ReaVideo aos papéis SquadIA; arquitetura/evidências em `docs/REAVIDEO_INTEGRATION.md`; licenças do componente/pesos em `THIRD_PARTY_NOTICES.md`.
+
 ## Novidades 3.2 — Evolução do Creative Engine (fb28)
 
 - **Creative Orchestration Engine** (`src/orchestrator.ts`, `creative_orchestrate`): plano criativo estruturado `squadia.creative-plan.v1` (conceito, big idea, direção de arte/fotografia/cinematografia, copy, storyboard multicenas com continuidade, tarefas decompostas, motor/operação/custo/fallback por tarefa, orçamento, critérios de revisão, riscos/limitações). Planejamento por LLM quando há provedor de texto autorizado e fallback determinístico declarado.
@@ -29,7 +39,7 @@ Plugin nativo do Paperclip que evolui o Creative Engine 2.0 para um **estúdio d
 - **Hardware e capacidades** (`src/hardware.ts`, `creative_system_info`): perfil de hardware multiplataforma, relatório de capacidades com indisponibilidades/fallbacks por SO/arquitetura/GPU e status dos componentes gerenciados.
 - **UI Creative Studio** (`/studio`), **AI-first para usuários leigos**: a aba padrão “Criar com IA” recebe um pedido em linguagem natural, deriva título/apoio/CTA e formato, usa marca/ativos aprovados, executa o pipeline autônomo em tempo real (briefing → direção de arte → composição → render → revisão → entrega), mostra preview/download e aceita “Pedir ajuste à IA” conversacional. “Minhas criações” lista entregas/revisões; “Biblioteca” aprova/arquiva ativos; “Avançado” mantém o editor manual Konva (timeline/keyframes/render/OTIO) como opção secundária para designers.
 
-Lista completa de ferramentas: `src/manifest.ts` (**70 tools**, prefixo `squadia.creative-engine:` no catálogo de agentes).
+Lista completa de ferramentas: `src/manifest.ts` (**78 tools**, prefixo `squadia.creative-engine:` no catálogo de agentes).
 
 ## Funcionalidades preservadas (2.0 e 1.0)
 
@@ -57,6 +67,7 @@ src/
   orchestrator.ts               Creative Orchestration Engine (plano criativo, storyboard, tarefas, LLM/rules)
   creative-memory.ts            Memória criativa persistente, isolamento e resolução de referências
   incremental-edit.ts           Edição incremental estruturada, preservação de camadas e lineage
+  reavideo.ts                   ReaVideo: knowledge observado/inferido, VIDEO.md/videomd, storyboard/camera/prompt, comparação
   hardware.ts                   Detecção de hardware/capacidades/fallbacks multiplataforma
   components.ts / archive.ts    Catálogo, download HTTPS, SHA-256, extração zip/tar.gz/tar.xz/dmg, runtime ComfyUI
   process-runner.ts             Execução allowlisted sem shell, timeout/abort, ambiente mínimo, saída limitada
@@ -69,6 +80,7 @@ migrations/001_creative_engine.sql
 migrations/002_creative_engine_v2.sql
 migrations/003_creative_studio.sql     Studio projects/versions, assets/versions, production runs/steps
 migrations/004_creative_evolution.sql  Creative Memory + índice de uso por empresa
+migrations/005_reavideo.sql            Análises audiovisuais ReaVideo (escopo/cliente/campanha, VIDEO.md, knowledge)
 assets/fonts/                           Fontes OFL + licenças (copiadas para dist/fonts)
 tests/                                  Testes reais (studio/render/OTIO, assets, gateway mock HTTP, Blender mock, pipeline, SQL, manifest, regressão visual)
 ```
@@ -83,6 +95,7 @@ Namespace `plugin_squadia_creative_55108a1ae6` (slug `squadia_creative` + hash d
 - `creative_assets`, `creative_asset_versions`
 - `creative_production_runs`, `creative_production_steps`
 - `creative_memory_items` (migração 004; memória criativa com escopo e compartilhamento explícito)
+- `creative_video_analyses` (migração 005; análises audiovisuais ReaVideo com escopo/cliente/campanha, `VIDEO.md`, `breakdown.json`, `knowledge`, `semantic`, limitações e artefatos)
 
 O plugin usa `ctx.db.query/execute` (validado pelo host) e lê `public.heartbeat_runs` (core read table) para resolver a issue da run atual. A fila faz poll a cada ~2 s (`SQUADIA_CREATIVE_QUEUE_POLL_MS`) para permitir render enfileirado pela UI.
 
@@ -103,6 +116,7 @@ Concorrência configurável (padrão 2), progresso/eventos, timeout (padrão 10 
 | `whisper` (whisper.cpp) / modelos | MIT | Linux/Windows (macOS via `SQUADIA_WHISPER_PATH`) | Requer autorização. |
 | `blender` 4.2.9 LTS | GPL-3.0-or-later | Linux x64 tar.xz, Windows x64 zip, macOS arm64/x64 dmg | Builds oficiais com SHA-256; requer autorização; extração dmg via `hdiutil`. |
 | `comfyui` | GPL-3.0-only (ComfyUI) + dependências/modelos próprios | Linux x64/arm64, Windows x64/arm64, macOS arm64/x64 | Runtime gerenciado via `uv` 0.14.0 + ComfyUI commit fixo (SHA-256); requer autorização; modelos/checkpoints baixados pelo usuário. |
+| `reavideo` | Apache-2.0 (ReaVideo) + dependências/pesos com licenças próprias (BandIt CC BY-SA 4.0, UVR, OpenCV, MediaPipe, RapidOCR) | Linux x64/arm64, Windows x64/arm64, macOS arm64/x64 | Runtime gerenciado via `uv` 0.14.0 + Python 3.12 + commit fixo `fc2879f9…`; dependências e pesos ONNX com tamanho/SHA-256 fixos; requer autorização (~720 MB); launcher por plataforma e uninstall. |
 
 Dependências npm do runtime: `sharp` (Apache-2.0 / libvips LGPL), `@resvg/resvg-js` (MPL-2.0), **`@napi-rs/canvas` (MIT; binários Skia por plataforma)**, `pdf-lib` (MIT), `docx` (MIT), `pptxgenjs` (MIT), `fflate` (MIT), `opentype.js` (MIT). A UI usa `konva`/`react-konva` (MIT). Detalhes em `THIRD_PARTY_NOTICES.md`.
 

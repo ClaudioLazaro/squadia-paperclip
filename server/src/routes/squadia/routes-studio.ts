@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import sharp from "sharp";
@@ -22,6 +22,7 @@ const T = {
   brands: `${NAMESPACE}.creative_brand_kits`,
   visualReviews: `${NAMESPACE}.creative_visual_reviews`,
   memories: `${NAMESPACE}.creative_memory_items`,
+  videoAnalyses: `${NAMESPACE}.creative_video_analyses`,
 };
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -425,6 +426,81 @@ function mapJob(row: Record<string, unknown>): Record<string, unknown> {
   };
 }
 
+function mapVideoAnalysis(row: Record<string, unknown>): Record<string, unknown> {
+  const asArray = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
+  const asJson = (value: unknown): unknown => {
+    if (value && typeof value === "object") return value;
+    if (typeof value === "string") { try { return JSON.parse(value); } catch { return {}; } }
+    return {};
+  };
+  const artifacts = asJson(row.artifacts) as Record<string, unknown>;
+  const summary = asJson(row.summary) as Record<string, unknown>;
+  const knowledge = asJson(row.knowledge) as Record<string, unknown>;
+  const semanticRaw = asJson(row.semantic) as Record<string, unknown>;
+  const shots = Array.isArray(knowledge.shots) ? knowledge.shots : (Array.isArray(summary.shots) ? summary.shots : []);
+  const evidence = Array.isArray(knowledge.evidence) ? knowledge.evidence : [];
+  const inferences = Array.isArray(knowledge.inferences) ? knowledge.inferences : [];
+  return {
+    analysisId: String(row.id),
+    id: String(row.id),
+    companyId: String(row.company_id),
+    clientId: row.client_id ?? null,
+    campaignId: row.campaign_id ?? null,
+    sourceAssetId: row.source_asset_id ?? null,
+    sourceArtifactId: row.source_artifact_id ?? null,
+    sourceSha256: String(row.source_sha256 ?? ""),
+    sourceFilename: String(row.source_filename ?? ""),
+    sourceContentType: String(row.source_content_type ?? "video/mp4"),
+    durationMs: row.duration_ms ?? null,
+    width: row.width ?? null,
+    height: row.height ?? null,
+    fps: row.fps ?? null,
+    kind: String(row.kind ?? "analysis"),
+    status: String(row.status ?? "queued"),
+    language: String(row.language ?? "pt"),
+    summary,
+    knowledge,
+    verdict: (knowledge.verdict ?? summary.verdict ?? null) as Record<string, unknown> | null,
+    shots: shots as Array<Record<string, unknown>>,
+    narrative: (knowledge.narrative ?? summary.narrative ?? null) as Record<string, unknown> | null,
+    cast: (knowledge.cast ?? summary.cast ?? null) as Record<string, unknown> | null,
+    audio: (knowledge.audio ?? summary.audio ?? null) as Record<string, unknown> | null,
+    creativeGuidance: (knowledge.creativeGuidance ?? summary.creativeGuidance ?? null) as Record<string, unknown> | null,
+    evidence: evidence as Array<Record<string, unknown>>,
+    inferences: inferences as Array<Record<string, unknown>>,
+    packageDir: row.package_dir ?? null,
+    semantic: {
+      status: String(semanticRaw.status ?? "not_requested"),
+      providerId: semanticRaw.providerId ?? null,
+      model: semanticRaw.model ?? null,
+      appliedToReaVideo: semanticRaw.appliedToReaVideo === true,
+      overview: semanticRaw.overview ?? null,
+      techniques: semanticRaw.techniques ?? [],
+      originalScenePrompts: semanticRaw.originalScenePrompts ?? [],
+    },
+    limitations: asArray(row.limitations),
+    videoMdAssetId: row.video_md_asset_id ?? null,
+    breakdownAssetId: row.breakdown_asset_id ?? null,
+    reportAssetId: row.report_asset_id ?? artifacts.reportAssetId ?? null,
+    storyboardAssetId: row.storyboard_asset_id ?? null,
+    timelineAssetId: row.timeline_asset_id ?? null,
+    keyframes: asArray(row.keyframes),
+    artifacts,
+    memoryId: artifacts.memoryId ?? null,
+    providerIds: asArray(row.provider_ids),
+    costCents: Number(row.cost_cents ?? 0),
+    error: row.error ?? null,
+    errorCode: row.error_code ?? null,
+    createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at ?? ""),
+    updatedAt: row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at ?? ""),
+    completedAt: row.completed_at ? (row.completed_at instanceof Date ? row.completed_at.toISOString() : String(row.completed_at)) : null,
+  };
+}
+
+function videoAnalysisHasTableError(err: unknown): boolean {
+  return isTableMissing(err);
+}
+
 function inferCreativeKind(text: string): string {
   const lower = text.toLowerCase();
   if (/v[íi]deo|reel|clipe|clipe|anima[çc][ãa]o|motion|filme/.test(lower)) return "video";
@@ -579,6 +655,25 @@ export function registerStudioRoutes(router: Router, db?: Db): void {
       const maxCostCents = Math.max(0, Math.round(asNumber(body.maxCostCents) ?? asNumber(body.budgetCents) ?? asNumber(priorSpec.maxCostCents) ?? 0));
       const referenceAssetIds = stringArrayFrom(body.referenceAssetIds ?? providedBrief.referenceAssetIds ?? priorBrief.referenceAssetIds ?? priorSpec.referenceAssetIds);
       const memoryIds = stringArrayFrom(body.memoryIds ?? providedBrief.memoryIds ?? priorBrief.memoryIds ?? priorSpec.memoryIds);
+      const referenceAnalysisIdRaw = asString(body.referenceAnalysisId).trim() || asString(priorSpec.referenceAnalysisId).trim();
+      let referenceAnalysisId: string | null = null;
+      if (referenceAnalysisIdRaw) {
+        referenceAnalysisId = requireUuid(referenceAnalysisIdRaw, "referenceAnalysisId");
+        const analysisRows = await rowsOf(database, sql`
+          select id, company_id, client_id, campaign_id, status from ${sql.raw(T.videoAnalyses)} where id = ${referenceAnalysisId} and company_id = ${companyId} limit 1
+        `);
+        const analysis = analysisRows[0];
+        if (!analysis) throw new SquadiaError(404, "Análise audiovisual de referência não encontrada.");
+        if (analysis.status !== "succeeded") throw new SquadiaError(409, "A análise audiovisual de referência ainda não foi concluída.");
+        const clientId = asString(body.clientId).trim();
+        const campaignId = asString(body.campaignId).trim();
+        if (analysis.client_id && String(analysis.client_id) !== clientId) {
+          throw new SquadiaError(403, "A análise de referência pertence a outro cliente e não pode orientar esta produção.");
+        }
+        if (analysis.campaign_id && String(analysis.campaign_id) !== campaignId) {
+          throw new SquadiaError(403, "A análise de referência pertence a outra campanha e não pode orientar esta produção.");
+        }
+      }
       const videoModeRaw = asString(body.videoMode) || asString(priorSpec.videoMode);
       const videoMode = ["auto", "generative", "programmatic", "hybrid"].includes(videoModeRaw) ? videoModeRaw : undefined;
       const spec: Record<string, unknown> = {
@@ -599,6 +694,7 @@ export function registerStudioRoutes(router: Router, db?: Db): void {
         ...(body.requireGenerative === true || priorSpec.requireGenerative === true ? { requireGenerative: true } : {}),
         ...(referenceAssetIds.length > 0 ? { referenceAssetIds: referenceAssetIds.slice(0, 20) } : {}),
         ...(memoryIds.length > 0 ? { memoryIds: memoryIds.slice(0, 20) } : {}),
+        ...(referenceAnalysisId ? { referenceAnalysisId } : {}),
         ...(adjustmentOfRunId ? { editOfRunId: adjustmentOfRunId, editInstruction: promptInput.slice(0, 2000) } : {}),
         ...(asString(body.providerId) || asString(priorSpec.providerId) ? { providerId: asString(body.providerId) || asString(priorSpec.providerId) } : {}),
         ...(asString(body.model) ? { model: asString(body.model).slice(0, 160) } : {}),
@@ -1358,6 +1454,293 @@ export function registerStudioRoutes(router: Router, db?: Db): void {
       }
       await database.execute(sql`delete from ${sql.raw(T.jobs)} where company_id = ${companyId} and params->>'runId' = ${runId}`).catch(() => undefined);
       res.json({ runId, deleted: true });
+    }, res);
+  });
+
+  // -------------------------------------------------------------------------
+  // Managed components (ReaVideo, FFmpeg, Blender, ComfyUI...) — job-backed
+  // -------------------------------------------------------------------------
+
+  router.get("/creative/components", async (req: Request, res: Response) => {
+    await withDb(async (database) => {
+      requireCompany(req.query.companyId);
+      const rows = await rowsOf(database, sql`
+        select component_id, version, install_path, install_source, sha256, license, status, metadata, installed_at, updated_at
+        from plugin_squadia_creative_55108a1ae6.creative_components order by component_id asc
+      `).catch((err) => {
+        if (isTableMissing(err)) return [];
+        throw err;
+      });
+      res.json({
+        components: rows.map((row) => ({
+          componentId: String(row.component_id),
+          version: row.version ?? null,
+          status: String(row.status ?? "installed"),
+          license: row.license ?? null,
+          installPath: row.install_path ?? null,
+          installedAt: row.installed_at instanceof Date ? row.installed_at.toISOString() : row.installed_at ?? null,
+          updatedAt: row.updated_at instanceof Date ? row.updated_at.toISOString() : row.updated_at ?? null,
+          metadata: asRecord(row.metadata),
+        })),
+        catalog: [
+          { id: "reavideo", title: "ReaVideo (inteligência audiovisual local)", requiresAuthorization: true, approxBytes: 720000000 },
+        ],
+      });
+    }, res);
+  });
+
+  router.post("/creative/components/install", async (req: Request, res: Response) => {
+    await withDb(async (database) => {
+      const body = asRecord(req.body);
+      const companyId = requireCompany(body.companyId ?? req.query.companyId);
+      const componentId = asString(body.componentId).trim();
+      if (!/^[a-z0-9][a-z0-9-]{1,60}$/.test(componentId)) throw new SquadiaError(400, "componentId inválido.");
+      const action = asString(body.action) === "uninstall" || body.uninstall === true ? "uninstall" : "install";
+      const jobId = randomUUID();
+      const now = nowIso();
+      const jobParams = { componentId, action, authorize: body.authorize === true };
+      await database.execute(sql`
+        insert into ${sql.raw(T.jobs)}
+          (id, company_id, issue_id, project_id, run_id, agent_id, tool_name, kind, status, progress, progress_label, params, result, error, error_code, attempts, max_attempts, timeout_ms, cancel_requested, work_dir, created_at, started_at, finished_at, updated_at)
+        values
+          (${jobId}, ${companyId}, null, null, null, null, ${"creative_components_install"}, ${"components.install"}, ${"queued"}, 0, ${action === "uninstall" ? "Desinstalando componente" : "Instalando componente gerenciado"}, ${JSON.stringify(jobParams)}::jsonb,
+           null, null, null, 0, 1, ${30 * 60_000}, false, null, ${now}, null, null, ${now})
+      `);
+      res.status(202).json({ jobId, componentId, action, status: "queued" });
+    }, res);
+  });
+
+  // -------------------------------------------------------------------------
+  // ReaVideo audiovisual intelligence
+  // -------------------------------------------------------------------------
+
+  router.post("/creative/video/analyses", async (req: Request, res: Response) => {
+    await withDb(async (database) => {
+      const body = asRecord(req.body);
+      const companyId = requireCompany(body.companyId ?? req.query.companyId);
+      const clientId = asString(body.clientId).trim() || null;
+      const campaignId = asString(body.campaignId).trim() || null;
+      const authorizedUse = body.authorizedUse === true;
+      if (!authorizedUse) {
+        throw new SquadiaError(400, "Confirme a autorização para analisar o vídeo de referência (authorizedUse=true). Referências são usadas para compreender técnicas e produzir materiais originais, sem cópia de conteúdo protegido.");
+      }
+      const kind = asString(body.kind) === "decompose" ? "decompose" : "analysis";
+      const assetIdRaw = asString(body.assetId).trim() || asString(asRecord(body.source).assetId).trim();
+      let sourceAssetId: string | null = null;
+      if (assetIdRaw) {
+        sourceAssetId = requireUuid(assetIdRaw, "assetId");
+        const assetRows = await rowsOf(database, sql`
+          select id, company_id, client_id, campaign_id, content_type, filename, status from ${sql.raw(T.assets)}
+          where id = ${sourceAssetId} and company_id = ${companyId} limit 1
+        `);
+        const asset = assetRows[0];
+        if (!asset) throw new SquadiaError(404, "Ativo de vídeo não encontrado na biblioteca.");
+        const contentType = String(asset.content_type ?? "");
+        const filename = String(asset.filename ?? "");
+        if (!contentType.startsWith("video/") && !/\.(mp4|m4v|mov|webm|mkv|avi)$/i.test(filename)) {
+          throw new SquadiaError(400, "O ativo informado não é um vídeo suportado (MP4/WebM/MOV/MKV/AVI).");
+        }
+        const assetClient = asset.client_id ? String(asset.client_id) : null;
+        const assetCampaign = asset.campaign_id ? String(asset.campaign_id) : null;
+        if (assetClient && assetClient !== clientId) throw new SquadiaError(403, "O vídeo de referência pertence a outro cliente e não pode ser analisado neste escopo.");
+        if (assetCampaign && assetCampaign !== campaignId) throw new SquadiaError(403, "O vídeo de referência pertence a outra campanha e não pode ser analisado neste escopo.");
+      } else if (!asRecord(body.source).attachmentId && !asRecord(body.source).artifactId && !asRecord(body.source).filePath && !asRecord(body.source).dataBase64 && !asString(body.source).trim()) {
+        throw new SquadiaError(400, "Envie um vídeo de referência na biblioteca (assetId) ou informe source.");
+      }
+      const rawOptions = { ...asRecord(body.options) };
+      const languageRaw = asString(body.language) || asString(rawOptions.language) || "pt";
+      const language = ["pt", "en", "es", "zh"].includes(languageRaw) ? languageRaw : "pt";
+      const ocrLangRaw = asString(body.ocrLang) || asString(rawOptions.ocrLang);
+      const options: Record<string, unknown> = {
+        language,
+        ocr: rawOptions.ocr !== false,
+        ocrLang: ["zh", "en", "ja", "ko"].includes(ocrLangRaw) ? ocrLangRaw : (language === "zh" ? "zh" : "en"),
+        packaging: rawOptions.packaging !== false,
+        stems: rawOptions.stems !== false,
+        moments: rawOptions.moments === true,
+        useGateway: kind === "analysis" && (body.useGateway === true || rawOptions.useGateway === true),
+        providerId: asString(body.providerId) || null,
+        model: asString(body.model) || null,
+        authorizeSpend: body.authorizeSpend === true,
+        question: asString(body.question) || null,
+        maxImages: Math.max(1, Math.min(6, Math.round(clamp(body.maxImages ?? rawOptions.maxImages, 1, 6, 4)))),
+        force: body.force === true,
+        approved: body.approved !== false,
+      };
+      const analysisId = randomUUID();
+      const jobId = randomUUID();
+      const now = nowIso();
+      const timeoutMs = Math.max(60_000, Math.min(30 * 60_000, (asNumber(body.timeoutSeconds) ?? 900) * 1000));
+      const source = asRecord(body.source);
+      const sourceInput = (source.attachmentId || source.artifactId || source.filePath || source.dataBase64)
+        ? { attachmentId: source.attachmentId, artifactId: source.artifactId, filePath: source.filePath, dataBase64: source.dataBase64, filename: source.filename }
+        : null;
+      await database.execute(sql`
+        insert into ${sql.raw(T.videoAnalyses)}
+          (id, company_id, client_id, campaign_id, issue_id, source_asset_id, source_artifact_id, source_sha256, source_filename, source_content_type, kind, status, language, options, summary, knowledge, semantic, limitations, package_dir, keyframes, artifacts, provider_ids, cost_cents, created_by, created_at, updated_at, completed_at)
+        values
+          (${analysisId}, ${companyId}, ${clientId}, ${campaignId}, null, ${sourceAssetId}, null, ${""}, ${""}, ${"video/mp4"}, ${kind}, ${"queued"}, ${language}, ${JSON.stringify(options)}::jsonb,
+           ${"{}"}::jsonb, ${"{}"}::jsonb, ${"{}"}::jsonb, ${"[]"}::jsonb, ${""}, ${"[]"}::jsonb, ${"{}"}::jsonb, ${"[]"}::jsonb, 0, ${"studio-ui"}, ${now}, ${now}, null)
+      `);
+      const jobParams = {
+        analysisId,
+        kind,
+        clientId,
+        campaignId,
+        sourceAssetId,
+        source: sourceInput,
+        authorizedUse: true,
+        options,
+        timeoutSeconds: Math.round(timeoutMs / 1000),
+      };
+      await database.execute(sql`
+        insert into ${sql.raw(T.jobs)}
+          (id, company_id, issue_id, project_id, run_id, agent_id, tool_name, kind, status, progress, progress_label, params, result, error, error_code, attempts, max_attempts, timeout_ms, cancel_requested, work_dir, created_at, started_at, finished_at, updated_at)
+        values
+          (${jobId}, ${companyId}, null, null, null, null, ${kind === "decompose" ? "creative_video_decompose" : "creative_video_analyze"}, ${"reavideo.analyze"}, ${"queued"}, 0, ${"Análise audiovisual ReaVideo na fila"}, ${JSON.stringify(jobParams)}::jsonb,
+           null, null, null, 0, 1, ${timeoutMs + 60_000}, false, null, ${now}, null, null, ${now})
+      `);
+      await database.execute(sql`
+        insert into ${sql.raw(T.jobEvents)} (id, job_id, level, message, data, created_at)
+        values (${randomUUID()}, ${jobId}, ${"info"}, ${"Análise audiovisual ReaVideo solicitada pela UI"}, ${JSON.stringify({ analysisId, kind, useGateway: options.useGateway })}::jsonb, ${now})
+      `);
+      res.status(202).json({ analysisId, jobId, status: "queued", kind });
+    }, res);
+  });
+
+  router.get("/creative/video/analyses", async (req: Request, res: Response) => {
+    await withDb(async (database) => {
+      const companyId = requireCompany(req.query.companyId);
+      const conditions = [sql`company_id = ${companyId}`];
+      if (asString(req.query.clientId).trim()) conditions.push(sql`client_id = ${asString(req.query.clientId).trim()}`);
+      if (asString(req.query.campaignId).trim()) conditions.push(sql`campaign_id = ${asString(req.query.campaignId).trim()}`);
+      if (asString(req.query.sourceSha256).trim()) conditions.push(sql`source_sha256 = ${asString(req.query.sourceSha256).trim()}`);
+      const limit = Math.round(clamp(req.query.limit, 1, 100, 30));
+      const where = sql.join(conditions, sql` and `);
+      const rows = await rowsOf(database, sql`
+        select * from ${sql.raw(T.videoAnalyses)} where ${where} order by created_at desc limit ${limit}
+      `).catch((err) => {
+        if (videoAnalysisHasTableError(err)) return [];
+        throw err;
+      });
+      res.json({ analyses: rows.map(mapVideoAnalysis) });
+    }, res);
+  });
+
+  router.get("/creative/video/analyses/:id", async (req: Request, res: Response) => {
+    await withDb(async (database) => {
+      const companyId = requireCompany(req.query.companyId);
+      const id = requireUuid(req.params.id, "analysisId");
+      const rows = await rowsOf(database, sql`
+        select * from ${sql.raw(T.videoAnalyses)} where id = ${id} and company_id = ${companyId} limit 1
+      `);
+      const row = rows[0];
+      if (!row) throw new SquadiaError(404, "Análise audiovisual não encontrada.");
+      const mapped = mapVideoAnalysis(row);
+      const sectionsParam = asString(req.query.sections).trim();
+      const sections = sectionsParam ? sectionsParam.split(",").map((entry) => entry.trim()).filter(Boolean) : [];
+      const videoMdSections: Record<string, string> = {};
+      const packageDir = asString(row.package_dir).trim();
+      if (packageDir) {
+        const wanted = sections.length > 0 ? sections : ["video", "timeline"];
+        const mapFiles: Record<string, string> = {
+          video: "VIDEO.md", timeline: "video/timeline.md", content: "video/content.md", cast: "video/cast.md",
+          sound: "video/sound.md", rhythm: "video/rhythm.md", packaging: "video/packaging.md",
+          remake: "video/remake.md", moments: "video/moments.md", look: "video/look.md",
+          analysis: "squadia-analysis.md", storyboard: "squadia-storyboard.json", camera: "squadia-camera.json",
+        };
+        const base = path.resolve(packageDir);
+        for (const section of wanted) {
+          const rel = mapFiles[section];
+          if (!rel) continue;
+          const filePath = path.resolve(base, rel);
+          if (!filePath.startsWith(base + path.sep)) continue;
+          const content = await readFile(filePath, "utf8").catch(() => null);
+          if (content) videoMdSections[section] = content.slice(0, 32_000);
+        }
+      }
+      res.json({ analysis: mapped, videoMd: videoMdSections, availableVideoMdSections: ["video", "timeline", "content", "cast", "sound", "rhythm", "packaging", "remake", "moments", "look", "analysis", "storyboard", "camera"] });
+    }, res);
+  });
+
+  router.post("/creative/video/analyses/:id/storyboard", async (req: Request, res: Response) => {
+    await withDb(async (database) => {
+      const body = asRecord(req.body);
+      const companyId = requireCompany(body.companyId ?? req.query.companyId);
+      const id = requireUuid(req.params.id, "analysisId");
+      const rows = await rowsOf(database, sql`
+        select id, company_id, client_id, campaign_id, status from ${sql.raw(T.videoAnalyses)} where id = ${id} and company_id = ${companyId} limit 1
+      `);
+      const row = rows[0];
+      if (!row) throw new SquadiaError(404, "Análise audiovisual não encontrada.");
+      if (row.status !== "succeeded") throw new SquadiaError(409, "A análise audiovisual ainda não foi concluída.");
+      const jobId = randomUUID();
+      const now = nowIso();
+      const jobParams = {
+        analysisId: id,
+        clientId: row.client_id ?? null,
+        campaignId: row.campaign_id ?? null,
+        brief: asRecord(body.brief),
+        headline: asString(body.headline) || undefined,
+        body: asString(body.body) || undefined,
+        callToAction: asString(body.callToAction) || undefined,
+        width: asNumber(body.width), height: asNumber(body.height), fps: asNumber(body.fps),
+        durationSeconds: asNumber(body.durationSeconds), maxScenes: asNumber(body.maxScenes),
+        createProject: body.createProject !== false,
+        name: asString(body.name) || undefined,
+      };
+      await database.execute(sql`
+        insert into ${sql.raw(T.jobs)}
+          (id, company_id, issue_id, project_id, run_id, agent_id, tool_name, kind, status, progress, progress_label, params, result, error, error_code, attempts, max_attempts, timeout_ms, cancel_requested, work_dir, created_at, started_at, finished_at, updated_at)
+        values
+          (${jobId}, ${companyId}, null, null, null, null, ${"creative_storyboard_extract"}, ${"reavideo.storyboard"}, ${"queued"}, 0, ${"Extraindo storyboard original na fila"}, ${JSON.stringify(jobParams)}::jsonb,
+           null, null, null, 0, 1, ${10 * 60_000}, false, null, ${now}, null, null, ${now})
+      `);
+      res.status(202).json({ jobId, analysisId: id, status: "queued" });
+    }, res);
+  });
+
+  router.post("/creative/video/analyses/:id/compare", async (req: Request, res: Response) => {
+    await withDb(async (database) => {
+      const body = asRecord(req.body);
+      const companyId = requireCompany(body.companyId ?? req.query.companyId);
+      const id = requireUuid(req.params.id, "analysisId");
+      const rows = await rowsOf(database, sql`
+        select id, company_id, client_id, campaign_id, status from ${sql.raw(T.videoAnalyses)} where id = ${id} and company_id = ${companyId} limit 1
+      `);
+      const row = rows[0];
+      if (!row) throw new SquadiaError(404, "Análise audiovisual de referência não encontrada.");
+      if (row.status !== "succeeded") throw new SquadiaError(409, "A análise de referência ainda não foi concluída.");
+      const targetAnalysisId = asString(body.targetAnalysisId).trim() ? requireUuid(body.targetAnalysisId, "targetAnalysisId") : null;
+      const targetAssetId = asString(body.targetAssetId).trim() ? requireUuid(body.targetAssetId, "targetAssetId") : null;
+      const targetArtifactId = asString(body.targetArtifactId).trim() ? requireUuid(body.targetArtifactId, "targetArtifactId") : null;
+      if (!targetAnalysisId && !targetAssetId && !targetArtifactId) {
+        throw new SquadiaError(400, "Informe targetAnalysisId, targetAssetId ou targetArtifactId para comparar.");
+      }
+      if (targetAnalysisId) {
+        const targetRows = await rowsOf(database, sql`select id, company_id, status from ${sql.raw(T.videoAnalyses)} where id = ${targetAnalysisId} and company_id = ${companyId} limit 1`);
+        if (!targetRows[0]) throw new SquadiaError(404, "Análise do resultado não encontrada.");
+        if (targetRows[0].status !== "succeeded") throw new SquadiaError(409, "A análise do resultado ainda não foi concluída.");
+      }
+      const jobId = randomUUID();
+      const now = nowIso();
+      const jobParams = {
+        referenceAnalysisId: id,
+        targetAnalysisId,
+        targetAssetId,
+        targetArtifactId,
+        clientId: row.client_id ?? null,
+        campaignId: row.campaign_id ?? null,
+        authorizedUse: true,
+      };
+      await database.execute(sql`
+        insert into ${sql.raw(T.jobs)}
+          (id, company_id, issue_id, project_id, run_id, agent_id, tool_name, kind, status, progress, progress_label, params, result, error, error_code, attempts, max_attempts, timeout_ms, cancel_requested, work_dir, created_at, started_at, finished_at, updated_at)
+        values
+          (${jobId}, ${companyId}, null, null, null, null, ${"creative_video_compare"}, ${"reavideo.compare"}, ${"queued"}, 0, ${"Comparação audiovisual na fila"}, ${JSON.stringify(jobParams)}::jsonb,
+           null, null, null, 0, 1, ${30 * 60_000}, false, null, ${now}, null, null, ${now})
+      `);
+      res.status(202).json({ jobId, analysisId: id, status: "queued" });
     }, res);
   });
 

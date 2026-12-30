@@ -54,6 +54,7 @@ export type MediaOperation =
   | "outpainting"
   | "upscaling"
   | "segmentation"
+  | "vision_analyze"
   | "design_list"
   | "design_import"
   | "design_export";
@@ -442,6 +443,7 @@ export interface CreativeDb {
   getComponent(componentId: string): Promise<ComponentStateRow | null>;
   listComponents(): Promise<ComponentStateRow[]>;
   upsertComponent(row: ComponentStateRow): Promise<void>;
+  removeComponent(componentId: string): Promise<void>;
   recordProviderUsage(row: ProviderUsageRow): Promise<void>;
   listProviderUsage(jobId: string): Promise<ProviderUsageRow[]>;
   insertArtDirection(row: ArtDirectionRow): Promise<void>;
@@ -651,6 +653,10 @@ export type CreativeMemoryKind =
   | "scene-continuity"
   | "campaign"
   | "style-reference"
+  | "video-reference"
+  | "video-analysis"
+  | "storyboard"
+  | "camera-style"
   | "negative"
   | "other";
 
@@ -703,4 +709,63 @@ export interface CreativeDb {
   getMemoryItem(id: string): Promise<CreativeMemoryRow | null>;
   listMemoryItems(filter: CreativeMemoryFilter): Promise<CreativeMemoryRow[]>;
   listProviderUsageByCompany(filter: ProviderUsageFilter): Promise<ProviderUsageRow[]>;
+  insertVideoAnalysis(row: VideoAnalysisRow): Promise<void>;
+  updateVideoAnalysis(id: string, patch: Partial<VideoAnalysisRow>): Promise<boolean>;
+  getVideoAnalysis(id: string): Promise<VideoAnalysisRow | null>;
+  listVideoAnalyses(filter: VideoAnalysisFilter): Promise<VideoAnalysisRow[]>;
+}
+
+// ---------------------------------------------------------------------------
+// ReaVideo audiovisual intelligence (fb28 integration)
+// ---------------------------------------------------------------------------
+
+export interface VideoAnalysisRow {
+  id: string;
+  companyId: string;
+  clientId: string | null;
+  campaignId: string | null;
+  issueId: string | null;
+  sourceAssetId: string | null;
+  sourceArtifactId: string | null;
+  sourceSha256: string;
+  sourceFilename: string;
+  sourceContentType: string;
+  durationMs: number | null;
+  width: number | null;
+  height: number | null;
+  fps: number | null;
+  kind: string;
+  status: string;
+  language: string;
+  options: JsonObject;
+  summary: JsonObject;
+  knowledge: JsonObject;
+  semantic: JsonObject;
+  limitations: string[];
+  packageDir: string;
+  videoMdAssetId: string | null;
+  breakdownAssetId: string | null;
+  reportAssetId: string | null;
+  storyboardAssetId: string | null;
+  timelineAssetId: string | null;
+  keyframes: JsonObject[];
+  artifacts: JsonObject;
+  providerIds: string[];
+  costCents: number;
+  error: string | null;
+  errorCode: string | null;
+  createdBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+}
+
+export interface VideoAnalysisFilter {
+  companyId: string;
+  clientId?: string | null;
+  campaignId?: string | null;
+  sourceSha256?: string;
+  statuses?: string[];
+  kinds?: string[];
+  limit?: number;
 }

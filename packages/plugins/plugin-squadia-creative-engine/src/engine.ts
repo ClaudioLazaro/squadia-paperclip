@@ -1,7 +1,7 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createServer as createNetServer, type AddressInfo } from "node:net";
 import sharp from "sharp";
-import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -92,7 +92,7 @@ import {
   type MediaProbe,
   type VideoCodecPreference,
 } from "./media.js";
-import { ensureLayout, layoutFor, newId, nowIso, resolveDataDir, sanitizeFilename, sha256Hex, slugFromFilename, type DataLayout } from "./paths.js";
+import { ensureLayout, layoutFor, newId, nowIso, resolveDataDir, safeSegment, sanitizeFilename, sha256Hex, slugFromFilename, type DataLayout } from "./paths.js";
 import { createPresentation } from "./presentations.js";
 import { buildStarterScene } from "./scene-builder.js";
 import {
@@ -112,6 +112,27 @@ import {
   type SceneImageSource,
   type SceneTheme,
 } from "./scene-graph.js";
+import {
+  buildCameraReport,
+  buildOriginalStoryboard,
+  buildReferenceGuidance,
+  buildSemanticPrompt,
+  buildStudioDocumentFromStoryboard,
+  compareKnowledge,
+  extractVideoMdSections,
+  imageFilesFromPackage,
+  knowledgeSummary,
+  mergeSemanticIntoKnowledge,
+  normalizeSemanticAnalysis,
+  parseBreakdownToKnowledge,
+  readBreakdownJson,
+  renderAnalysisMarkdown,
+  runReaVideoCli,
+  semanticToReviewAnswers,
+  type ReaVideoKnowledge,
+  type ReaVideoRuntime,
+  VIDEO_SEMANTIC_JSON_SCHEMA,
+} from "./reavideo.js";
 import {
   assembleVideoClips,
   buildCuesFromScenes,
@@ -142,6 +163,7 @@ import type {
   RuntimeConfig,
   StudioProjectRow,
   TemplateRow,
+  VideoAnalysisRow,
 } from "./types.js";
 import { validateArtifact as validateArtifactModule, type ValidationExpected, type ValidationReport } from "./validation.js";
 import { reviewVisual, visualReviewRubricDescription, visualReviewSummary, type VisionReviewContext, type VisualReviewReport } from "./visual-review.js";
@@ -165,6 +187,36 @@ interface RunCtxLike {
   agentId?: string;
   runId?: string;
   projectId?: string;
+}
+
+
+function textValue(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function truncateText(value: string, max: number): string {
+  const clean = value.replace(/\s+/g, " ").trim();
+  return clean.length > max ? `${clean.slice(0, Math.max(0, max - 1)).trimEnd()}…` : clean;
+}
+
+function assetSummaryLite(asset: CreativeAssetRow): JsonObject {
+  return {
+    id: asset.id,
+    kind: asset.kind,
+    name: asset.name,
+    filename: asset.filename,
+    contentType: asset.contentType,
+    byteSize: asset.byteSize,
+    sha256: asset.sha256,
+    durationMs: asset.durationMs,
+    width: asset.width,
+    height: asset.height,
+    status: asset.status,
+    approved: asset.approved,
+    clientId: asset.clientId,
+    campaignId: asset.campaignId,
+    license: asset.license,
+  };
 }
 
 function asString(value: unknown): string | undefined {
@@ -2485,6 +2537,24 @@ export class CreativeEngine {
         binary: binaries.blender,
         componentCatalogId: "blender",
       },
+      reavideo: await (async () => {
+        const runtime = await this.components.resolveReaVideo();
+        return {
+          installed: Boolean(runtime),
+          componentCatalogId: "reavideo",
+          platformSupported: Boolean(components.find((component) => component.id === "reavideo")?.platformSupported),
+          version: runtime?.version ?? null,
+          sourceCommit: runtime?.sourceCommit ?? null,
+          pythonPath: runtime?.pythonPath ?? null,
+          modelsDir: runtime?.modelsDir ?? null,
+          capabilities: [
+            "video_decompose", "storyboard_extract", "keyframes", "camera_analysis",
+            "audio_stems_onnx", "video_md_package", "video_compare", "reference_memory",
+            "provider_gateway_multimodal_optional",
+          ],
+          note: "Camada de inteligência audiovisual local/opcional; geração/composição/render continuam no Creative Engine (Skia/Konva/Blender/FFmpeg/Provider Gateway).",
+        };
+      })(),
       comfyuiManaged: {
         installed: components.some((component) => component.id === "comfyui" && component.installed),
         platformSupported: Boolean(components.find((component) => component.id === "comfyui")?.platformSupported),
@@ -2537,10 +2607,11 @@ export class CreativeEngine {
   async componentsInstall(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
     const componentId = asString(params.componentId) ?? asString(params.id);
     if (!componentId) throw new CreativeError("component_id_required", "Informe componentId");
+    const action = asString(params.action) ?? (params.uninstall === true ? "uninstall" : "install");
     return this.enqueueAndWait(
       "components.install",
       "creative_components_install",
-      { componentId, authorize: asBool(params.authorize), waitMs: params.waitMs },
+      { componentId, action, authorize: asBool(params.authorize), waitMs: params.waitMs },
       runCtx,
       { timeoutMs: 30 * 60_000 },
     );
@@ -4091,6 +4162,7 @@ export class CreativeEngine {
       references: PipelineReference[];
       brand?: BrandKit;
       config?: RuntimeConfig;
+      referenceVideo?: import("./orchestrator.js").ReferenceVideoGuidance | null;
     },
     ctx: { jobId: string | null; workDir: string; signal?: AbortSignal },
   ): Promise<CreativeOrchestrationPlan> {
@@ -4141,6 +4213,7 @@ export class CreativeEngine {
       brand,
       artDirection: effectiveArtDirection,
       capabilities,
+      referenceVideo: input.referenceVideo ?? null,
       memory: {
         styleTokens: memoryTokens,
         negativeTokens: [],
@@ -4505,6 +4578,7 @@ export class CreativeEngine {
         references: input.references,
         brand,
         config,
+        referenceVideo: input.referenceVideo ?? null,
       }, { jobId: job.id, workDir, signal: ctx.signal }),
       resolveEditPlan: async (input) => this.resolveEditPlanFor(companyId, {
         instruction: input.instruction,
@@ -5376,6 +5450,1158 @@ export class CreativeEngine {
     return JSON.parse(JSON.stringify(result)) as JsonObject;
   }
 
+  // -------------------------------------------------------------------------
+  // ReaVideo audiovisual intelligence integration (fb28)
+  // -------------------------------------------------------------------------
+
+  private async requireReaVideoRuntime(): Promise<ReaVideoRuntime> {
+    const runtime = await this.components.resolveReaVideo();
+    if (!runtime) {
+      throw new CreativeError(
+        "component_required",
+        "O componente ReaVideo não está instalado. Instale-o com creative_components_install(componentId=\"reavideo\", authorize=true) após confirmar o tamanho (~720 MB) e as licenças (Apache-2.0 no ReaVideo; pesos/modelos com licenças próprias). A análise local não exige API externa.",
+        { componentId: "reavideo", requiresAuthorization: true, catalogEntry: "reavideo" },
+      );
+    }
+    return runtime;
+  }
+
+  private videoIsAllowedType(contentType: string, filename: string): boolean {
+    if (/^video\//i.test(contentType)) return true;
+    return /\.(mp4|m4v|mov|webm|mkv|avi)$/i.test(filename);
+  }
+
+  private async assertReferenceAuthorization(params: Record<string, unknown>, asset?: CreativeAssetRow | null): Promise<void> {
+    if (params.authorizedUse === true) return;
+    const authorized = asRecord(asset?.metadata).referenceAuthorized === true;
+    if (authorized) return;
+    throw new CreativeError(
+      "reference_authorization_required",
+      "Confirme que você tem autorização para analisar/importar este vídeo de referência (authorizedUse=true). Referências devem ser usadas para compreender técnicas e produzir materiais originais, sem copiar conteúdo protegido.",
+      { requires: "authorizedUse=true" },
+    );
+  }
+
+  private async resolveVideoSourceForEngine(
+    companyId: string,
+    params: Record<string, unknown>,
+    workDir: string,
+    scope: { clientId: string | null; campaignId: string | null },
+  ): Promise<{ filePath: string; filename: string; contentType: string; byteSize: number; sha256: string; assetId: string | null; artifactId: string | null; attachmentId: string | null }> {
+    const sourceRecord = asRecord(params.source);
+    const assetId = asString(params.assetId) ?? asString(sourceRecord.assetId);
+    if (assetId) {
+      const asset = await this.db.getAsset(assetId);
+      if (!asset || asset.companyId !== companyId) throw new CreativeError("asset_not_found", `Ativo de vídeo não encontrado: ${assetId}`);
+      if (asset.clientId && asset.clientId !== scope.clientId) {
+        throw new CreativeError("reference_cross_client_forbidden", "O vídeo de referência pertence a outro cliente e não pode ser analisado neste escopo.", { assetId, assetClientId: asset.clientId, requestedClientId: scope.clientId });
+      }
+      if (asset.campaignId && asset.campaignId !== scope.campaignId) {
+        throw new CreativeError("reference_cross_campaign_forbidden", "O vídeo de referência pertence a outra campanha/escopo e não pode ser analisado aqui.", { assetId, assetCampaignId: asset.campaignId, requestedCampaignId: scope.campaignId });
+      }
+      if (!this.videoIsAllowedType(asset.contentType, asset.filename)) {
+        throw new CreativeError("video_required", "O ativo informado não é um vídeo suportado (MP4/WebM/MOV/MKV/AVI).", { assetId, contentType: asset.contentType });
+      }
+      const info = await stat(asset.filePath).catch(() => null);
+      if (!info || !info.isFile()) throw new CreativeError("video_file_missing", "Arquivo do vídeo de referência não está mais disponível no disco.", { assetId });
+      return { filePath: asset.filePath, filename: asset.filename, contentType: asset.contentType, byteSize: info.size, sha256: asset.sha256, assetId: asset.id, artifactId: null, attachmentId: null };
+    }
+    const sourceInput = pickSourceInput(params.source) ?? pickSourceInput(params);
+    if (!sourceInput) throw new CreativeError("source_required", "Informe um vídeo de referência: assetId ou source (attachmentId, artifactId, filePath ou dataBase64).");
+    const resolved = await resolveSource(sourceInput, { db: this.db, host: this.host, layout: this.layout, env: this.env }, { companyId, workDir });
+    if (!this.videoIsAllowedType(resolved.contentType, resolved.filename)) {
+      throw new CreativeError("video_required", "A origem informada não é um vídeo suportado (MP4/WebM/MOV/MKV/AVI).", { filename: resolved.filename, contentType: resolved.contentType });
+    }
+    const bytes = await readFile(resolved.filePath);
+    const sha256 = resolved.sha256 || sha256Hex(bytes);
+    if (bytes.length > 512 * 1024 * 1024) throw new CreativeError("video_too_large", "Vídeo de referência excede 512 MB.");
+    return { filePath: resolved.filePath, filename: resolved.filename, contentType: resolved.contentType, byteSize: bytes.length, sha256, assetId: null, artifactId: resolved.artifactId ?? null, attachmentId: resolved.attachmentId ?? null };
+  }
+
+  private videoAnalysisOptions(params: Record<string, unknown>, kind: "analysis" | "decompose"): JsonObject {
+    const raw = asRecord(params.options);
+    const languageRaw = asString(params.language) ?? asString(raw.language) ?? "pt";
+    const language = ["pt", "en", "es", "zh"].includes(languageRaw) ? languageRaw : "pt";
+    const ocrLangRaw = asString(params.ocrLang) ?? asString(raw.ocrLang);
+    return {
+      language,
+      ocr: params.noOcr === true ? false : raw.ocr !== false,
+      ocrLang: ocrLangRaw && ["zh", "en", "ja", "ko"].includes(ocrLangRaw) ? ocrLangRaw : (language === "zh" ? "zh" : "en"),
+      packaging: params.packaging === false ? false : raw.packaging !== false,
+      stems: params.stems === false ? false : raw.stems !== false,
+      moments: params.moments === true || raw.moments === true,
+      asr: false,
+      useGateway: kind === "analysis" && (params.useGateway === true || params.multimodal === true || raw.useGateway === true),
+      providerId: asString(params.providerId) ?? asString(raw.providerId) ?? null,
+      model: asString(params.model) ?? asString(raw.model) ?? null,
+      authorizeSpend: params.authorizeSpend === true || raw.authorizeSpend === true,
+      question: asString(params.question) ?? asString(raw.question) ?? null,
+      maxImages: Math.max(1, Math.min(6, Math.round(asNumber(params.maxImages) ?? asNumber(raw.maxImages) ?? 4))),
+      force: params.force === true || raw.force === true,
+      approved: params.approved !== false && raw.approved !== false,
+      importSource: raw.importSource !== false,
+    };
+  }
+
+  private async createVideoAnalysisRow(input: {
+    companyId: string;
+    clientId: string | null;
+    campaignId: string | null;
+    issueId: string | null;
+    sourceAssetId: string | null;
+    sourceArtifactId: string | null;
+    kind: string;
+    options: JsonObject;
+    createdBy: string | null;
+  }): Promise<VideoAnalysisRow> {
+    const now = nowIso();
+    const row: VideoAnalysisRow = {
+      id: newId(),
+      companyId: input.companyId,
+      clientId: input.clientId,
+      campaignId: input.campaignId,
+      issueId: input.issueId,
+      sourceAssetId: input.sourceAssetId,
+      sourceArtifactId: input.sourceArtifactId,
+      sourceSha256: "",
+      sourceFilename: "",
+      sourceContentType: "video/mp4",
+      durationMs: null,
+      width: null,
+      height: null,
+      fps: null,
+      kind: input.kind,
+      status: "queued",
+      language: asString(input.options.language) ?? "pt",
+      options: input.options,
+      summary: {},
+      knowledge: {},
+      semantic: {},
+      limitations: [],
+      packageDir: "",
+      videoMdAssetId: null,
+      breakdownAssetId: null,
+      reportAssetId: null,
+      storyboardAssetId: null,
+      timelineAssetId: null,
+      keyframes: [],
+      artifacts: {},
+      providerIds: [],
+      costCents: 0,
+      error: null,
+      errorCode: null,
+      createdBy: input.createdBy,
+      createdAt: now,
+      updatedAt: now,
+      completedAt: null,
+    };
+    await this.db.insertVideoAnalysis(row);
+    return row;
+  }
+
+  private async loadVideoAnalysisRow(companyId: string, analysisId: string, options: { checkScope?: { clientId?: string | null; campaignId?: string | null } } = {}): Promise<VideoAnalysisRow> {
+    const row = await this.db.getVideoAnalysis(analysisId);
+    if (!row || row.companyId !== companyId) throw new CreativeError("video_analysis_not_found", `Análise audiovisual não encontrada: ${analysisId}`);
+    if (options.checkScope) {
+      const clientId = options.checkScope.clientId ?? null;
+      const campaignId = options.checkScope.campaignId ?? null;
+      if (row.clientId && options.checkScope.clientId !== undefined && row.clientId !== clientId) {
+        throw new CreativeError("reference_cross_client_forbidden", "Análise pertencente a outro cliente não pode ser acessada neste escopo.", { analysisId, analysisClientId: row.clientId });
+      }
+      if (row.campaignId && options.checkScope.campaignId !== undefined && row.campaignId !== campaignId) {
+        throw new CreativeError("reference_cross_campaign_forbidden", "Análise pertencente a outra campanha não pode ser acessada neste escopo.", { analysisId, analysisCampaignId: row.campaignId });
+      }
+    }
+    return row;
+  }
+
+  private videoAnalysisPublicPayload(row: VideoAnalysisRow, knowledge?: ReaVideoKnowledge | null, includeFull = false): JsonObject {
+    const k = knowledge ?? (Object.keys(row.knowledge).length > 0 ? row.knowledge as unknown as ReaVideoKnowledge : null);
+    const semantic = asRecord(row.semantic);
+    const artifacts = asRecord(row.artifacts);
+    return {
+      analysisId: row.id,
+      status: row.status,
+      kind: row.kind,
+      companyId: row.companyId,
+      clientId: row.clientId,
+      campaignId: row.campaignId,
+      source: {
+        filename: row.sourceFilename,
+        sha256: row.sourceSha256,
+        contentType: row.sourceContentType,
+        durationSeconds: row.durationMs === null ? null : Math.round((row.durationMs / 1000) * 100) / 100,
+        width: row.width,
+        height: row.height,
+        fps: row.fps,
+        assetId: row.sourceAssetId,
+        artifactId: row.sourceArtifactId,
+      },
+      summary: row.summary,
+      verdict: k?.verdict ?? null,
+      shots: k ? k.shots.map((shot) => ({
+        id: shot.id,
+        index: shot.index,
+        startSeconds: shot.startSeconds,
+        endSeconds: shot.endSeconds,
+        durationSeconds: shot.durationSeconds,
+        productionMethod: shot.productionMethod,
+        description: shot.description,
+        narrative: shot.narrative,
+        camera: shot.camera,
+        lighting: shot.lighting,
+        composition: shot.composition,
+        visualStyle: shot.visualStyle,
+        overlays: shot.overlays,
+        onScreenText: shot.onScreenText,
+        keyframes: shot.keyframes,
+        assets: shot.assets,
+        productionTechniques: shot.productionTechniques,
+        prompts: shot.prompts,
+        evidence: shot.evidence,
+      })) : asArray(asRecord(row.summary).shots),
+      narrative: k?.narrative ?? null,
+      cast: k?.cast ?? null,
+      audio: k?.audio ?? null,
+      packaging: k ? { counts: k.packaging.counts, cueCount: k.packaging.textCues.length, summary: k.packaging.summary, files: k.packaging.files } : null,
+      creativeGuidance: k?.creativeGuidance ?? null,
+      evidence: k?.evidence?.slice(0, 60) ?? [],
+      inferences: k?.inferences?.slice(0, 60) ?? [],
+      evidencePolicy: {
+        observedAndMeasured: "Campo evidence/kind=measured|observed com fonte e confiança.",
+        inferred: "Campo inferences/productionMethod.evidenceType=inferred com probabilidade/confiança.",
+        note: "Método de produção por ferramentas determinísticas é inferência probabilística; revisão multimodal/agente é observada e fundida com evidência.",
+      },
+      semantic: {
+        status: textValue(semantic.status) || "not_requested",
+        method: textValue(semantic.method) || null,
+        providerId: textValue(semantic.providerId) || null,
+        model: textValue(semantic.model) || null,
+        reason: textValue(semantic.reason) || null,
+        appliedToReaVideo: semantic.appliedToReaVideo === true,
+        overview: semantic.overview ?? null,
+        techniques: semantic.techniques ?? [],
+        originalScenePrompts: semantic.originalScenePrompts ?? [],
+        cast: semantic.cast ?? null,
+      },
+      artifacts,
+      assets: {
+        sourceAssetId: row.sourceAssetId,
+        videoMdAssetId: row.videoMdAssetId,
+        breakdownAssetId: row.breakdownAssetId,
+        reportAssetId: row.reportAssetId,
+        storyboardAssetId: row.storyboardAssetId,
+        timelineAssetId: row.timelineAssetId,
+        keyframes: row.keyframes,
+        ...asRecord(artifacts.assets),
+      },
+      memoryId: textValue(artifacts.memoryId) || null,
+      packageDir: row.packageDir,
+      limitations: row.limitations,
+      providerIds: row.providerIds,
+      costCents: row.costCents,
+      cached: Boolean(artifacts.cachedFromAnalysisId),
+      createdBy: row.createdBy,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+      completedAt: row.completedAt,
+      ...(includeFull ? { knowledge: k as unknown as JsonObject, semanticData: semantic } : {}),
+    };
+  }
+
+  private async registerReaVideoPackageAsset(input: {
+    companyId: string;
+    clientId: string | null;
+    campaignId: string | null;
+    packageDir: string;
+    relativePath: string;
+    kind: string;
+    name: string;
+    contentType?: string;
+    tags: string[];
+    approved: boolean;
+    analysisId: string;
+    sourceSha256: string;
+    license?: JsonObject;
+    metadata?: JsonObject;
+  }): Promise<CreativeAssetRow | null> {
+    const resolved = path.resolve(input.packageDir, input.relativePath);
+    if (!resolved.startsWith(path.resolve(input.packageDir) + path.sep)) return null;
+    const bytes = await readFile(resolved).catch(() => null);
+    if (!bytes?.length) return null;
+    const filename = path.basename(resolved);
+    try {
+      return await this.assets.save({
+        companyId: input.companyId,
+        clientId: input.clientId,
+        campaignId: input.campaignId,
+        kind: input.kind,
+        name: input.name.slice(0, 180),
+        filename,
+        bytes,
+        contentType: input.contentType,
+        tags: ["reavideo", ...input.tags],
+        status: input.approved ? "approved" : "draft",
+        approved: input.approved,
+        metadata: { analysisId: input.analysisId, packagePath: input.relativePath, sourceVideoSha256: input.sourceSha256, ...(input.metadata ?? {}) },
+        provenance: {
+          source: "reavideo",
+          tool: "creative_video_analyze",
+          analysisId: input.analysisId,
+          sourceVideoSha256: input.sourceSha256,
+          reaVideoCommit: "fc2879f92e7392311aa312bbba2fe5c1a7c30362",
+        },
+        license: input.license ?? {
+          type: "analysis-derived",
+          holder: "SquadIA",
+          restrictions: "Conhecimento/artefato derivado de referência autorizada; não reutilizar conteúdo protegido da obra original.",
+          commercialUse: true,
+          attributionRequired: false,
+        },
+      });
+    } catch (err) {
+      this.logger.warn(`Falha ao salvar ativo ReaVideo ${input.relativePath}: ${errorMessageOf(err)}`);
+      return null;
+    }
+  }
+
+  private async registerReaVideoArtifact(input: {
+    companyId: string;
+    jobId: string | null;
+    issueId: string | null;
+    agentId: string | null;
+    packageDir: string;
+    relativePath: string;
+    filename?: string;
+    contentType: string;
+    metadata?: JsonObject;
+  }): Promise<JsonObject | null> {
+    const resolved = path.resolve(input.packageDir, input.relativePath);
+    if (!resolved.startsWith(path.resolve(input.packageDir) + path.sep)) return null;
+    const info = await stat(resolved).catch(() => null);
+    if (!info?.isFile() || info.size <= 0) return null;
+    try {
+      const artifact = await this.artifacts.registerFile({
+        sourcePath: resolved,
+        filename: input.filename ?? path.basename(resolved),
+        contentType: input.contentType,
+        context: { companyId: input.companyId, issueId: input.issueId, jobId: input.jobId, runId: null, agentId: input.agentId },
+        metadata: { tool: "creative_video_analyze", ...(input.metadata ?? {}) },
+      });
+      return artifactSummary(artifact);
+    } catch (err) {
+      this.logger.warn(`Falha ao registrar artefato ReaVideo ${input.relativePath}: ${errorMessageOf(err)}`);
+      return null;
+    }
+  }
+
+  private async runReaVideoAnalysisCore(input: {
+    companyId: string;
+    clientId: string | null;
+    campaignId: string | null;
+    jobId: string | null;
+    issueId: string | null;
+    agentId: string | null;
+    workDir: string;
+    signal?: AbortSignal;
+    report?: (percent: number, label: string) => Promise<void>;
+    row: VideoAnalysisRow;
+    kind: "analysis" | "decompose";
+    sourceParams: Record<string, unknown>;
+    options: JsonObject;
+    createdBy: string | null;
+  }): Promise<{ row: VideoAnalysisRow; knowledge: ReaVideoKnowledge; cached: boolean }> {
+    const { companyId, kind, options } = input;
+    let row = input.row;
+    const report = async (percent: number, label: string) => {
+      if (input.report) await input.report(percent, label).catch(() => undefined);
+    };
+    const runtime = await this.requireReaVideoRuntime();
+    await report(3, "Resolvendo vídeo de referência");
+    const source = await this.resolveVideoSourceForEngine(companyId, input.sourceParams, input.workDir, { clientId: row.clientId, campaignId: row.campaignId });
+    let probe: MediaProbe | null = null;
+    try {
+      probe = await probeMedia(source.filePath, this.components, { signal: input.signal, allowDownload: false });
+    } catch (err) {
+      this.logger.warn(`Probe do vídeo de referência falhou: ${errorMessageOf(err)}`);
+    }
+    const width = typeof probe?.video?.width === "number" ? probe.video.width : null;
+    const height = typeof probe?.video?.height === "number" ? probe.video.height : null;
+    const fps = typeof probe?.video?.fps === "number" ? probe.video.fps : null;
+    const durationMs = typeof probe?.durationSeconds === "number" ? Math.round(probe.durationSeconds * 1000) : null;
+    const now = nowIso();
+    await this.db.updateVideoAnalysis(row.id, {
+      status: "running",
+      sourceAssetId: source.assetId ?? row.sourceAssetId,
+      sourceArtifactId: source.artifactId ?? row.sourceArtifactId,
+      sourceSha256: source.sha256,
+      sourceFilename: source.filename,
+      sourceContentType: source.contentType,
+      durationMs,
+      width,
+      height,
+      fps,
+      updatedAt: now,
+    });
+    row = { ...row, status: "running", sourceSha256: source.sha256, sourceFilename: source.filename, sourceContentType: source.contentType, durationMs, width, height, fps, sourceAssetId: source.assetId ?? row.sourceAssetId };
+
+    // Cache by source SHA-256 + exact client/campaign isolation + requested kind/semantic mode.
+    const force = options.force === true;
+    if (!force) {
+      const candidates = await this.db.listVideoAnalyses({ companyId, sourceSha256: source.sha256, limit: 100 });
+      const useGateway = options.useGateway === true;
+      const usable: VideoAnalysisRow[] = [];
+      for (const candidate of candidates) {
+        if (candidate.id === row.id || candidate.status !== "succeeded") continue;
+        if (candidate.clientId !== row.clientId || candidate.campaignId !== row.campaignId) continue;
+        if (kind === "analysis") {
+          if (candidate.kind !== "analysis") continue;
+          if (useGateway) {
+            const semantic = asRecord(candidate.semantic);
+            if (textValue(semantic.status) !== "available") continue;
+            const requestedProvider = textValue(options.providerId);
+            const requestedModel = textValue(options.model);
+            if (requestedProvider && textValue(semantic.providerId) !== requestedProvider) continue;
+            if (requestedModel && textValue(semantic.model) !== requestedModel) continue;
+          }
+        }
+        if (!candidate.packageDir) continue;
+        const breakdownOk = await stat(path.join(candidate.packageDir, "breakdown.json")).then((info) => info.isFile()).catch(() => false);
+        if (breakdownOk) usable.push(candidate);
+      }
+      const cached = usable.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+      if (cached) {
+        await report(40, "Reutilizando análise ReaVideo em cache para o mesmo vídeo/escopo");
+        const artifacts = { ...cached.artifacts, cachedFromAnalysisId: cached.id };
+        await this.db.updateVideoAnalysis(row.id, {
+          status: "succeeded",
+          sourceAssetId: row.sourceAssetId ?? cached.sourceAssetId,
+          sourceSha256: cached.sourceSha256,
+          sourceFilename: cached.sourceFilename,
+          sourceContentType: cached.sourceContentType,
+          durationMs: cached.durationMs,
+          width: cached.width,
+          height: cached.height,
+          fps: cached.fps,
+          language: cached.language,
+          summary: cached.summary,
+          knowledge: cached.knowledge,
+          semantic: cached.semantic,
+          limitations: cached.limitations,
+          packageDir: cached.packageDir,
+          videoMdAssetId: cached.videoMdAssetId,
+          breakdownAssetId: cached.breakdownAssetId,
+          reportAssetId: cached.reportAssetId,
+          storyboardAssetId: cached.storyboardAssetId,
+          timelineAssetId: cached.timelineAssetId,
+          keyframes: cached.keyframes,
+          artifacts,
+          providerIds: cached.providerIds,
+          costCents: 0,
+          error: null,
+          errorCode: null,
+          updatedAt: nowIso(),
+          completedAt: nowIso(),
+        });
+        const updated = (await this.db.getVideoAnalysis(row.id)) ?? { ...row, status: "succeeded", completedAt: nowIso() };
+        return { row: updated, knowledge: cached.knowledge as unknown as ReaVideoKnowledge, cached: true };
+      }
+    }
+
+    const packageDir = path.join(this.layout.root, "reavideo", safeSegment(companyId, "company"), row.id);
+    await mkdir(packageDir, { recursive: true });
+    if (force) await rm(packageDir, { recursive: true, force: true }).catch(() => undefined);
+    await mkdir(packageDir, { recursive: true });
+    await this.db.updateVideoAnalysis(row.id, { packageDir, updatedAt: nowIso() });
+    row = { ...row, packageDir };
+
+    let ffmpeg = await this.components.resolveBinary("ffmpeg");
+    if (!ffmpeg) {
+      try {
+        ffmpeg = await this.components.ensureBinary("ffmpeg", { signal: input.signal, allowDownload: false });
+      } catch {
+        throw new CreativeError("component_required", "FFmpeg é necessário para o ReaVideo. Instale o componente ffmpeg.", { componentId: "ffmpeg" });
+      }
+    }
+    const reportLanguage = textValue(options.language) === "zh" ? "zh" : "en";
+    const semanticLanguage = textValue(options.language) === "pt" ? "pt" : reportLanguage;
+    const args = ["decompose", source.filePath, "-o", packageDir, "--lang", reportLanguage, "--no-vlm"];
+    if (options.ocr === false) args.push("--no-ocr");
+    else if (textValue(options.ocrLang)) args.push("--ocr-lang", textValue(options.ocrLang));
+    if (options.packaging === false) args.push("--no-packaging");
+    if (options.stems === false) args.push("--no-stems");
+    if (options.moments !== true) args.push("--no-moments");
+    args.push("--no-asr", "--no-speakers");
+
+    await report(8, "Executando análise determinística local (ReaVideo/ONNX)");
+    const ffmpegDir = path.dirname(ffmpeg.path);
+    const runtimeHome = path.join(this.layout.root, "reavideo", safeSegment(companyId, "company"), "home");
+    await mkdir(runtimeHome, { recursive: true });
+    let progress = 10;
+    const result = await runReaVideoCli(runtime, args, {
+      cwd: packageDir,
+      signal: input.signal,
+      timeoutMs: Math.max(60_000, (asNumber(options.timeoutSeconds) ?? 900) * 1000),
+      env: {
+        PATH: `${ffmpegDir}${path.delimiter}${process.env.PATH ?? ""}`,
+        REA_VIDEO_HOME: runtimeHome,
+        ...(textValue(options.ocrLang) ? { REA_OCR_LANG: textValue(options.ocrLang) } : {}),
+      },
+      onLine: (line) => {
+        if (/detected \d+ shots/i.test(line)) progress = Math.max(progress, 16);
+        else if (/separating stems/i.test(line)) progress = Math.max(progress, 23);
+        else if (/packaging layer/i.test(line)) progress = Math.max(progress, 30);
+        else if (/rendered shots/i.test(line)) progress = Math.max(progress, 74);
+        else if (/done in/i.test(line)) progress = Math.max(progress, 88);
+        else if (/shot_\d+/i.test(line)) progress = Math.min(68, progress + 3);
+        if (progress > 10 && progress < 88) void report(progress, "ReaVideo analisando cenas, áudio e packaging").catch(() => undefined);
+      },
+    });
+    void result;
+    await report(88, "Consolidando breakdown e evidenças");
+    let breakdown = await readBreakdownJson(packageDir);
+    let knowledge = parseBreakdownToKnowledge(breakdown, { analysisId: row.id, language: reportLanguage });
+    let semanticPayload: JsonObject = { schema: "squadia.video-semantic.v1", status: "not_requested", method: "provider-gateway" };
+    const limitations = new Set<string>(knowledge.limitations);
+    const providerIds: string[] = [];
+    let costCents = 0;
+
+    if (kind === "analysis" && options.useGateway === true) {
+      await report(90, "Enriquecendo com análise multimodal via Provider Gateway");
+      try {
+        const config = await this.loadConfig(companyId);
+        const images = await imageFilesFromPackage(packageDir, knowledge, { maxImages: Math.max(1, Math.min(6, Math.round(asNumber(options.maxImages) ?? 4))) });
+        if (images.length === 0) {
+          throw new CreativeError("reavideo_no_frames", "Não há keyframes/imagens disponíveis para a análise multimodal.");
+        }
+        const { systemPrompt, prompt } = buildSemanticPrompt({
+          knowledge,
+          imageLabels: images.map((image) => ({ slot: image.slot, kind: image.kind, label: image.label, shotId: image.shotId })),
+          language: semanticLanguage,
+          question: asString(options.question) ?? undefined,
+        });
+        const response = await this.gateway.analyzeImages(config, {
+          prompt,
+          systemPrompt,
+          images: images.map((image) => ({ bytes: image.bytes, filename: path.basename(image.filePath), contentType: image.contentType })),
+          providerId: asString(options.providerId) ?? undefined,
+          model: asString(options.model) ?? undefined,
+          maxTokens: 3200,
+          authorizeSpend: options.authorizeSpend === true,
+          responseSchema: VIDEO_SEMANTIC_JSON_SCHEMA,
+        }, {
+          companyId,
+          jobId: input.jobId,
+          workDir: packageDir,
+          signal: input.signal,
+          authorizeSpend: options.authorizeSpend === true,
+        });
+        const parsed = this.parseJsonRecord(response.text);
+        if (!parsed) {
+          semanticPayload = { schema: "squadia.video-semantic.v1", status: "failed", method: "provider-gateway", providerId: response.providerId, model: response.model, reason: "invalid_json_response" };
+          limitations.add("Revisão multimodal configurada, mas o modelo não retornou JSON estruturado válido; mantida a análise determinística local.");
+        } else {
+          const normalized = normalizeSemanticAnalysis(parsed, knowledge);
+          semanticPayload = {
+            ...normalized,
+            status: "available",
+            providerId: response.providerId,
+            providerType: response.providerType,
+            model: response.model,
+            metadata: response.metadata,
+            appliedToReaVideo: false,
+          };
+          providerIds.push(response.providerId);
+          const answers = semanticToReviewAnswers(normalized, knowledge);
+          if (answers) {
+            const reviewer = `squadia-gateway:${response.providerId}:${response.model}`;
+            const answersPath = path.join(packageDir, "squadia_review_answers.json");
+            await writeFile(answersPath, JSON.stringify({ ...answers, by: reviewer }, null, 2), "utf8");
+            try {
+              const applied = await runReaVideoCli(runtime, ["apply-review", packageDir, answersPath, "--by", reviewer, "--lang", reportLanguage], {
+                cwd: packageDir,
+                signal: input.signal,
+                timeoutMs: 120_000,
+                env: { PATH: `${ffmpegDir}${path.delimiter}${process.env.PATH ?? ""}`, REA_VIDEO_HOME: runtimeHome },
+              });
+              const appliedSummary = (applied.stdout || "").trim().split(/\r?\n/).slice(-4).join(" | ");
+              semanticPayload.appliedToReaVideo = true;
+              semanticPayload.applySummary = appliedSummary.slice(0, 500);
+              breakdown = await readBreakdownJson(packageDir);
+              knowledge = parseBreakdownToKnowledge(breakdown, { analysisId: row.id, language: reportLanguage });
+              knowledge = mergeSemanticIntoKnowledge(knowledge, semanticPayload);
+            } catch (err) {
+              semanticPayload.applyError = errorMessageOf(err).slice(0, 400);
+              limitations.add(`Revisão multimodal obtida, mas não foi possível aplicar ao pacote ReaVideo (${errorMessageOf(err).slice(0, 160)}); dados semânticos preservados no SquadIA.`);
+              knowledge = mergeSemanticIntoKnowledge(knowledge, semanticPayload);
+            }
+          } else {
+            semanticPayload.status = "parsed";
+            knowledge = mergeSemanticIntoKnowledge(knowledge, semanticPayload);
+            limitations.add("Revisão multimodal obteve dados semânticos sem probabilidades de método suficientes para alterar o veredito do ReaVideo; conhecimentos adicionais foram preservados.");
+          }
+          for (const limitation of asArray(asRecord(semanticPayload.overview).limitations)) {
+            const value = textValue(limitation);
+            if (value) limitations.add(`Multimodal: ${value.slice(0, 240)}`);
+          }
+        }
+      } catch (err) {
+        const message = errorMessageOf(err);
+        semanticPayload = {
+          schema: "squadia.video-semantic.v1",
+          status: "unavailable",
+          method: "provider-gateway",
+          reason: message.slice(0, 500),
+        };
+        limitations.add(`Análise multimodal indisponível (${message.slice(0, 220)}); análise determinística local mantida como fallback.`);
+      }
+    } else if (kind === "analysis") {
+      limitations.add("Enriquecimento multimodal não solicitado (useGateway=false); conhecimento baseado em análise determinística local, OCR e áudio.");
+    }
+    knowledge.limitations = [...limitations];
+    if (kind === "decompose") {
+      knowledge.limitations = [...new Set([...knowledge.limitations, "Decomposição determinística local solicitada (creative_video_decompose); para síntese semântica completa use creative_video_analyze com useGateway=true quando houver provedor multimodal."])];
+    }
+
+    // Persist source video asset into library when it came from raw source and importSource is enabled.
+    let sourceAssetId = row.sourceAssetId ?? source.assetId;
+    if (!sourceAssetId && options.importSource !== false) {
+      try {
+        const sourceBytes = await readFile(source.filePath);
+        const saved = await this.assets.save({
+          companyId,
+          clientId: row.clientId,
+          campaignId: row.campaignId,
+          kind: "reference",
+          name: `Referência audiovisual — ${source.filename}`.slice(0, 180),
+          description: "Vídeo de referência importado para análise ReaVideo (uso autorizado; técnicas apenas, sem cópia de conteúdo protegido).",
+          tags: ["reavideo", "video-reference", "reference-authorized"],
+          status: "approved",
+          approved: true,
+          bytes: sourceBytes,
+          filename: source.filename,
+          contentType: source.contentType,
+          metadata: { mediaType: "video", durationMs, width, height, fps, sha256: source.sha256, referenceAuthorized: true, analysisId: row.id },
+          provenance: { source: "reavideo-analysis", originalFilename: source.filename, sha256: source.sha256, referenceAuthorized: true, analysisId: row.id },
+          license: { type: "reference-authorized", holder: asString(input.sourceParams.rightsHolder), restrictions: "Uso autorizado apenas como referência de técnicas; não redistribuir conteúdo da obra original.", commercialUse: null, attributionRequired: null },
+          createdBy: input.createdBy,
+        });
+        sourceAssetId = saved.id;
+      } catch (err) {
+        this.logger.warn(`Não foi possível salvar vídeo de referência na biblioteca: ${errorMessageOf(err)}`);
+      }
+    }
+
+    // Extra package outputs: normalized markdown/json + review answers/semantic.
+    const analysisJsonPath = path.join(packageDir, "squadia-analysis.json");
+    const analysisMdPath = path.join(packageDir, "squadia-analysis.md");
+    const summary = knowledgeSummary(knowledge);
+    const semanticForFile = { ...semanticPayload, generatedAt: nowIso() };
+    await writeFile(analysisJsonPath, JSON.stringify({
+      schema: "squadia.video-analysis-bundle.v1",
+      analysisId: row.id,
+      generatedAt: nowIso(),
+      source: knowledge.source,
+      knowledge,
+      semantic: semanticForFile,
+      summary,
+      evidencePolicy: { observedVsInferred: true, confidenceRequired: true },
+      limitations: knowledge.limitations,
+      provenance: {
+        reaVideoCommit: runtime.sourceCommit,
+        reaVideoVersion: runtime.version,
+        analyzer: "squadia-creative-engine/reavideo",
+        component: "reavideo",
+      },
+    }, null, 2), "utf8");
+    await writeFile(analysisMdPath, renderAnalysisMarkdown(knowledge, semanticForFile, { analysisId: row.id, packageDir, videoMdPath: path.join(packageDir, "VIDEO.md") }), "utf8");
+
+    await report(94, "Persistindo VIDEO.md, biblioteca e memória criativa");
+    const licenseForKnowledge: JsonObject = { type: "analysis-derived", holder: "SquadIA", restrictions: "Conhecimento derivado de referência autorizada; usar para técnicas/estrutura e produzir conteúdo original.", commercialUse: true, attributionRequired: false };
+    const assetsMap: JsonObject = {};
+    const saveAsset = async (rel: string, kind: string, name: string, approved: boolean, contentType?: string, license?: JsonObject) => {
+      const saved = await this.registerReaVideoPackageAsset({
+        companyId, clientId: row.clientId, campaignId: row.campaignId, packageDir, relativePath: rel, kind, name, contentType,
+        tags: ["video-analysis", kind], approved, analysisId: row.id, sourceSha256: source.sha256, license,
+      });
+      if (saved) assetsMap[rel] = saved.id;
+      return saved;
+    };
+    const videoMdAsset = await saveAsset("VIDEO.md", "document", `VIDEO.md — ${source.filename}`, true, "text/markdown", licenseForKnowledge);
+    const breakdownAsset = await saveAsset("breakdown.json", "document", `breakdown.json — ${source.filename}`, true, "application/json", licenseForKnowledge);
+    const analysisJsonAsset = await saveAsset("squadia-analysis.json", "document", `Análise estruturada (JSON) — ${source.filename}`, true, "application/json", licenseForKnowledge);
+    const analysisMdAsset = await saveAsset("squadia-analysis.md", "document", `Análise audiovisual (MD) — ${source.filename}`, true, "text/markdown", licenseForKnowledge);
+    await saveAsset("report.md", "document", `Relatório ReaVideo (MD) — ${source.filename}`, false, "text/markdown", licenseForKnowledge);
+    const reportAsset = await saveAsset("report.html", "document", `Relatório ReaVideo (HTML) — ${source.filename}`, false, "text/html", licenseForKnowledge);
+    const timelineAsset = await saveAsset("video/timeline.md", "document", `Timeline audiovisual — ${source.filename}`, true, "text/markdown", licenseForKnowledge);
+    await saveAsset("packaging/subtitles.srt", "document", `Legendas detectadas (SRT) — ${source.filename}`, false, "text/plain", licenseForKnowledge);
+    const storyboardAsset = await saveAsset("storyboard.jpg", "image", `Storyboard — ${source.filename}`, false, "image/jpeg", { type: "reference-derived", restrictions: "Uso interno como referência autorizada; não redistribuir." });
+    const keyframes: JsonObject[] = [];
+    for (const shot of knowledge.shots.slice(0, 12)) {
+      for (const [role, rel] of [["first_frame", textValue(asRecord(shot.assets).first_frame)], ["last_frame", textValue(asRecord(shot.assets).last_frame)], ["sheet", textValue(asRecord(shot.assets).sheet)]]) {
+        if (!rel) continue;
+        const saved = await saveAsset(rel, "image", `Keyframe ${role} — cena ${shot.index} (${source.filename})`, false, undefined, { type: "reference-derived", restrictions: "Uso interno como referência autorizada; não redistribuir." });
+        if (saved) keyframes.push({ shotId: shot.id, shotIndex: shot.index, timeSeconds: role === "first_frame" ? shot.startSeconds : role === "last_frame" ? shot.endSeconds : null, role, assetId: saved.id, path: rel });
+      }
+    }
+    const artifactMeta = { analysisId: row.id, sourceSha256: source.sha256, sourceFilename: source.filename };
+    const videoMdArtifact = await this.registerReaVideoArtifact({ companyId, jobId: input.jobId, issueId: input.issueId, agentId: input.agentId, packageDir, relativePath: "VIDEO.md", contentType: "text/markdown", metadata: artifactMeta });
+    const breakdownArtifact = await this.registerReaVideoArtifact({ companyId, jobId: input.jobId, issueId: input.issueId, agentId: input.agentId, packageDir, relativePath: "breakdown.json", contentType: "application/json", metadata: artifactMeta });
+    const analysisMdArtifact = await this.registerReaVideoArtifact({ companyId, jobId: input.jobId, issueId: input.issueId, agentId: input.agentId, packageDir, relativePath: "squadia-analysis.md", contentType: "text/markdown", metadata: artifactMeta });
+    const analysisJsonArtifact = await this.registerReaVideoArtifact({ companyId, jobId: input.jobId, issueId: input.issueId, agentId: input.agentId, packageDir, relativePath: "squadia-analysis.json", contentType: "application/json", metadata: artifactMeta });
+    const reportArtifact = await this.registerReaVideoArtifact({ companyId, jobId: input.jobId, issueId: input.issueId, agentId: input.agentId, packageDir, relativePath: "report.html", contentType: "text/html", metadata: artifactMeta });
+    const storyboardArtifact = await this.registerReaVideoArtifact({ companyId, jobId: input.jobId, issueId: input.issueId, agentId: input.agentId, packageDir, relativePath: "storyboard.jpg", contentType: "image/jpeg", metadata: artifactMeta });
+    const timelineArtifact = await this.registerReaVideoArtifact({ companyId, jobId: input.jobId, issueId: input.issueId, agentId: input.agentId, packageDir, relativePath: "video/timeline.md", contentType: "text/markdown", metadata: artifactMeta });
+
+    const scope = row.campaignId ? "campaign" : row.clientId ? "client" : "company";
+    let memoryId: string | null = null;
+    try {
+      const memory = await this.memory.save({
+        companyId,
+        clientId: row.clientId,
+        campaignId: row.campaignId,
+        kind: "video-analysis",
+        name: `Análise audiovisual — ${source.filename}`.slice(0, 180),
+        description: truncateText(knowledge.verdict.summary, 380),
+        tags: ["reavideo", "video-analysis", "referencia-audiovisual"],
+        scope,
+        assetId: sourceAssetId,
+        referenceAssetIds: [sourceAssetId, videoMdAsset?.id, breakdownAsset?.id, analysisJsonAsset?.id, storyboardAsset?.id].filter((value): value is string => Boolean(value)),
+        content: {
+          analysisId: row.id,
+          sourceSha256: source.sha256,
+          sourceFilename: source.filename,
+          summary: knowledge.verdict.summary,
+          narrative: knowledge.narrative,
+          castStyle: knowledge.cast.style,
+          creativeGuidance: knowledge.creativeGuidance,
+          evidenceCount: knowledge.evidence.length,
+          inferenceCount: knowledge.inferences.length,
+          productionTechniques: knowledge.creativeGuidance.productionTechniques,
+          styleTokens: knowledge.creativeGuidance.styleTokens,
+          cameraGrammar: knowledge.creativeGuidance.cameraGrammar,
+          lightingGrammar: knowledge.creativeGuidance.lightingGrammar,
+          beatTemplate: knowledge.creativeGuidance.beatTemplate,
+          palette: knowledge.creativeGuidance.palette,
+          audioPlan: knowledge.creativeGuidance.audioPlan,
+          originalScenePrompts: knowledge.creativeGuidance.originalScenePrompts,
+          doNotCopy: knowledge.creativeGuidance.doNotCopy,
+          semanticStatus: textValue(semanticPayload.status) || "not_requested",
+          limitations: knowledge.limitations,
+          packageDir,
+          videoMdAssetId: videoMdAsset?.id ?? null,
+          breakdownAssetId: breakdownAsset?.id ?? null,
+          timelineAssetId: timelineAsset?.id ?? null,
+        },
+        status: "active",
+        approved: true,
+        createdBy: input.createdBy,
+      });
+      memoryId = memory.id;
+    } catch (err) {
+      this.logger.warn(`Falha ao salvar memória criativa da análise ReaVideo: ${errorMessageOf(err)}`);
+    }
+
+    try {
+      const usageRows = input.jobId ? await this.db.listProviderUsage(input.jobId) : [];
+      costCents = usageRows.reduce((sum, usage) => sum + (usage.costCents ?? 0), 0);
+    } catch {
+      costCents = 0;
+    }
+    const storedSummary: JsonObject = {
+      ...summary,
+      semantic: {
+        status: textValue(semanticPayload.status) || "not_requested",
+        providerId: textValue(semanticPayload.providerId) || null,
+        model: textValue(semanticPayload.model) || null,
+        appliedToReaVideo: semanticPayload.appliedToReaVideo === true,
+      },
+      evidenceCount: knowledge.evidence.length,
+      inferenceCount: knowledge.inferences.length,
+    };
+    const artifacts: JsonObject = {
+      videoMd: videoMdArtifact,
+      breakdown: breakdownArtifact,
+      analysisMd: analysisMdArtifact,
+      analysisJson: analysisJsonArtifact,
+      report: reportArtifact,
+      storyboard: storyboardArtifact,
+      timeline: timelineArtifact,
+      assets: assetsMap,
+      keyframeAssets: keyframes,
+      memoryId,
+      providerIds,
+      stems: knowledge.audio.stems,
+      limitations: knowledge.limitations,
+      evidenceCount: knowledge.evidence.length,
+      inferenceCount: knowledge.inferences.length,
+      sourceAssetId,
+      videoMdAssetId: videoMdAsset?.id ?? null,
+      breakdownAssetId: breakdownAsset?.id ?? null,
+      reportAssetId: reportAsset?.id ?? null,
+      storyboardAssetId: storyboardAsset?.id ?? null,
+      timelineAssetId: timelineAsset?.id ?? null,
+      analysisMdAssetId: analysisMdAsset?.id ?? null,
+      analysisJsonAssetId: analysisJsonAsset?.id ?? null,
+    };
+    const completedAt = nowIso();
+    await this.db.updateVideoAnalysis(row.id, {
+      status: "succeeded",
+      sourceAssetId,
+      sourceSha256: source.sha256,
+      sourceFilename: source.filename,
+      sourceContentType: source.contentType,
+      durationMs,
+      width,
+      height,
+      fps,
+      language: textValue(options.language) ?? "pt",
+      summary: storedSummary,
+      knowledge: knowledge as unknown as JsonObject,
+      semantic: semanticPayload,
+      limitations: knowledge.limitations,
+      packageDir,
+      videoMdAssetId: videoMdAsset?.id ?? null,
+      breakdownAssetId: breakdownAsset?.id ?? null,
+      reportAssetId: reportAsset?.id ?? null,
+      storyboardAssetId: storyboardAsset?.id ?? null,
+      timelineAssetId: timelineAsset?.id ?? null,
+      keyframes,
+      artifacts,
+      providerIds,
+      costCents,
+      error: null,
+      errorCode: null,
+      updatedAt: completedAt,
+      completedAt,
+    });
+    await report(99, "Análise audiovisual concluída");
+    const updated = (await this.db.getVideoAnalysis(row.id)) ?? { ...row, status: "succeeded", completedAt, artifacts, summary: storedSummary };
+    return { row: updated, knowledge, cached: false };
+  }
+
+  private analysisSourceParams(params: Record<string, unknown>): Record<string, unknown> {
+    const source = asRecord(params.source);
+    const sourceInput = pickSourceInput(params.source);
+    return {
+      ...(asString(params.assetId) ? { assetId: asString(params.assetId) } : {}),
+      ...(asString(source.assetId) ? { assetId: asString(source.assetId) } : {}),
+      ...(sourceInput ? { source: sourceInput } : {}),
+      ...(params.authorizedUse === true ? { authorizedUse: true } : {}),
+      ...(params.rightsHolder ? { rightsHolder: params.rightsHolder } : {}),
+    };
+  }
+
+  async videoAnalyzeTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    const action = asString(params.action) ?? "analyze";
+    const analysisId = asString(params.analysisId);
+    const hasSource = Boolean(params.assetId || params.source || params.artifactId || params.attachmentId || params.filePath || params.dataBase64);
+    if ((action === "get" || action === "query" || action === "sections" || (!hasSource && analysisId))) {
+      if (!analysisId) throw new CreativeError("analysis_id_required", "Informe analysisId para consultar a análise.");
+      const row = await this.loadVideoAnalysisRow(companyId, analysisId, {
+        checkScope: (params.clientId !== undefined || params.campaignId !== undefined) ? { clientId: asString(params.clientId) ?? null, campaignId: asString(params.campaignId) ?? null } : undefined,
+      });
+      const base = this.videoAnalysisPublicPayload(row, null, params.includeKnowledge === true);
+      if (action === "sections" || action === "query" || Array.isArray(params.sections) || asString(params.question)) {
+        const sections = Array.isArray(params.sections) ? params.sections.map(String) : undefined;
+        const selected = await extractVideoMdSections(row.packageDir, sections);
+        return { ...base, videoMd: selected, answerHint: "Use as seções retornadas (VIDEO.md/timeline/shots) para responder com baixo consumo de tokens; não reprocesse o vídeo." };
+      }
+      return { ...base, videoMd: await extractVideoMdSections(row.packageDir, ["video", "timeline"]) };
+    }
+    await this.requireReaVideoRuntime();
+    const clientId = asString(params.clientId) ?? null;
+    const campaignId = asString(params.campaignId) ?? null;
+    const assetId = asString(params.assetId) ?? asString(asRecord(params.source).assetId);
+    const asset = assetId ? await this.db.getAsset(assetId).catch(() => null) : null;
+    await this.assertReferenceAuthorization(params, asset);
+    if (!hasSource) throw new CreativeError("source_required", "Informe um vídeo de referência em source ou assetId.");
+    const options = this.videoAnalysisOptions(params, "analysis");
+    const issueId = await this.resolveIssueId(params.issueId, runCtx);
+    const row = await this.createVideoAnalysisRow({
+      companyId, clientId, campaignId, issueId,
+      sourceAssetId: asset?.id ?? null,
+      sourceArtifactId: null,
+      kind: "analysis",
+      options,
+      createdBy: runCtx.agentId ?? null,
+    });
+    const jobParams = {
+      ...params,
+      analysisId: row.id,
+      kind: "analysis",
+      clientId,
+      campaignId,
+      sourceAssetId: asset?.id ?? null,
+      source: pickSourceInput(params.source) ?? pickSourceInput(params) ?? null,
+      options,
+    };
+    const payload = await this.enqueueAndWait("reavideo.analyze", TOOLS.videoAnalyze, jobParams, runCtx, {
+      timeoutMs: Math.max(120_000, (asNumber(options.timeoutSeconds) ?? 900) * 1000 + 60_000),
+      maxAttempts: 1,
+      issueId,
+    });
+    return { analysisId: row.id, ...payload };
+  }
+
+  async videoDecomposeTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    const analysisId = asString(params.analysisId);
+    const hasSource = Boolean(params.assetId || params.source);
+    if (analysisId && !hasSource) {
+      const row = await this.loadVideoAnalysisRow(companyId, analysisId);
+      if (row.status !== "succeeded") throw new CreativeError("video_analysis_not_ready", `Análise ${analysisId} está em status ${row.status}; aguarde o job ou consulte creative_job_wait.`);
+      return { ...this.videoAnalysisPublicPayload(row), decomposition: { shots: row.summary.shots ?? [], keyframes: row.keyframes, packaging: asRecord(row.summary).packaging ?? null } };
+    }
+    await this.requireReaVideoRuntime();
+    const clientId = asString(params.clientId) ?? null;
+    const campaignId = asString(params.campaignId) ?? null;
+    const assetId = asString(params.assetId) ?? asString(asRecord(params.source).assetId);
+    const asset = assetId ? await this.db.getAsset(assetId).catch(() => null) : null;
+    await this.assertReferenceAuthorization(params, asset);
+    if (!hasSource) throw new CreativeError("source_required", "Informe um vídeo em source ou assetId.");
+    const options = this.videoAnalysisOptions({ ...params, useGateway: false }, "decompose");
+    const issueId = await this.resolveIssueId(params.issueId, runCtx);
+    const row = await this.createVideoAnalysisRow({
+      companyId, clientId, campaignId, issueId,
+      sourceAssetId: asset?.id ?? null, sourceArtifactId: null,
+      kind: "decompose", options, createdBy: runCtx.agentId ?? null,
+    });
+    const payload = await this.enqueueAndWait("reavideo.analyze", TOOLS.videoDecompose, {
+      ...params, analysisId: row.id, kind: "decompose", clientId, campaignId,
+      sourceAssetId: asset?.id ?? null, source: pickSourceInput(params.source) ?? pickSourceInput(params) ?? null, options,
+    }, runCtx, { timeoutMs: Math.max(120_000, (asNumber(options.timeoutSeconds) ?? 900) * 1000 + 60_000), maxAttempts: 1, issueId });
+    return { analysisId: row.id, ...payload };
+  }
+
+  async cameraAnalyzeTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    await this.requireReaVideoRuntime();
+    let analysisId = asString(params.analysisId);
+    let row: VideoAnalysisRow | null = null;
+    if (analysisId) {
+      row = await this.loadVideoAnalysisRow(companyId, analysisId, {
+        checkScope: (params.clientId !== undefined || params.campaignId !== undefined) ? { clientId: asString(params.clientId) ?? null, campaignId: asString(params.campaignId) ?? null } : undefined,
+      });
+    } else {
+      const assetId = asString(params.assetId) ?? asString(asRecord(params.source).assetId);
+      const asset = assetId ? await this.db.getAsset(assetId).catch(() => null) : null;
+      await this.assertReferenceAuthorization(params, asset);
+      if (!params.source && !assetId) throw new CreativeError("source_required", "Informe analysisId ou vídeo (source/assetId).");
+    }
+    return this.enqueueAndWait("reavideo.camera", TOOLS.cameraAnalyze, {
+      ...params,
+      ...(analysisId ? { analysisId } : {}),
+      clientId: asString(params.clientId) ?? row?.clientId ?? null,
+      campaignId: asString(params.campaignId) ?? row?.campaignId ?? null,
+      source: pickSourceInput(params.source) ?? null,
+    }, runCtx, { timeoutMs: 20 * 60_000, maxAttempts: 1, issueId: await this.resolveIssueId(params.issueId, runCtx) });
+  }
+
+  async storyboardExtractTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    await this.requireReaVideoRuntime();
+    let analysisId = asString(params.analysisId);
+    let row: VideoAnalysisRow | null = null;
+    if (analysisId) {
+      row = await this.loadVideoAnalysisRow(companyId, analysisId, {
+        checkScope: (params.clientId !== undefined || params.campaignId !== undefined) ? { clientId: asString(params.clientId) ?? null, campaignId: asString(params.campaignId) ?? null } : undefined,
+      });
+    } else {
+      const assetId = asString(params.assetId) ?? asString(asRecord(params.source).assetId);
+      const asset = assetId ? await this.db.getAsset(assetId).catch(() => null) : null;
+      await this.assertReferenceAuthorization(params, asset);
+      if (!params.source && !assetId) throw new CreativeError("source_required", "Informe analysisId ou vídeo (source/assetId).");
+    }
+    return this.enqueueAndWait("reavideo.storyboard", TOOLS.storyboardExtract, {
+      ...params,
+      ...(analysisId ? { analysisId } : {}),
+      clientId: asString(params.clientId) ?? row?.clientId ?? null,
+      campaignId: asString(params.campaignId) ?? row?.campaignId ?? null,
+      source: pickSourceInput(params.source) ?? null,
+    }, runCtx, { timeoutMs: 20 * 60_000, maxAttempts: 1, issueId: await this.resolveIssueId(params.issueId, runCtx) });
+  }
+
+  async audioSeparateTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    await this.requireReaVideoRuntime();
+    let analysisId = asString(params.analysisId);
+    let row: VideoAnalysisRow | null = null;
+    if (analysisId) {
+      row = await this.loadVideoAnalysisRow(companyId, analysisId, {
+        checkScope: (params.clientId !== undefined || params.campaignId !== undefined) ? { clientId: asString(params.clientId) ?? null, campaignId: asString(params.campaignId) ?? null } : undefined,
+      });
+    } else {
+      const assetId = asString(params.assetId) ?? asString(asRecord(params.source).assetId);
+      const asset = assetId ? await this.db.getAsset(assetId).catch(() => null) : null;
+      await this.assertReferenceAuthorization(params, asset);
+      if (!params.source && !assetId) throw new CreativeError("source_required", "Informe analysisId ou vídeo (source/assetId).");
+    }
+    return this.enqueueAndWait("reavideo.stems", TOOLS.audioSeparate, {
+      ...params,
+      ...(analysisId ? { analysisId } : {}),
+      clientId: asString(params.clientId) ?? row?.clientId ?? null,
+      campaignId: asString(params.campaignId) ?? row?.campaignId ?? null,
+      source: pickSourceInput(params.source) ?? null,
+    }, runCtx, { timeoutMs: 15 * 60_000, maxAttempts: 1, issueId: await this.resolveIssueId(params.issueId, runCtx) });
+  }
+
+  async videoReferenceImportTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    if (params.authorizedUse !== true) {
+      throw new CreativeError("reference_authorization_required", "Informe authorizedUse=true confirmando que o vídeo de referência é autorizado para uso como referência de técnicas.", { requires: "authorizedUse=true" });
+    }
+    const clientId = asString(params.clientId) ?? null;
+    const campaignId = asString(params.campaignId) ?? null;
+    const workDir = path.join(this.layout.tmp, `reavideo-import-${newId().slice(0, 8)}`);
+    await mkdir(workDir, { recursive: true });
+    const resolved = await this.resolveVideoSourceForEngine(companyId, params, workDir, { clientId, campaignId });
+    let asset: CreativeAssetRow | null = resolved.assetId ? await this.db.getAsset(resolved.assetId) : null;
+    const probe = await probeMedia(resolved.filePath, this.components, { allowDownload: false }).catch(() => null);
+    const width = typeof probe?.video?.width === "number" ? probe.video.width : null;
+    const height = typeof probe?.video?.height === "number" ? probe.video.height : null;
+    const fps = typeof probe?.video?.fps === "number" ? probe.video.fps : null;
+    const durationMs = typeof probe?.durationSeconds === "number" ? Math.round(probe.durationSeconds * 1000) : null;
+    const licenseInput = asRecord(params.license);
+    const license = {
+      type: asString(licenseInput.type) ?? "reference-authorized",
+      holder: asString(params.rightsHolder) ?? asString(licenseInput.holder),
+      url: asString(licenseInput.url),
+      restrictions: asString(licenseInput.restrictions) ?? "Uso como referência de técnicas/estrutura; não reutilizar footage, áudio, texto ou personagens protegidos.",
+      commercialUse: typeof licenseInput.commercialUse === "boolean" ? licenseInput.commercialUse : null,
+      attributionRequired: typeof licenseInput.attributionRequired === "boolean" ? licenseInput.attributionRequired : null,
+    };
+    if (!asset) {
+      const bytes = await readFile(resolved.filePath);
+      asset = await this.assets.save({
+        companyId,
+        clientId,
+        campaignId,
+        kind: "reference",
+        name: (asString(params.name) ?? `Referência audiovisual — ${resolved.filename}`).slice(0, 180),
+        description: asString(params.description) ?? "Vídeo de referência importado com autorização para análise e planejamento original.",
+        tags: ["reavideo", "video-reference", "reference-authorized", ...(Array.isArray(params.tags) ? params.tags.map(String) : [])],
+        status: params.approved === false ? "draft" : "approved",
+        approved: params.approved !== false,
+        bytes,
+        filename: resolved.filename,
+        contentType: resolved.contentType,
+        metadata: { mediaType: "video", durationMs, width, height, fps, sha256: resolved.sha256, referenceAuthorized: true, authorizationNote: asString(params.authorizationNote) ?? null },
+        provenance: { source: "creative_video_reference_import", originalFilename: resolved.filename, sha256: resolved.sha256, referenceAuthorized: true, authorizationNote: asString(params.authorizationNote) ?? null },
+        license,
+        createdBy: runCtx.agentId ?? null,
+      });
+    }
+    const scope = campaignId ? "campaign" : clientId ? "client" : "company";
+    const memory = await this.memory.save({
+      companyId,
+      clientId,
+      campaignId,
+      kind: "video-reference",
+      name: `Referência audiovisual — ${asset.filename}`.slice(0, 180),
+      description: asString(params.description) ?? "Referência audiovisual autorizada para compreensão de técnicas e produção original.",
+      tags: ["reavideo", "video-reference", "reference-authorized"],
+      scope,
+      assetId: asset.id,
+      referenceAssetIds: [asset.id],
+      content: {
+        mediaType: "video",
+        assetId: asset.id,
+        filename: asset.filename,
+        sha256: resolved.sha256,
+        durationMs,
+        width,
+        height,
+        fps,
+        referenceAuthorized: true,
+        authorizationNote: asString(params.authorizationNote) ?? null,
+        rightsHolder: asString(params.rightsHolder) ?? null,
+        license,
+        doNotCopy: [
+          "Compreender técnicas/estrutura e produzir material original; não copiar footage, áudio, textos, personagens ou marcas.",
+        ],
+        nextStep: "Use creative_video_reference_import → creative_video_analyze (assetId) para gerar VIDEO.md/breakdown e depois creative_video_plan/storyboard_extract.",
+      },
+      status: "active",
+      approved: true,
+      createdBy: runCtx.agentId ?? null,
+    });
+    return {
+      asset: assetSummaryLite(asset),
+      assetId: asset.id,
+      memoryId: memory.id,
+      media: { durationMs, width, height, fps, sha256: resolved.sha256, contentType: resolved.contentType, byteSize: resolved.byteSize },
+      license,
+      isolation: { companyId, clientId, campaignId, scope },
+      ipPolicy: "authorized_technique_reference_only_no_content_copy",
+    };
+  }
+
+  async videoPlanTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    const analysisId = asString(params.analysisId);
+    if (!analysisId) throw new CreativeError("analysis_id_required", "Informe analysisId para orientar o planejamento pela referência.");
+    const row = await this.loadVideoAnalysisRow(companyId, analysisId, {
+      checkScope: (params.clientId !== undefined || params.campaignId !== undefined) ? { clientId: asString(params.clientId) ?? null, campaignId: asString(params.campaignId) ?? null } : undefined,
+    });
+    if (row.status !== "succeeded") throw new CreativeError("video_analysis_not_ready", `A análise ${analysisId} está em status ${row.status}; aguarde concluir antes de planejar.`);
+    const rawSpec = asRecord(params.spec);
+    const clientId = asString(rawSpec.clientId) ?? asString(params.clientId) ?? row.clientId ?? null;
+    const campaignId = asString(rawSpec.campaignId) ?? asString(params.campaignId) ?? row.campaignId ?? null;
+    if (row.clientId && row.clientId !== clientId) throw new CreativeError("reference_cross_client_forbidden", "A análise pertence a outro cliente e não pode orientar produção neste escopo.", { analysisId, analysisClientId: row.clientId, requestedClientId: clientId });
+    if (row.campaignId && row.campaignId !== campaignId) throw new CreativeError("reference_cross_campaign_forbidden", "A análise pertence a outra campanha e não pode orientar produção neste escopo.", { analysisId, analysisCampaignId: row.campaignId, requestedCampaignId: campaignId });
+    const rawBrief = asRecord(params.brief ?? params);
+    const objective = textValue(rawBrief.objective) || `Criar vídeo original inspirado nas técnicas audiovisuais de ${row.sourceFilename}`;
+    const brief = {
+      ...rawBrief,
+      objective,
+      ...(asString(params.name) && !rawBrief.product ? { product: asString(params.name) } : {}),
+    };
+    const spec = { ...rawSpec, kind: "video", referenceAnalysisId: analysisId, clientId, campaignId };
+    const plan = await this.enqueueAndWait("reavideo.plan", TOOLS.videoPlan, {
+      ...params, analysisId, brief, spec, clientId, campaignId,
+    }, runCtx, { timeoutMs: 10 * 60_000, maxAttempts: 1, issueId: await this.resolveIssueId(params.issueId, runCtx) });
+    if (params.execute === true && plan.orchestrationPlan) {
+      const run = await this.productionRun({
+        name: asString(params.name) ?? asString(rawBrief.headline) ?? asString(rawBrief.product) ?? "Produção orientada por referência",
+        brief,
+        spec,
+        ...(params.issueId ? { issueId: params.issueId } : {}),
+      }, runCtx);
+      return { ...plan, run };
+    }
+    return plan;
+  }
+
+  async videoCompareTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    await this.requireReaVideoRuntime();
+    const referenceAnalysisId = asString(params.referenceAnalysisId);
+    const targetAnalysisId = asString(params.targetAnalysisId);
+    const hasRefSource = Boolean(params.referenceSource || params.referenceAssetId);
+    const hasTargetSource = Boolean(params.targetSource || params.targetAssetId || params.targetArtifactId);
+    if (!referenceAnalysisId && !hasRefSource) throw new CreativeError("reference_required", "Informe referenceAnalysisId ou referenceSource/referenceAssetId.");
+    if (!targetAnalysisId && !hasTargetSource) throw new CreativeError("target_required", "Informe targetAnalysisId ou targetSource/targetAssetId/targetArtifactId.");
+    if ((!referenceAnalysisId || !targetAnalysisId) && params.authorizedUse !== true) {
+      const refAsset = asString(params.referenceAssetId) ? await this.db.getAsset(asString(params.referenceAssetId)!).catch(() => null) : null;
+      const targetAsset = asString(params.targetAssetId) ? await this.db.getAsset(asString(params.targetAssetId)!).catch(() => null) : null;
+      if (refAsset?.metadata?.referenceAuthorized !== true && targetAsset?.metadata?.referenceAuthorized !== true) {
+        if (params.authorizedUse !== true) await this.assertReferenceAuthorization(params, null);
+      }
+    }
+    return this.enqueueAndWait("reavideo.compare", TOOLS.videoCompare, {
+      ...params,
+      referenceAnalysisId: referenceAnalysisId ?? null,
+      targetAnalysisId: targetAnalysisId ?? null,
+      clientId: asString(params.clientId) ?? null,
+      campaignId: asString(params.campaignId) ?? null,
+      referenceSource: pickSourceInput(params.referenceSource) ?? null,
+      targetSource: pickSourceInput(params.targetSource) ?? null,
+    }, runCtx, { timeoutMs: 30 * 60_000, maxAttempts: 1, issueId: await this.resolveIssueId(params.issueId, runCtx) });
+  }
+
+
   private registerExecutors(executors: Map<string, (job: JobRow, ctx: JobExecutionContext) => Promise<JsonObject>>): void {
     executors.set("components.install", async (job, ctx) => this.execInstallComponent(job, ctx));
     executors.set("image.generate", async (job, ctx) => this.execGenerateImage(job, ctx));
@@ -5401,6 +6627,12 @@ export class CreativeEngine {
     executors.set("blender.render", async (job, ctx) => this.execBlenderRender(job, ctx));
     executors.set("blender.export", async (job, ctx) => this.execBlenderExport(job, ctx));
     executors.set("production.run", async (job, ctx) => this.execProductionRun(job, ctx));
+    executors.set("reavideo.analyze", async (job, ctx) => this.execReaVideoAnalyze(job, ctx));
+    executors.set("reavideo.stems", async (job, ctx) => this.execReaVideoStems(job, ctx));
+    executors.set("reavideo.camera", async (job, ctx) => this.execReaVideoCamera(job, ctx));
+    executors.set("reavideo.storyboard", async (job, ctx) => this.execReaVideoStoryboard(job, ctx));
+    executors.set("reavideo.plan", async (job, ctx) => this.execReaVideoPlan(job, ctx));
+    executors.set("reavideo.compare", async (job, ctx) => this.execReaVideoCompare(job, ctx));
   }
 
   private async execSceneRender(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
@@ -6211,10 +7443,628 @@ export class CreativeEngine {
     };
   }
 
+  private async ensureAnalysisForExecutor(
+    job: JobRow,
+    ctx: JobExecutionContext,
+    config: {
+      params: Record<string, unknown>;
+      sourceParams: Record<string, unknown>;
+      options?: JsonObject;
+      kind?: "analysis" | "decompose";
+      clientId?: string | null;
+      campaignId?: string | null;
+    },
+  ): Promise<{ row: VideoAnalysisRow; knowledge: ReaVideoKnowledge; cached: boolean }> {
+    const companyId = job.companyId;
+    const analysisId = asString(config.params.analysisId) ?? asString(config.sourceParams.analysisId);
+    if (analysisId) {
+      const row = await this.loadVideoAnalysisRow(companyId, analysisId);
+      if (row.status === "succeeded" && Object.keys(row.knowledge).length > 0) {
+        return { row, knowledge: row.knowledge as unknown as ReaVideoKnowledge, cached: true };
+      }
+      const options = { ...asRecord(row.options), ...(config.options ?? {}), force: config.options?.force === true || asRecord(row.options).force === true };
+      const sourceParams = {
+        ...config.sourceParams,
+        ...(row.sourceAssetId ? { assetId: row.sourceAssetId } : {}),
+      };
+      const out = await this.runReaVideoAnalysisCore({
+        companyId,
+        clientId: row.clientId,
+        campaignId: row.campaignId,
+        jobId: job.id,
+        issueId: job.issueId,
+        agentId: job.agentId,
+        workDir: job.workDir!,
+        signal: ctx.signal,
+        report: (percent, label) => ctx.report(percent, label),
+        row,
+        kind: row.kind === "decompose" ? "decompose" : (config.kind ?? "analysis"),
+        sourceParams,
+        options,
+        createdBy: row.createdBy ?? job.agentId ?? null,
+      });
+      return { row: out.row, knowledge: out.knowledge, cached: out.cached };
+    }
+    const clientId = asString(config.clientId) ?? asString(config.params.clientId) ?? null;
+    const campaignId = asString(config.campaignId) ?? asString(config.params.campaignId) ?? null;
+    const assetId = asString(config.sourceParams.assetId) ?? asString(config.params.assetId) ?? asString(asRecord(config.params.source).assetId) ?? null;
+    const asset = assetId ? await this.db.getAsset(assetId).catch(() => null) : null;
+    if (asset && asset.companyId !== companyId) throw new CreativeError("asset_not_found", `Ativo não encontrado: ${assetId}`);
+    const options = {
+      ...this.videoAnalysisOptions({ ...config.params, useGateway: config.params.useGateway === true, options: { ...asRecord(config.params.options), ...(config.options ?? {}) } }, config.kind ?? "analysis"),
+      ...(config.options ?? {}),
+    };
+    const row = await this.createVideoAnalysisRow({
+      companyId, clientId, campaignId, issueId: job.issueId,
+      sourceAssetId: asset?.id ?? null, sourceArtifactId: null,
+      kind: config.kind ?? "analysis",
+      options,
+      createdBy: job.agentId ?? null,
+    });
+    try {
+      const out = await this.runReaVideoAnalysisCore({
+        companyId, clientId, campaignId, jobId: job.id, issueId: job.issueId, agentId: job.agentId,
+        workDir: job.workDir!, signal: ctx.signal,
+        report: (percent, label) => ctx.report(percent, label),
+        row, kind: config.kind ?? "analysis", sourceParams: config.sourceParams, options, createdBy: job.agentId ?? null,
+      });
+      return { row: out.row, knowledge: out.knowledge, cached: out.cached };
+    } catch (err) {
+      await this.db.updateVideoAnalysis(row.id, {
+        status: "failed", error: errorMessageOf(err).slice(0, 1500), errorCode: err instanceof CreativeError ? err.code : "reavideo_failed",
+        updatedAt: nowIso(), completedAt: nowIso(),
+      }).catch(() => undefined);
+      throw err;
+    }
+  }
+
+  private async execReaVideoAnalyze(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const params = this.jobParams(job);
+    const companyId = job.companyId;
+    const workDir = job.workDir!;
+    const analysisId = asString(params.analysisId);
+    const kind: "analysis" | "decompose" = asString(params.kind) === "decompose" ? "decompose" : "analysis";
+    let row = analysisId ? await this.db.getVideoAnalysis(analysisId) : null;
+    if (row && row.companyId !== companyId) throw new CreativeError("video_analysis_not_found", "Análise audiovisual não pertence a esta empresa.");
+    if (!row) {
+      row = await this.createVideoAnalysisRow({
+        companyId,
+        clientId: asString(params.clientId) ?? null,
+        campaignId: asString(params.campaignId) ?? null,
+        issueId: job.issueId,
+        sourceAssetId: asString(params.sourceAssetId) ?? null,
+        sourceArtifactId: null,
+        kind,
+        options: asRecord(params.options),
+        createdBy: job.agentId ?? null,
+      });
+    }
+    const options = { ...asRecord(row.options), ...asRecord(params.options) };
+    const sourceParams: Record<string, unknown> = {
+      ...(params.source ? { source: params.source } : {}),
+      ...(asString(params.assetId) ? { assetId: asString(params.assetId) } : {}),
+      ...(asString(params.sourceAssetId) ? { assetId: asString(params.sourceAssetId) } : {}),
+      ...(params.authorizedUse === true ? { authorizedUse: true } : {}),
+      ...(asString(params.rightsHolder) ? { rightsHolder: params.rightsHolder } : {}),
+    };
+    try {
+      const out = await this.runReaVideoAnalysisCore({
+        companyId,
+        clientId: row.clientId,
+        campaignId: row.campaignId,
+        jobId: job.id,
+        issueId: job.issueId,
+        agentId: job.agentId,
+        workDir,
+        signal: ctx.signal,
+        report: (percent, label) => ctx.report(percent, label),
+        row,
+        kind,
+        sourceParams,
+        options,
+        createdBy: job.agentId ?? null,
+      });
+      return { ...this.videoAnalysisPublicPayload(out.row, out.knowledge), analysisId: out.row.id, cached: out.cached };
+    } catch (err) {
+      await this.db.updateVideoAnalysis(row.id, {
+        status: "failed",
+        error: errorMessageOf(err).slice(0, 1500),
+        errorCode: err instanceof CreativeError ? err.code : "reavideo_failed",
+        updatedAt: nowIso(),
+        completedAt: nowIso(),
+      }).catch(() => undefined);
+      throw err;
+    }
+  }
+
+  private async saveReaVideoStemAssets(
+    row: VideoAnalysisRow,
+    knowledge: ReaVideoKnowledge,
+    job: JobRow,
+    packageDir: string,
+  ): Promise<JsonObject> {
+    const existing = asRecord(asRecord(row.artifacts).stemAssets);
+    if (Object.keys(existing).length > 0) return existing;
+    const assets: JsonObject = {};
+    const stems = asRecord(knowledge.audio.stems);
+    const names: Array<[string, string]> = [
+      ["original", textValue(stems.original) || "original.wav"],
+      ["vocals", textValue(stems.vocals) || "vocals.wav"],
+      ["music", textValue(stems.music) || "music.wav"],
+      ["effects", textValue(stems.effects) || "effects.wav"],
+    ];
+    for (const [role, filename] of names) {
+      const rel = `stems/${filename}`;
+      const filePath = path.resolve(packageDir, rel);
+      const info = await stat(filePath).catch(() => null);
+      if (!info?.isFile() || info.size <= 0) continue;
+      const bytes = await readFile(filePath);
+      let assetId: string | null = null;
+      try {
+        const saved = await this.assets.save({
+          companyId: row.companyId,
+          clientId: row.clientId,
+          campaignId: row.campaignId,
+          kind: "audio",
+          name: `Stem ${role} — ${row.sourceFilename}`.slice(0, 180),
+          filename,
+          bytes,
+          contentType: "audio/wav",
+          tags: ["reavideo", "stem", role],
+          status: "draft",
+          approved: false,
+          metadata: { analysisId: row.id, role, sourceVideoSha256: row.sourceSha256, mediaType: "audio" },
+          provenance: { source: "reavideo", tool: "creative_audio_separate", analysisId: row.id, role, model: textValue(stems[role === "effects" ? "effects_model" : "model"]) || null },
+          license: { type: "reference-derived", restrictions: "Stem extraído de referência autorizada; uso interno para análise/planejamento, não redistribuir.", commercialUse: null, attributionRequired: null },
+        });
+        assetId = saved.id;
+      } catch (err) {
+        this.logger.warn(`Falha ao salvar stem ${role}: ${errorMessageOf(err)}`);
+      }
+      const artifact = await this.registerReaVideoArtifact({
+        companyId: job.companyId, jobId: job.id, issueId: job.issueId, agentId: job.agentId,
+        packageDir, relativePath: rel, filename, contentType: "audio/wav",
+        metadata: { analysisId: row.id, role, sourceFilename: row.sourceFilename },
+      });
+      assets[role] = { assetId, artifact, filename, byteSize: info.size, path: rel };
+    }
+    return assets;
+  }
+
+  private async execReaVideoStems(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const params = this.jobParams(job);
+    const companyId = job.companyId;
+    const runtime = await this.requireReaVideoRuntime();
+    const sourceParams: Record<string, unknown> = {
+      ...(params.source ? { source: params.source } : {}),
+      ...(asString(params.assetId) ? { assetId: asString(params.assetId) } : {}),
+      ...(params.authorizedUse === true ? { authorizedUse: true } : {}),
+    };
+    const ensured = await this.ensureAnalysisForExecutor(job, ctx, {
+      params, sourceParams, options: { stems: true }, kind: "analysis",
+      clientId: asString(params.clientId) ?? null, campaignId: asString(params.campaignId) ?? null,
+    });
+    let { row, knowledge } = ensured;
+    const packageDir = row.packageDir;
+    const stems = asRecord(knowledge.audio.stems);
+    const stemsFilesReady = textValue(stems.original) && await stat(path.join(packageDir, "stems", textValue(stems.original))).then((info) => info.isFile()).catch(() => false);
+    if (!stemsFilesReady) {
+      await ctx.report(45, "Separando voz, música e efeitos com ReaVideo/ONNX");
+      let sourcePath: string | null = row.sourceAssetId ? (await this.db.getAsset(row.sourceAssetId))?.filePath ?? null : null;
+      if (!sourcePath) {
+        const resolved = await this.resolveVideoSourceForEngine(companyId, sourceParams, job.workDir!, { clientId: row.clientId, campaignId: row.campaignId });
+        sourcePath = resolved.filePath;
+      }
+      const ffmpeg = await this.components.resolveBinary("ffmpeg");
+      if (!ffmpeg) throw new CreativeError("component_required", "FFmpeg é necessário para separar áudio.", { componentId: "ffmpeg" });
+      const runtimeHome = path.join(this.layout.root, "reavideo", safeSegment(companyId, "company"), "home");
+      await mkdir(runtimeHome, { recursive: true });
+      await runReaVideoCli(runtime, ["stems", sourcePath, "-o", packageDir], {
+        cwd: packageDir,
+        signal: ctx.signal,
+        timeoutMs: 10 * 60_000,
+        env: { PATH: `${path.dirname(ffmpeg.path)}${path.delimiter}${process.env.PATH ?? ""}`, REA_VIDEO_HOME: runtimeHome },
+      });
+      const fresh = await parseBreakdownToKnowledge(await readBreakdownJson(packageDir), { analysisId: row.id });
+      knowledge = { ...knowledge, audio: { ...knowledge.audio, stems: fresh.audio.stems, metrics: fresh.audio.metrics } };
+      await this.db.updateVideoAnalysis(row.id, { knowledge: { ...row.knowledge, audio: { ...asRecord(row.knowledge.audio), stems: fresh.audio.stems } }, updatedAt: nowIso() });
+      row = (await this.db.getVideoAnalysis(row.id)) ?? row;
+    }
+    await ctx.report(80, "Persistindo stems de áudio");
+    const stemAssets = await this.saveReaVideoStemAssets(row, knowledge, job, packageDir);
+    const artifacts = { ...asRecord(row.artifacts), stemAssets };
+    await this.db.updateVideoAnalysis(row.id, { artifacts, updatedAt: nowIso() });
+    return {
+      analysisId: row.id,
+      status: row.status,
+      stems: knowledge.audio.stems,
+      metrics: knowledge.audio.metrics,
+      soundSources: knowledge.audio.soundSources,
+      assets: stemAssets,
+      limitations: [
+        ...(knowledge.limitations ?? []).slice(0, 3),
+        `Separação local com ${textValue(asRecord(knowledge.audio.stems).model) || "UVR MDX-Net"} e ${textValue(asRecord(knowledge.audio.stems).effects_model) || "BandIt v2"}; stems derivados da referência autorizada.`,
+      ],
+    };
+  }
+
+  private async execReaVideoCamera(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const params = this.jobParams(job);
+    const sourceParams: Record<string, unknown> = {
+      ...(params.source ? { source: params.source } : {}),
+      ...(asString(params.assetId) ? { assetId: asString(params.assetId) } : {}),
+      ...(params.authorizedUse === true ? { authorizedUse: true } : {}),
+    };
+    await ctx.report(15, "Obtendo/análise de câmera e fotografia");
+    const { row, knowledge } = await this.ensureAnalysisForExecutor(job, ctx, {
+      params, sourceParams, options: { ...asRecord(params.options), ...(params.useGateway === true ? { useGateway: true } : {}) }, kind: "analysis",
+      clientId: asString(params.clientId) ?? null, campaignId: asString(params.campaignId) ?? null,
+    });
+    const report = buildCameraReport(knowledge);
+    const cameraPath = path.join(row.packageDir, "squadia-camera.json");
+    await writeFile(cameraPath, JSON.stringify(report, null, 2), "utf8");
+    const artifact = await this.registerReaVideoArtifact({
+      companyId: job.companyId, jobId: job.id, issueId: job.issueId, agentId: job.agentId,
+      packageDir: row.packageDir, relativePath: "squadia-camera.json", filename: `${slugFromFilename(row.sourceFilename || "video")}-camera.json`,
+      contentType: "application/json", metadata: { analysisId: row.id, kind: "camera_analysis" },
+    });
+    const asset = await this.registerReaVideoPackageAsset({
+      companyId: job.companyId, clientId: row.clientId, campaignId: row.campaignId, packageDir: row.packageDir,
+      relativePath: "squadia-camera.json", kind: "document", name: `Análise de câmera — ${row.sourceFilename}`, contentType: "application/json",
+      tags: ["camera-analysis", "analysis"], approved: true, analysisId: row.id, sourceSha256: row.sourceSha256,
+    });
+    const artifacts = { ...asRecord(row.artifacts), cameraReport: { artifact, assetId: asset?.id ?? null, generatedAt: nowIso() } };
+    await this.db.updateVideoAnalysis(row.id, { artifacts, updatedAt: nowIso() });
+    return { analysisId: row.id, cameraReport: report, artifact, assetId: asset?.id ?? null };
+  }
+
+  private async execReaVideoStoryboard(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const params = this.jobParams(job);
+    const companyId = job.companyId;
+    const sourceParams: Record<string, unknown> = {
+      ...(params.source ? { source: params.source } : {}),
+      ...(asString(params.assetId) ? { assetId: asString(params.assetId) } : {}),
+      ...(params.authorizedUse === true ? { authorizedUse: true } : {}),
+    };
+    await ctx.report(15, "Obtendo conhecimento audiovisual da referência");
+    const { row, knowledge } = await this.ensureAnalysisForExecutor(job, ctx, {
+      params, sourceParams, options: { ...asRecord(params.options), ...(params.useGateway === true ? { useGateway: true } : {}) }, kind: "analysis",
+      clientId: asString(params.clientId) ?? null, campaignId: asString(params.campaignId) ?? null,
+    });
+    const rawBriefRecord = { ...asRecord(params), ...asRecord(params.brief) };
+    const brief = normalizeProductionBrief({
+      ...rawBriefRecord,
+      objective: asString(rawBriefRecord.objective) ?? `Criar novo vídeo original orientado pelas técnicas observadas na referência ${row.sourceFilename}`,
+      ...(asString(params.headline) ? { headline: asString(params.headline) } : {}),
+      ...(asString(params.body) ? { body: asString(params.body) } : {}),
+      ...(asString(params.callToAction) ? { callToAction: asString(params.callToAction) } : {}),
+    });
+    const resolved = await this.resolvePlanFor(companyId, { brief: brief as unknown as Record<string, unknown>, persist: false });
+    const brand = resolved.brand;
+    const refIds = new Set<string>();
+    for (const id of asArray(params.referenceAssetIds)) if (asString(id)) refIds.add(String(id));
+    try {
+      const mem = await this.memory.resolve({ companyId, clientId: row.clientId, campaignId: row.campaignId, briefText: brief.objective, limit: 8 });
+      for (const id of mem.referenceAssetIds) refIds.add(id);
+    } catch {
+      // memory optional
+    }
+    const safeRefs: string[] = [];
+    for (const id of [...refIds].slice(0, 12)) {
+      const asset = await this.db.getAsset(id).catch(() => null);
+      if (!asset || asset.companyId !== companyId || asset.status === "archived" || !asset.contentType.startsWith("image/")) continue;
+      if (asset.clientId && asset.clientId !== row.clientId) continue;
+      if (asset.campaignId && asset.campaignId !== row.campaignId) continue;
+      if (!asset.approved) continue;
+      safeRefs.push(asset.id);
+      if (safeRefs.length >= 6) break;
+    }
+    const width = Math.max(64, Math.min(8192, Math.round(asNumber(params.width) ?? 1080)));
+    const height = Math.max(64, Math.min(8192, Math.round(asNumber(params.height) ?? 1920)));
+    const fps = Math.max(1, Math.min(60, Math.round(asNumber(params.fps) ?? knowledge.source.fps ?? 30)));
+    const targetDuration = Math.max(1, Math.min(60, asNumber(params.durationSeconds) ?? knowledge.source.durationSeconds ?? 6));
+    const storyboard = buildOriginalStoryboard(knowledge, {
+      brief: {
+        objective: brief.objective,
+        product: brief.product,
+        offer: brief.offer,
+        audience: brief.audience,
+        headline: brief.headline,
+        body: brief.body,
+        callToAction: brief.callToAction,
+        mandatoryText: brief.mandatoryText,
+      },
+      brand,
+      width,
+      height,
+      fps,
+      targetDurationSeconds: targetDuration,
+      maxScenes: Math.max(1, Math.min(8, Math.round(asNumber(params.maxScenes) ?? 8))),
+      referenceAssetIds: safeRefs,
+      referenceAnalysisId: row.id,
+    });
+    await ctx.report(55, "Persistindo storyboard editável e timeline");
+    const name = asString(params.name) ?? storyboard.name ?? `Storyboard — ${row.sourceFilename}`;
+    const sceneKey = slugFromFilename(name || "storyboard");
+    const version = await this.db.nextSceneVersion(companyId, sceneKey);
+    const storyboardId = newId();
+    await this.db.insertScene({
+      id: storyboardId,
+      companyId,
+      issueId: job.issueId,
+      artDirectionId: null,
+      sceneKey,
+      version,
+      parentSceneId: null,
+      name: storyboard.name,
+      kind: "timeline",
+      width: storyboard.width,
+      height: storyboard.height,
+      scene: storyboard as unknown as JsonObject,
+      layoutAudit: null,
+      createdAt: nowIso(),
+    });
+    const storyboardPath = path.join(row.packageDir, "squadia-storyboard.json");
+    await writeFile(storyboardPath, JSON.stringify({ storyboardId, projectId: null, analysisId: row.id, storyboard }, null, 2), "utf8");
+    const storyboardAsset = await this.registerReaVideoPackageAsset({
+      companyId, clientId: row.clientId, campaignId: row.campaignId, packageDir: row.packageDir,
+      relativePath: "squadia-storyboard.json", kind: "document", name: `Storyboard original — ${row.sourceFilename}`,
+      contentType: "application/json", tags: ["storyboard", "original-production"], approved: true, analysisId: row.id, sourceSha256: row.sourceSha256,
+    });
+    const storyboardArtifact = await this.registerReaVideoArtifact({
+      companyId, jobId: job.id, issueId: job.issueId, agentId: job.agentId, packageDir: row.packageDir,
+      relativePath: "squadia-storyboard.json", filename: `${slugFromFilename(row.sourceFilename || "video")}-storyboard.json`,
+      contentType: "application/json", metadata: { analysisId: row.id, storyboardId, sceneKey, version },
+    });
+    let projectId: string | null = null;
+    let otioArtifact: JsonObject | null = null;
+    let otioAssetId: string | null = null;
+    if (params.createProject !== false) {
+      const studioDocument = buildStudioDocumentFromStoryboard(storyboard, brand, { name, referenceAnalysisId: row.id });
+      studioDocument.metadata = { ...(studioDocument.metadata ?? {}), storyboardId, sceneKey, sceneVersion: version, analysisId: row.id };
+      const project = await this.persistStudioProjectRow({
+        companyId, existing: null, document: studioDocument, name, kind: "video",
+        clientId: row.clientId, campaignId: row.campaignId, status: "draft", createdBy: job.agentId ?? null,
+        note: "created from ReaVideo analysis storyboard", snapshot: true,
+      });
+      projectId = project.id;
+      const otio = studioToOtio(studioDocument);
+      const otioFilename = `${slugFromFilename(name || "storyboard")}-v${project.version}.otio`;
+      const otioPath = path.join(row.packageDir, otioFilename);
+      await writeFile(otioPath, JSON.stringify(otio, null, 2), "utf8");
+      otioArtifact = await this.registerReaVideoArtifact({
+        companyId, jobId: job.id, issueId: job.issueId, agentId: job.agentId, packageDir: row.packageDir,
+        relativePath: otioFilename, filename: otioFilename, contentType: "application/json",
+        metadata: { analysisId: row.id, storyboardId, studioProjectId: project.id, format: "OpenTimelineIO JSON (Timeline.1)" },
+      });
+      const otioAsset = await this.registerReaVideoPackageAsset({
+        companyId, clientId: row.clientId, campaignId: row.campaignId, packageDir: row.packageDir,
+        relativePath: otioFilename, kind: "editable-project", name: `Timeline OTIO editável — ${name}`,
+        contentType: "application/json", tags: ["otio", "timeline", "editable"], approved: true, analysisId: row.id, sourceSha256: row.sourceSha256,
+      });
+      otioAssetId = otioAsset?.id ?? null;
+    }
+    let memoryId: string | null = null;
+    try {
+      const memory = await this.memory.save({
+        companyId, clientId: row.clientId, campaignId: row.campaignId,
+        kind: "storyboard",
+        name: `Storyboard original — ${name}`.slice(0, 180),
+        description: `Storyboard original (${storyboard.scenes.length} cenas, ${storyboard.durationSeconds}s) orientado por técnicas da referência ${row.sourceFilename}; sem cópia de conteúdo protegido.`,
+        tags: ["reavideo", "storyboard", "original-production"],
+        scope: row.campaignId ? "campaign" : row.clientId ? "client" : "company",
+        assetId: storyboardAsset?.id ?? null,
+        referenceAssetIds: [row.sourceAssetId, row.videoMdAssetId, storyboardAsset?.id, otioAssetId].filter((value): value is string => Boolean(value)),
+        content: {
+          analysisId: row.id, storyboardId, projectId, sceneKey, version,
+          storyboard: { scenes: storyboard.scenes.length, durationSeconds: storyboard.durationSeconds, width: storyboard.width, height: storyboard.height, fps: storyboard.fps, beatTemplate: knowledge.creativeGuidance.beatTemplate },
+          originalProduction: true,
+          doNotCopy: knowledge.creativeGuidance.doNotCopy,
+          otioArtifactId: textValue(asRecord(otioArtifact).artifactId) || null,
+        },
+        status: "active", approved: true, createdBy: job.agentId ?? null,
+      });
+      memoryId = memory.id;
+    } catch (err) {
+      this.logger.warn(`Falha ao salvar memória do storyboard: ${errorMessageOf(err)}`);
+    }
+    const artifacts = {
+      ...asRecord(row.artifacts),
+      storyboardEdit: { storyboardId, storyboardAssetId: storyboardAsset?.id ?? null, storyboardArtifact, projectId, otioArtifact, otioAssetId, memoryId, sceneKey, version, generatedAt: nowIso() },
+    };
+    await this.db.updateVideoAnalysis(row.id, {
+      artifacts,
+      storyboardAssetId: storyboardAsset?.id ?? row.storyboardAssetId,
+      timelineAssetId: otioAssetId ?? row.timelineAssetId,
+      updatedAt: nowIso(),
+    });
+    await ctx.report(95, "Storyboard e projeto editável criados");
+    return {
+      analysisId: row.id,
+      storyboardId,
+      sceneKey,
+      version,
+      projectId,
+      memoryId,
+      storyboard: storyboard as unknown as JsonObject,
+      summary: storyboardSummary(storyboard) as unknown as JsonObject,
+      assets: { storyboardAssetId: storyboardAsset?.id ?? null, otioAssetId, sourceAnalysisAssetId: row.sourceAssetId },
+      artifacts: { storyboard: storyboardArtifact, otio: otioArtifact },
+      originalProduction: true,
+      doNotCopy: knowledge.creativeGuidance.doNotCopy,
+      nextSteps: [
+        "Edite o projeto no Creative Studio (camadas/timeline) ou exporte/importe OTIO com creative_studio_otio_export/import.",
+        "Renderize com creative_render_video_timeline usando storyboardId ou siga para creative_video_plan com execute=true.",
+      ],
+    };
+  }
+
+  private async execReaVideoPlan(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const params = this.jobParams(job);
+    const companyId = job.companyId;
+    const analysisId = asString(params.analysisId);
+    if (!analysisId) throw new CreativeError("analysis_id_required", "Informe analysisId.");
+    const row = await this.loadVideoAnalysisRow(companyId, analysisId);
+    if (row.status !== "succeeded" || Object.keys(row.knowledge).length === 0) {
+      throw new CreativeError("video_analysis_not_ready", `A análise ${analysisId} ainda não está concluída.`);
+    }
+    const knowledge = row.knowledge as unknown as ReaVideoKnowledge;
+    const brief = normalizeProductionBrief(params.brief ?? params);
+    const spec = normalizeProductionSpec({ ...asRecord(params.spec), kind: "video", referenceAnalysisId: analysisId });
+    const resolved = await this.resolvePlanFor(companyId, {
+      brief: brief as unknown as Record<string, unknown>,
+      persist: true,
+      issueId: job.issueId,
+      name: asString(params.name) ?? brief.product ?? brief.headline,
+    });
+    const effectiveBrand = applyMemoryStyleToBrand(resolved.brand, []);
+    const effectivePlan = applyMemoryStyleToPlan(resolved.plan, []);
+    const references = await this.buildReferencesForPlanning(companyId, brief, spec, effectiveBrand);
+    const guidance = buildReferenceGuidance(knowledge, brief.objective);
+    await ctx.report(40, "Orquestrando produção original orientada pela análise ReaVideo");
+    const config = await this.loadConfig(companyId);
+    const orchestrationPlan = await this.planCreativeFor(companyId, {
+      brief,
+      spec,
+      plan: effectivePlan,
+      references,
+      brand: effectiveBrand,
+      config,
+      referenceVideo: guidance as unknown as import("./orchestrator.js").ReferenceVideoGuidance,
+    }, { jobId: job.id, workDir: job.workDir!, signal: ctx.signal });
+    const summary = orchestrationPlanSummary(orchestrationPlan);
+    const planPath = path.join(row.packageDir, `squadia-video-plan-${job.id.slice(0, 8)}.json`);
+    await writeFile(planPath, JSON.stringify({ analysisId, brief, spec, referenceGuidance: guidance, plan: orchestrationPlan }, null, 2), "utf8");
+    const planArtifact = await this.registerReaVideoArtifact({
+      companyId, jobId: job.id, issueId: job.issueId, agentId: job.agentId, packageDir: row.packageDir,
+      relativePath: path.basename(planPath), filename: `${slugFromFilename(brief.product || "plano")}-video-plan.json`,
+      contentType: "application/json", metadata: { analysisId, kind: "video-plan" },
+    });
+    const planAsset = await this.registerReaVideoPackageAsset({
+      companyId, clientId: row.clientId, campaignId: row.campaignId, packageDir: row.packageDir,
+      relativePath: path.basename(planPath), kind: "document", name: `Plano audiovisual original — ${brief.product ?? brief.headline ?? "produção"}`,
+      contentType: "application/json", tags: ["video-plan", "orchestration", "original-production"], approved: true, analysisId, sourceSha256: row.sourceSha256,
+    });
+    const artifacts = { ...asRecord(row.artifacts), lastPlan: { artifact: planArtifact, assetId: planAsset?.id ?? null, analysisId, generatedAt: nowIso() } };
+    await this.db.updateVideoAnalysis(row.id, { artifacts, updatedAt: nowIso() });
+    return {
+      analysisId: row.id,
+      planning: orchestrationPlan.planning,
+      summary,
+      orchestrationPlan: orchestrationPlan as unknown as JsonObject,
+      referenceGuidance: guidance,
+      brief: brief as unknown as JsonObject,
+      spec: spec as unknown as JsonObject,
+      artifacts: { plan: planArtifact },
+      assets: { planAssetId: planAsset?.id ?? null },
+      nextStep: "Chame creative_video_plan com execute=true (ou creative_production_run com spec.referenceAnalysisId) para produzir usando este plano; métodos/recursos podem ser ajustados no spec.",
+    };
+  }
+
+  private async execReaVideoCompare(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const params = this.jobParams(job);
+    const companyId = job.companyId;
+    const refId = asString(params.referenceAnalysisId);
+    const targetId = asString(params.targetAnalysisId);
+    let reference: { row: VideoAnalysisRow; knowledge: ReaVideoKnowledge };
+    let target: { row: VideoAnalysisRow; knowledge: ReaVideoKnowledge };
+    await ctx.report(10, "Obtendo análise da referência");
+    if (refId) {
+      const row = await this.loadVideoAnalysisRow(companyId, refId);
+      if (row.status !== "succeeded" || Object.keys(row.knowledge).length === 0) throw new CreativeError("video_analysis_not_ready", `Análise de referência ${refId} não está concluída.`);
+      reference = { row, knowledge: row.knowledge as unknown as ReaVideoKnowledge };
+    } else {
+      const out = await this.ensureAnalysisForExecutor(job, ctx, {
+        params: { ...params, analysisId: undefined },
+        sourceParams: {
+          ...(params.referenceSource ? { source: params.referenceSource } : {}),
+          ...(asString(params.referenceAssetId) ? { assetId: asString(params.referenceAssetId) } : {}),
+          ...(params.authorizedUse === true ? { authorizedUse: true } : {}),
+        },
+        kind: "decompose",
+        clientId: asString(params.clientId) ?? null,
+        campaignId: asString(params.campaignId) ?? null,
+      });
+      reference = { row: out.row, knowledge: out.knowledge };
+    }
+    await ctx.report(45, "Obtendo análise do vídeo produzido");
+    if (targetId) {
+      const row = await this.loadVideoAnalysisRow(companyId, targetId);
+      if (row.status !== "succeeded" || Object.keys(row.knowledge).length === 0) throw new CreativeError("video_analysis_not_ready", `Análise do resultado ${targetId} não está concluída.`);
+      target = { row, knowledge: row.knowledge as unknown as ReaVideoKnowledge };
+    } else {
+      const out = await this.ensureAnalysisForExecutor(job, ctx, {
+        params: { ...params, analysisId: undefined },
+        sourceParams: {
+          ...(params.targetSource ? { source: params.targetSource } : {}),
+          ...(asString(params.targetArtifactId) ? { source: { artifactId: asString(params.targetArtifactId) } } : {}),
+          ...(asString(params.targetAssetId) ? { assetId: asString(params.targetAssetId) } : {}),
+          ...(params.authorizedUse === true ? { authorizedUse: true } : {}),
+        },
+        kind: "decompose",
+        clientId: asString(params.clientId) ?? null,
+        campaignId: asString(params.campaignId) ?? null,
+      });
+      target = { row: out.row, knowledge: out.knowledge };
+    }
+    await ctx.report(80, "Comparando estrutura, ritmo, câmera, áudio e estilo");
+    const comparison = compareKnowledge(reference.knowledge, target.knowledge);
+    const compareId = newId();
+    const compareDir = path.join(this.layout.root, "reavideo", safeSegment(companyId, "company"), reference.row.id);
+    await mkdir(compareDir, { recursive: true });
+    const compareJsonPath = path.join(compareDir, `squadia-compare-${compareId.slice(0, 8)}.json`);
+    const compareMdPath = path.join(compareDir, `squadia-compare-${compareId.slice(0, 8)}.md`);
+    await writeFile(compareJsonPath, JSON.stringify({ compareId, referenceAnalysisId: reference.row.id, targetAnalysisId: target.row.id, comparison }, null, 2), "utf8");
+    const dims = asRecord(comparison.dimensions);
+    const md = [
+      `# Comparação audiovisual — ${reference.row.sourceFilename} × ${target.row.sourceFilename}`,
+      "",
+      `- **Score estrutural/técnico:** ${String(comparison.score)}/100`,
+      `- **Referência:** ${reference.row.sourceFilename} (${reference.knowledge.shots.length} cenas, ${reference.knowledge.source.durationSeconds}s)`,
+      `- **Resultado:** ${target.row.sourceFilename} (${target.knowledge.shots.length} cenas, ${target.knowledge.source.durationSeconds}s)`,
+      "",
+      "## Dimensões",
+      ...Object.entries(dims).map(([key, value]) => `- ${key}: ${String(value)}%`),
+      "",
+      "## Sugestões",
+      ...asArray(comparison.suggestions).map((item) => `- ${String(item)}`),
+      "",
+      "## Propriedade intelectual",
+      `- ${String(comparison.ipNotice ?? "")}`,
+      "",
+      "## Limitações",
+      ...asArray(comparison.limitations).map((item) => `- ${String(item)}`),
+      "",
+    ].join("\n");
+    await writeFile(compareMdPath, md, "utf8");
+    const jsonArtifact = await this.registerReaVideoArtifact({ companyId, jobId: job.id, issueId: job.issueId, agentId: job.agentId, packageDir: compareDir, relativePath: path.basename(compareJsonPath), filename: `compare-${compareId.slice(0, 8)}.json`, contentType: "application/json", metadata: { compareId, referenceAnalysisId: reference.row.id, targetAnalysisId: target.row.id } });
+    const mdArtifact = await this.registerReaVideoArtifact({ companyId, jobId: job.id, issueId: job.issueId, agentId: job.agentId, packageDir: compareDir, relativePath: path.basename(compareMdPath), filename: `compare-${compareId.slice(0, 8)}.md`, contentType: "text/markdown", metadata: { compareId, referenceAnalysisId: reference.row.id, targetAnalysisId: target.row.id } });
+    const jsonAsset = await this.registerReaVideoPackageAsset({ companyId, clientId: reference.row.clientId, campaignId: reference.row.campaignId, packageDir: compareDir, relativePath: path.basename(compareJsonPath), kind: "document", name: `Comparação audiovisual (JSON) — ${reference.row.sourceFilename} × ${target.row.sourceFilename}`, contentType: "application/json", tags: ["video-compare"], approved: true, analysisId: reference.row.id, sourceSha256: reference.row.sourceSha256 });
+    const artifacts = { ...asRecord(reference.row.artifacts) };
+    const previous = asArray(artifacts.compareReports);
+    previous.push({ compareId, targetAnalysisId: target.row.id, score: comparison.score, jsonArtifact, mdArtifact, jsonAssetId: jsonAsset?.id ?? null, generatedAt: nowIso() });
+    artifacts.compareReports = previous.slice(-20);
+    await this.db.updateVideoAnalysis(reference.row.id, { artifacts, updatedAt: nowIso() });
+    await ctx.report(98, "Comparação concluída");
+    return {
+      compareId,
+      referenceAnalysisId: reference.row.id,
+      targetAnalysisId: target.row.id,
+      comparison,
+      artifacts: { json: jsonArtifact, markdown: mdArtifact },
+      assets: { jsonAssetId: jsonAsset?.id ?? null },
+    };
+  }
+
+
   private async execInstallComponent(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
     const params = this.jobParams(job);
     const componentId = asString(params.componentId);
     if (!componentId) throw new CreativeError("component_id_required", "componentId é obrigatório");
+    if (asString(params.action) === "uninstall" || params.uninstall === true) {
+      const removed = await this.components.uninstallComponent(componentId);
+      return { ...removed, action: "uninstall" };
+    }
     const result = await this.components.installComponent(componentId, {
       authorize: asBool(params.authorize),
       signal: ctx.signal,

@@ -22,6 +22,7 @@ describe("managed ComfyUI runtime component", () => {
       expect(download, platform).toBeTruthy();
       const runtime = download!.runtime!;
       expect(runtime.kind).toBe("comfyui");
+      if (runtime.kind !== "comfyui") throw new Error("expected comfyui runtime");
       expect(runtime.uv.url.startsWith("https://github.com/astral-sh/uv/releases/download/0.14.0/")).toBe(true);
       expect(runtime.uv.sha256).toMatch(/^[0-9a-f]{64}$/);
       expect(runtime.uv.size).toBeGreaterThan(10_000_000);

@@ -4,6 +4,8 @@ import path from "node:path";
 import type { ArtDirectionPlan } from "./art-direction.js";
 import { CreativeError, errorMessageOf } from "./errors.js";
 import { resolveBundledFontFamily } from "./fonts.js";
+import { buildReferenceGuidance, type ReaVideoKnowledge } from "./reavideo.js";
+import type { ReferenceVideoGuidance } from "./orchestrator.js";
 import {
   applyIncrementalEdits,
   planIncrementalEdits,
@@ -108,6 +110,7 @@ export interface ProductionSpec {
   authorizeSpend?: boolean;
   requireVisionReview?: boolean;
   model?: string | null;
+  referenceAnalysisId?: string | null;
 }
 
 export interface PipelineReviewOutcome {
@@ -259,6 +262,7 @@ export interface ProductionPipelineRuntime {
     spec: ProductionSpec;
     plan: ArtDirectionPlan;
     references: PipelineReference[];
+    referenceVideo?: ReferenceVideoGuidance | null;
   }): Promise<import("./orchestrator.js").CreativeOrchestrationPlan>;
   persistStudioProject(input: {
     document: StudioDocument;
@@ -533,6 +537,7 @@ export function normalizeProductionSpec(raw: unknown): ProductionSpec {
     authorizeSpend: record.authorizeSpend === true,
     requireVisionReview,
     model: asString(record.model) || undefined,
+    referenceAnalysisId: asString(record.referenceAnalysisId) || undefined,
   };
 }
 
@@ -1618,6 +1623,27 @@ export async function executeProductionPipeline(
     threshold: spec.threshold,
   }, null, briefingStarted);
 
+  // Optional audiovisual reference knowledge (ReaVideo) orientation ---------
+  let referenceAnalysisId: string | null = null;
+  let referenceGuidance: ReferenceVideoGuidance | null = null;
+  if (spec.referenceAnalysisId) {
+    const analysisRow = await db.getVideoAnalysis(spec.referenceAnalysisId).catch(() => null);
+    if (!analysisRow || analysisRow.companyId !== runtime.companyId) {
+      return fail("reference_analysis_not_found", `Análise audiovisual de referência não encontrada nesta empresa: ${spec.referenceAnalysisId}`);
+    }
+    if (analysisRow.clientId && analysisRow.clientId !== (spec.clientId ?? null)) {
+      return fail("reference_cross_client_forbidden", "A análise audiovisual de referência pertence a outro cliente e não pode orientar esta produção.", { analysisId: analysisRow.id, analysisClientId: analysisRow.clientId });
+    }
+    if (analysisRow.campaignId && analysisRow.campaignId !== (spec.campaignId ?? null)) {
+      return fail("reference_cross_campaign_forbidden", "A análise audiovisual de referência pertence a outra campanha e não pode orientar esta produção.", { analysisId: analysisRow.id, analysisCampaignId: analysisRow.campaignId });
+    }
+    if (analysisRow.status !== "succeeded" || Object.keys(analysisRow.knowledge).length === 0) {
+      return fail("reference_analysis_not_ready", `A análise audiovisual de referência ainda não está concluída (status ${analysisRow.status}).`);
+    }
+    referenceAnalysisId = analysisRow.id;
+    referenceGuidance = buildReferenceGuidance(analysisRow.knowledge as unknown as ReaVideoKnowledge, brief.objective) as unknown as ReferenceVideoGuidance;
+  }
+
   // 2. Art direction --------------------------------------------------------
   const adStarted = nowIso();
   let plan: ArtDirectionPlan;
@@ -1669,7 +1695,7 @@ export async function executeProductionPipeline(
   const referenceAssetIds = [...new Set(references.flatMap((ref) => [ref.assetId, ...(ref.referenceAssetIds ?? [])].filter((value): value is string => Boolean(value))))];
   try {
     if (runtime.buildOrchestrationPlan) {
-      orchestrationPlan = await runtime.buildOrchestrationPlan({ brief, spec, plan, references });
+      orchestrationPlan = await runtime.buildOrchestrationPlan({ brief, spec, plan, references, referenceVideo: referenceGuidance });
     } else {
       orchestrationPlan = await orchestrateCreativePlan({
         companyId: runtime.companyId,
@@ -1677,6 +1703,7 @@ export async function executeProductionPipeline(
         spec: spec as never,
         brand: effectiveBrand,
         artDirection: plan,
+        referenceVideo: referenceGuidance,
         capabilities: {
           hardware: { tier: "standard", gpuDetected: false, summary: "Runtime injetado" },
           engines: {
@@ -2872,6 +2899,7 @@ export async function executeProductionPipeline(
       delivered: null,
       artDirectionId: artDirectionRowId,
       studioProjectId,
+      referenceAnalysisId,
       visualReviews,
       videoMode,
       storyboard: finalStoryboardForDelivery ? storyboardSummary(finalStoryboardForDelivery) : null,
@@ -2974,6 +3002,7 @@ export async function executeProductionPipeline(
       attempts: attemptUsed,
       artDirectionId: artDirectionRowId,
       studioProjectId,
+      referenceAnalysisId,
       visualReviews,
       methods: lastReview.methods ?? {},
       limitations: [...new Set([...(lastReview.limitations ?? []), ...planLimitations])],

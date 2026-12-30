@@ -535,6 +535,76 @@ export interface CreativeMemory {
   updatedAt: string;
 }
 
+export interface CreativeVideoAnalysisShot {
+  id: string;
+  index: number;
+  startSeconds: number;
+  endSeconds: number;
+  durationSeconds: number;
+  productionMethod?: { label?: string; confidence?: number; evidenceType?: string; decidedBy?: string; uncertain?: boolean };
+  description?: string | null;
+  narrative?: { role?: string | null; point?: string | null } | null;
+  camera?: { movement?: string | null; shotSize?: string | null; angle?: string | null; lens?: string | null };
+  lighting?: { summary?: string | null; ratio?: number | null; direction?: string | null };
+  onScreenText?: string[];
+  keyframes?: Array<{ timeSeconds: number; role: string }>;
+  assets?: Record<string, unknown>;
+  productionTechniques?: string[];
+  prompts?: { imagePrompt?: string | null; videoPrompt?: string | null; motionPrompt?: string | null };
+  evidence?: Array<{ kind: string; source: string; text: string; confidence?: number | null }>;
+}
+
+export interface CreativeVideoAnalysis {
+  analysisId: string;
+  id?: string;
+  companyId: string;
+  clientId: string | null;
+  campaignId: string | null;
+  sourceAssetId?: string | null;
+  sourceSha256?: string;
+  sourceFilename: string;
+  sourceContentType?: string;
+  durationMs?: number | null;
+  width?: number | null;
+  height?: number | null;
+  fps?: number | null;
+  kind: string;
+  status: string;
+  language?: string;
+  summary?: Record<string, unknown>;
+  verdict?: { summary?: string; confidence?: number | null; productionMix?: unknown[] } | null;
+  shots?: CreativeVideoAnalysisShot[];
+  narrative?: Record<string, unknown> | null;
+  cast?: Record<string, unknown> | null;
+  audio?: Record<string, unknown> | null;
+  creativeGuidance?: Record<string, unknown> | null;
+  evidence?: Array<{ kind: string; source: string; text: string; confidence?: number | null }>;
+  inferences?: Array<{ text: string; source: string; confidence?: number | null }>;
+  semantic?: { status?: string; providerId?: string | null; model?: string | null; overview?: Record<string, unknown> | null; techniques?: unknown[]; originalScenePrompts?: unknown[] };
+  limitations?: string[];
+  videoMdAssetId?: string | null;
+  breakdownAssetId?: string | null;
+  reportAssetId?: string | null;
+  storyboardAssetId?: string | null;
+  timelineAssetId?: string | null;
+  keyframes?: Array<Record<string, unknown>>;
+  artifacts?: Record<string, unknown>;
+  memoryId?: string | null;
+  providerIds?: string[];
+  costCents?: number;
+  error?: string | null;
+  errorCode?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+  completedAt?: string | null;
+}
+
+export interface CreativeVideoAnalysisDetail {
+  analysis: CreativeVideoAnalysis;
+  videoMd: Record<string, string>;
+  availableVideoMdSections?: string[];
+}
+
 export interface CreativeRenderJob {
   jobId: string;
   companyId: string;
@@ -769,6 +839,7 @@ export const creativeStudioApi = {
       campaignId?: string;
       approved?: boolean;
       status?: string;
+      metadata?: Record<string, unknown>;
     },
   ) =>
     squadiaRequest<{ asset: CreativeAsset }>("POST", "/creative/assets", { companyId, ...payload }),
@@ -807,6 +878,70 @@ export const creativeStudioApi = {
       "POST",
       `/creative/projects/${encodeURIComponent(projectId)}/restore`,
       { companyId, version },
+    ),
+  listComponents: (companyId: string) =>
+    squadiaRequest<{ components: Array<{ componentId: string; version: string | null; status: string; license?: unknown; installPath?: string | null; installedAt?: string | null; metadata?: Record<string, unknown> }>; catalog: Array<{ id: string; title: string; requiresAuthorization: boolean; approxBytes: number }> }>(
+      "GET",
+      `/creative/components${queryString({ companyId })}`,
+    ),
+  installComponent: (companyId: string, componentId: string, authorize: boolean, action: "install" | "uninstall" = "install") =>
+    squadiaRequest<{ jobId: string; componentId: string; action: string; status: string }>(
+      "POST",
+      "/creative/components/install",
+      { companyId, componentId, authorize, action },
+    ),
+  listVideoAnalyses: (companyId: string, filters: Record<string, string | number | undefined> = {}) =>
+    squadiaRequest<{ analyses: CreativeVideoAnalysis[] }>(
+      "GET",
+      `/creative/video/analyses${queryString({ companyId, ...filters })}`,
+    ),
+  getVideoAnalysis: (companyId: string, analysisId: string, sections?: string[]) =>
+    squadiaRequest<CreativeVideoAnalysisDetail>(
+      "GET",
+      `/creative/video/analyses/${encodeURIComponent(analysisId)}${queryString({ companyId, sections: sections?.join(",") })}`,
+    ),
+  createVideoAnalysis: (
+    companyId: string,
+    payload: {
+      assetId?: string;
+      source?: Record<string, unknown>;
+      clientId?: string;
+      campaignId?: string;
+      language?: string;
+      kind?: "analysis" | "decompose";
+      useGateway?: boolean;
+      providerId?: string;
+      model?: string;
+      authorizeSpend?: boolean;
+      authorizedUse: boolean;
+      question?: string;
+      options?: Record<string, unknown>;
+    },
+  ) =>
+    squadiaRequest<{ analysisId: string; jobId: string; status: string; kind: string }>(
+      "POST",
+      "/creative/video/analyses",
+      { companyId, ...payload },
+    ),
+  extractVideoStoryboard: (
+    companyId: string,
+    analysisId: string,
+    payload: { brief?: Record<string, unknown>; headline?: string; body?: string; callToAction?: string; width?: number; height?: number; fps?: number; durationSeconds?: number; maxScenes?: number; createProject?: boolean; name?: string } = {},
+  ) =>
+    squadiaRequest<{ jobId: string; analysisId: string; status: string }>(
+      "POST",
+      `/creative/video/analyses/${encodeURIComponent(analysisId)}/storyboard`,
+      { companyId, ...payload },
+    ),
+  compareVideoAnalysis: (
+    companyId: string,
+    analysisId: string,
+    payload: { targetAnalysisId?: string; targetAssetId?: string; targetArtifactId?: string; authorizedUse?: boolean },
+  ) =>
+    squadiaRequest<{ jobId: string; analysisId: string; status: string }>(
+      "POST",
+      `/creative/video/analyses/${encodeURIComponent(analysisId)}/compare`,
+      { companyId, ...payload },
     ),
   fetchAssetBlob: (companyId: string, assetId: string) =>
     squadiaFetchBlob(`/creative/assets/${encodeURIComponent(assetId)}/content${queryString({ companyId })}`),
@@ -866,6 +1001,7 @@ export const creativeStudioApi = {
       memoryIds?: string[];
       script?: string;
       narrationScript?: string;
+      referenceAnalysisId?: string;
       clientId?: string;
       campaignId?: string;
       adjustmentOfRunId?: string;
