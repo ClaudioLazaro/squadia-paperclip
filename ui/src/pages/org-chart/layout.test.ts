@@ -22,6 +22,27 @@ describe("compact organization layout", () => {
       expect(result.height * scale).toBeGreaterThan(viewport.height * 0.65);
     }
   });
+  it("lays out two leadership branches and five specialists as a balanced compact grid", () => {
+    const tree = [node("ceo", [
+      node("diretor", [node("landing")]),
+      node("head", [node("social")]),
+      ...["copy", "dev", "cs", "pesquisa", "sdr"].map(id => node(id)),
+    ])];
+    const result = layoutOrganization(tree, { width: 1192, height: 882 }, geometry);
+    const nodes = flatten(result.roots);
+    const members = ["copy", "dev", "cs", "pesquisa", "sdr"].map(id => nodes.find(n => n.id === id)!);
+    // Five direct contributors must not stack in one tall column.
+    expect(new Set(members.map(n => n.x)).size).toBeGreaterThan(1);
+    expect(new Set(members.map(n => n.y)).size).toBeGreaterThan(1);
+    expect(Math.max(...members.map(n => n.y + n.height)) - Math.min(...members.map(n => n.y))).toBeLessThan(480);
+    // The chart stays balanced rather than wide-and-short or a single narrow tower.
+    expect(result.width).toBeLessThanOrEqual(1300);
+    expect(result.height).toBeLessThanOrEqual(1150);
+    for (let i = 0; i < nodes.length; i++) for (let j = i + 1; j < nodes.length; j++) {
+      const a = nodes[i], b = nodes[j];
+      expect(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y).toBe(true);
+    }
+  });
   it("keeps a mixed team's ICs beside its leaders", () => {
     const tree = [node("ceo", [
       node("cto", Array.from({ length: 12 }, (_, i) => node(`eng-${i}`))),

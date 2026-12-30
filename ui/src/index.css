@@ -7679,13 +7679,15 @@ html[data-design-proposal] .agent-markdown-name-field [data-slot="input"],
 
 /* Compact hierarchy: leadership leads, report groups wrap to the viewport. */
 :root {
-  --org-leader-width: 280px;
+  --org-leader-width: 312px;
   --org-leader-height: 368px;
-  --org-manager-width: 232px;
+  --org-manager-width: 264px;
   --org-manager-height: 320px;
-  --org-member-width: 192px;
+  --org-member-width: 248px;
   --org-member-height: 116px;
   --org-member-character-width: 64px;
+  --org-member-name-size: 13px;
+  --org-member-name-leading: 17px;
   --org-member-detail-size: 11px;
   --org-member-detail-leading: 14px;
   --org-member-inset: calc(var(--spacing) * 3);
@@ -7742,7 +7744,7 @@ html[data-design-proposal] .agent-markdown-name-field [data-slot="input"],
 .org-chart-agent-card[data-leader="false"] { display: grid; grid-template-columns: minmax(0, 1fr) var(--org-member-character-width); grid-template-rows: auto minmax(0, 1fr) auto; column-gap: calc(var(--spacing) * 2); row-gap: calc(var(--spacing) / 2); padding: var(--org-member-inset); }
 .org-chart-agent-card[data-leader="false"] .org-card-character { grid-column: 2; grid-row: 2 / 4; align-self: end; height: var(--org-member-character-width); max-height: 100%; translate: calc(var(--org-member-inset) / 2) calc(var(--org-member-inset) / 2); }
 .org-chart-agent-card[data-leader="false"] .org-card-heading { display: contents; }
-.org-chart-agent-card[data-leader="false"] .org-card-name { grid-column: 1 / -1; grid-row: 1; min-width: 0; font-size: var(--text-sm); line-height: var(--text-sm--line-height); }
+.org-chart-agent-card[data-leader="false"] .org-card-name { grid-column: 1 / -1; grid-row: 1; min-width: 0; font-size: var(--org-member-name-size); line-height: var(--org-member-name-leading); }
 .org-chart-agent-card[data-leader="false"] .org-card-title { grid-column: 1; grid-row: 2; align-self: start; min-width: 0; overflow-wrap: anywhere; }
 .org-chart-agent-card[data-leader="false"] :is(.org-card-title, .org-card-model) { font-size: var(--org-member-detail-size); line-height: var(--org-member-detail-leading); }
 .org-chart-agent-card[data-leader="false"] .org-card-model { grid-column: 1; grid-row: 3; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; text-align: left; }

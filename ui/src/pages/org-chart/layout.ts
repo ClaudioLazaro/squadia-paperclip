@@ -42,6 +42,23 @@ function pack(blocks: Block[], columns: number, gap: number): Block {
   return { roots, width, height: Math.max(0, y - gap) };
 }
 
+function balancedMemberColumns(count: number, targetHeight: number, g: ChartGeometry): number {
+  const maxColumns = Math.min(count, 3);
+  let bestColumns = 1;
+  let bestScore = Infinity;
+  for (let columns = 1; columns <= maxColumns; columns++) {
+    const rows = Math.ceil(count / columns);
+    const height = rows * g.memberHeight + Math.max(0, rows - 1) * g.gap;
+    const width = columns * g.memberWidth + Math.max(0, columns - 1) * g.gap;
+    const score = Math.abs(height - targetHeight) * 1000 + width;
+    if (score < bestScore) {
+      bestScore = score;
+      bestColumns = columns;
+    }
+  }
+  return bestColumns;
+}
+
 /** Pack three fixed card tiers; keep source traversal and packing passes bounded. */
 export function layoutOrganization(roots: OrgNode[], viewport: { width: number; height: number }, g: ChartGeometry): Block & { maxFitZoom: number } {
   let count = 0;
@@ -69,10 +86,15 @@ export function layoutOrganization(roots: OrgNode[], viewport: { width: number; 
       const childBlocks = reports.map(child => build(child, depth + 1));
       const teams = childBlocks.filter(block => block.roots[0].leader);
       const members = childBlocks.filter(block => !block.roots[0].leader);
-      // A mixed leadership team keeps its individual contributors in a compact
-      // side column, instead of placing them below the deepest reporting branch.
+      // A mixed leadership team keeps its individual contributors beside the
+      // leader columns, packed into the grid shape closest to the height of
+      // the leadership branches so the team reads as one balanced row instead
+      // of a tall, lopsided side column.
+      const memberColumns = teams.length && members.length
+        ? balancedMemberColumns(members.length, Math.max(...teams.map(block => block.height)), g)
+        : 1;
       const branches = teams.length && members.length
-        ? [...teams, pack(members, 1, g.gap)]
+        ? [...teams, pack(members, memberColumns, g.gap)]
         : childBlocks;
       const children = pack(branches, columns, g.gap);
       const blockWidth = Math.max(width, children.width);
