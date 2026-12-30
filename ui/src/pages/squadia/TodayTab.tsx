@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { FileBarChart, Plug, Repeat, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CARD_CLS, QUICK_PLAYBOOKS, SPECIALISTS } from "./constants";
@@ -6,6 +7,8 @@ import { useSquadiaText } from "@/i18n/squadia-text";
 
 export function TodayTab({ squadia, reportsOnly }: { squadia: SquadiaController; reportsOnly?: boolean }) {
   const tr = useSquadiaText();
+  const [chosen, choose] = useState("");
+  const [sending, wait] = useState(false);
   const { navigate, reports, generatingReport, handleGenerateReport, handleDispatchPlaybook } = squadia;
   return (
     <div className="space-y-6">
@@ -35,17 +38,43 @@ export function TodayTab({ squadia, reportsOnly }: { squadia: SquadiaController;
                     <Button
                       size="sm"
                       className="flex-1"
-                      onClick={() =>
-                        void handleDispatchPlaybook(
-                          `Nova demanda para ${sp.name}`,
-                          "Atenda esta solicitação usando os arquivos de contexto em context/*.md.",
-                          sp.role,
-                        )
-                      }
+                      aria-expanded={chosen === sp.slug}
+                      onClick={() => choose(chosen === sp.slug ? "" : sp.slug)}
                     >
                       {tr("Pedir")}
                     </Button>
                   </div>
+                  {chosen === sp.slug && (
+                    <form
+                      className="space-y-2"
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        const request = String(new FormData(e.currentTarget).get("request") ?? "").trim();
+                        if (!request) return;
+                        wait(true);
+                        try {
+                          await handleDispatchPlaybook(request.slice(0, 100), request, sp.role);
+                        } finally {
+                          wait(false);
+                        }
+                      }}
+                    >
+                      <label className="block text-sm">
+                        {tr("O que você precisa?")}
+                        <textarea
+                          autoFocus
+                          name="request"
+                          required
+                          maxLength={3000}
+                          rows={3}
+                          className="w-full rounded border bg-background p-2"
+                        />
+                      </label>
+                      <Button disabled={sending} type="submit">
+                        {tr("Enviar pedido")}
+                      </Button>
+                    </form>
+                  )}
                 </article>
               ))}
             </div>
@@ -53,7 +82,7 @@ export function TodayTab({ squadia, reportsOnly }: { squadia: SquadiaController;
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
             <div className={`${CARD_CLS} lg:col-span-2`}>
-              <h2 className="mb-3 text-base font-semibold">{tr("Ações Rápidas de 1 Clique")}</h2>
+              <h2 className="mb-3 text-base font-semibold">{tr("Pedidos rápidos")}</h2>
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 {QUICK_PLAYBOOKS.map((pb) => (
                   <button
@@ -69,15 +98,8 @@ export function TodayTab({ squadia, reportsOnly }: { squadia: SquadiaController;
               </div>
             </div>
 
-            <div className={`${CARD_CLS} flex flex-col justify-between gap-4`}>
-              <div className="space-y-2">
-                <h2 className="text-base font-semibold">{tr("Todo o poder da plataforma")}</h2>
-                <p className="text-xs text-muted-foreground">
-                  {tr(
-                    "Sua jornada guiada vive aqui, e todos os recursos avançados da SquadIA estão a 1 clique:",
-                  )}
-                </p>
-              </div>
+            <details className={CARD_CLS}>
+              <summary>{tr("Ferramentas avançadas")}</summary>{" "}
               <div className="flex flex-col gap-2">
                 <Button variant="outline" size="sm" onClick={() => navigate("/apps")}>
                   <Plug className="mr-1.5 size-4" />
@@ -92,7 +114,7 @@ export function TodayTab({ squadia, reportsOnly }: { squadia: SquadiaController;
                   {tr("Skills Instaladas")}
                 </Button>
               </div>
-            </div>
+            </details>
           </div>
         </>
       )}

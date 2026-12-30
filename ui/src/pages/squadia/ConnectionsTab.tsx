@@ -62,11 +62,12 @@ export function ConnectionsTab({ squadia }: { squadia: SquadiaController }) {
   } = squadia;
   const st = state?.integrationsStatus;
   const masked = state?.maskedConfig;
+  const [advanced,open]=useState(false);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
-    void loadDiagnostics();
-  }, [loadDiagnostics]);
+    if(advanced)void loadDiagnostics();
+  }, [advanced,loadDiagnostics]);
 
   const webhookUrl =
     masked?.leadWebhookKey ? buildLeadWebhookUrl(masked.leadWebhookKey) : "";
@@ -90,6 +91,14 @@ export function ConnectionsTab({ squadia }: { squadia: SquadiaController }) {
         </Button>
       </div>
 
+      <section className={CARD_CLS}>
+ <h2 className="font-semibold">{tr("Contas conectadas")}</h2>
+ {([["Meta Ads",st?.metaConfigured],["WhatsApp",st?.whatsappConfigured],["Instagram",st?.instagramConfigured],["Google Ads",st?.googleAdsConfigured],["Google Analytics",st?.ga4Configured]] as const).map(([name,connected])=><div key={name} className="flex items-center justify-between gap-2 border-b py-3"><span>{name}</span><StatusLabel connected={!!connected} pendingLabel={tr("Não conectado")}/></div>)}
+ <div className="flex flex-wrap gap-2 pt-4">
+ {st?.metaConfigured?<Button onClick={()=>squadia.setTab("campanhas")}>{tr("Voltar às campanhas")}</Button>:masked?.oauthMetaAppId&&masked.oauthMetaHasSecret?<Button disabled={!!oauthBusy} onClick={()=>void handleStartOAuth("meta")}>{tr("Conectar com a Meta")}</Button>:<p className="text-sm">{tr("Para anunciar, peça a quem administra a conta que configure o acesso da Meta nas opções avançadas.")}</p>}
+ </div>
+ </section>
+ <details open={advanced} onToggle={e=>open(e.currentTarget.open)}><summary>{tr("Opções avançadas e diagnóstico")}</summary>
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         {/* META */}
         <div className={`${CARD_CLS} space-y-3`}>
@@ -381,6 +390,7 @@ export function ConnectionsTab({ squadia }: { squadia: SquadiaController }) {
       </div>
 
       <DiagnosticsCard squadia={squadia} />
+    </details>
     </div>
   );
 }
