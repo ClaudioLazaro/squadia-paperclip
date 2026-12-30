@@ -24,7 +24,11 @@ async function fetchJson<T = Record<string, unknown>>(
   } catch (err) {
     clearTimeout(timer);
     const aborted = err instanceof Error && err.name === "AbortError";
-    throw new Error(aborted ? "Tempo esgotado ao falar com o provedor." : `Falha de rede: ${err instanceof Error ? err.message : String(err)}`);
+    throw new Error(
+      aborted
+        ? "Tempo esgotado ao falar com o provedor."
+        : `Falha de rede: ${err instanceof Error ? err.message : String(err)}`,
+    );
   }
   let text: string;
   try {
@@ -94,7 +98,11 @@ function requireHttpUrl(raw: unknown, label: string): string {
 }
 
 function mapMetaObjective(friendly: unknown): string {
-  switch (String(friendly ?? "").trim().toLowerCase()) {
+  switch (
+    String(friendly ?? "")
+      .trim()
+      .toLowerCase()
+  ) {
     case "whatsapp":
     case "leads":
     case "lead":
@@ -184,7 +192,19 @@ export function createStackHandlers(fetchImpl: FetchLike = fetch): Record<string
       );
       const row = (data.data ?? [])[0];
       if (!row) {
-        return ok({ datePreset: preset, spend: 0, impressions: 0, clicks: 0, ctr: 0, cpc: 0, leads: 0, cpl: 0 });
+        return ok({
+          available: false,
+          conversations: 0,
+          purchases: 0,
+          datePreset: preset,
+          spend: 0,
+          impressions: 0,
+          clicks: 0,
+          ctr: 0,
+          cpc: 0,
+          leads: 0,
+          cpl: null,
+        });
       }
       const spend = Number(row.spend ?? 0);
       const impressions = Number(row.impressions ?? 0);
@@ -192,17 +212,24 @@ export function createStackHandlers(fetchImpl: FetchLike = fetch): Record<string
       const ctr = Number(row.ctr ?? 0);
       const cpc = Number(row.cpc ?? 0);
       const actions = (row.actions as Array<{ action_type?: string; value?: string }>) ?? [];
-      let leads = 0;
-      for (const act of actions) {
-        if (
-          act.action_type === "lead" ||
-          act.action_type === "onsite_conversion.messaging_conversation_started_7d" ||
-          act.action_type === "omni_purchase"
-        ) {
-          leads += Number(act.value ?? 0);
-        }
-      }
-      return ok({ datePreset: preset, spend, impressions, clicks, ctr, cpc, leads, cpl: leads > 0 ? spend / leads : 0 });
+      const count = (type: string) =>
+        actions.reduce((sum, act) => (act.action_type === type ? sum + Number(act.value ?? 0) : sum), 0);
+      const leads = count("lead");
+      const conversations = count("onsite_conversion.messaging_conversation_started_7d");
+      const purchases = count("omni_purchase");
+      return ok({
+        available: true,
+        conversations,
+        purchases,
+        datePreset: preset,
+        spend,
+        impressions,
+        clicks,
+        ctr,
+        cpc,
+        leads,
+        cpl: leads > 0 ? spend / leads : null,
+      });
     },
 
     "meta-ads:meta_create_campaign": async (params, runCtx) => {
@@ -236,7 +263,8 @@ export function createStackHandlers(fetchImpl: FetchLike = fetch): Record<string
     "meta-ads:meta_set_campaign_status": async (params, runCtx) => {
       const token = requireCredential(runCtx);
       const campaignId = requireString(params.campaignId, "Informe o ID da campanha.");
-      const status = params.active === true ? "ACTIVE" : "PAUSED";
+      if (params.active === true) throw new Error("Confirme a ativação na tela Campanhas.");
+      const status = "PAUSED";
       await fetchJson(
         fetchImpl,
         `${META_GRAPH_BASE}/${encodeURIComponent(campaignId)}`,
@@ -249,23 +277,17 @@ export function createStackHandlers(fetchImpl: FetchLike = fetch): Record<string
       return ok({ campaignId, status });
     },
 
-    "meta-ads:meta_set_campaign_budget": async (params, runCtx) => {
-      const token = requireCredential(runCtx);
+    "meta-ads:meta_set_campaign_budget": async (params) => {
       const campaignId = requireString(params.campaignId, "Informe o ID da campanha.");
-      const cents = Math.round(Number(params.dailyBudgetBrl ?? 0) * 100);
-      if (!Number.isFinite(cents) || cents < 500) {
+      const proposedCents = Math.round(Number(params.dailyBudgetBrl) * 100);
+      if (!Number.isSafeInteger(proposedCents) || proposedCents < 500)
         throw new Error("O orçamento diário mínimo sugerido é R$ 5,00.");
-      }
-      await fetchJson(
-        fetchImpl,
-        `${META_GRAPH_BASE}/${encodeURIComponent(campaignId)}`,
-        metaHeaders({
-          method: "POST",
-          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-          body: JSON.stringify({ daily_budget: String(cents) }),
-        }),
-      );
-      return ok({ campaignId, dailyBudgetCents: cents });
+      return ok({
+        campaignId,
+        proposedCents,
+        approved: false,
+        next: "Aprove a alteração em Campanhas. Nenhum gasto foi alterado.",
+      });
     },
 
     // -----------------------------------------------------------------------
@@ -273,15 +295,18 @@ export function createStackHandlers(fetchImpl: FetchLike = fetch): Record<string
     // -----------------------------------------------------------------------
     "instagram:instagram_publish_post": async (params, runCtx) => {
       const token = requireCredential(runCtx);
-      const igId = requireString(settingsOf(runCtx).instagramAccountId, "Instagram Business ID não configurado.");
+      const igId = requireString(
+        settingsOf(runCtx).instagramAccountId,
+        "Instagram Business ID não configurado.",
+      );
       const imageUrl = requireHttpUrl(params.imageUrl, "uma URL pública válida para a imagem");
       const caption = typeof params.caption === "string" ? params.caption.trim() : "";
       const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
-      const container = await fetchJson<{ id?: string }>(
-        fetchImpl,
-        `${META_GRAPH_BASE}/${igId}/media`,
-        { method: "POST", headers, body: JSON.stringify({ image_url: imageUrl, caption }) },
-      );
+      const container = await fetchJson<{ id?: string }>(fetchImpl, `${META_GRAPH_BASE}/${igId}/media`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ image_url: imageUrl, caption }),
+      });
       const creationId = String(container.id ?? "");
       if (!creationId) throw new Error("A Meta não retornou o ID da mídia.");
       const published = await fetchJson<{ id?: string }>(
@@ -294,7 +319,10 @@ export function createStackHandlers(fetchImpl: FetchLike = fetch): Record<string
 
     "instagram:instagram_get_recent_media": async (params, runCtx) => {
       const token = requireCredential(runCtx);
-      const igId = requireString(settingsOf(runCtx).instagramAccountId, "Instagram Business ID não configurado.");
+      const igId = requireString(
+        settingsOf(runCtx).instagramAccountId,
+        "Instagram Business ID não configurado.",
+      );
       const limit = Math.min(Math.max(Math.trunc(Number(params.limit ?? 10)) || 10, 1), 25);
       const data = await fetchJson<{ data?: Array<Record<string, unknown>> }>(
         fetchImpl,
@@ -306,7 +334,10 @@ export function createStackHandlers(fetchImpl: FetchLike = fetch): Record<string
 
     "instagram:instagram_get_account": async (_params, runCtx) => {
       const token = requireCredential(runCtx);
-      const igId = requireString(settingsOf(runCtx).instagramAccountId, "Instagram Business ID não configurado.");
+      const igId = requireString(
+        settingsOf(runCtx).instagramAccountId,
+        "Instagram Business ID não configurado.",
+      );
       const data = await fetchJson<Record<string, unknown>>(
         fetchImpl,
         `${META_GRAPH_BASE}/${igId}?fields=id,username,name,followers_count,follows_count,media_count,biography,profile_picture_url`,
@@ -348,7 +379,10 @@ export function createStackHandlers(fetchImpl: FetchLike = fetch): Record<string
       const to = normalizePhone(params.to);
       if (to.length < 10) throw new Error("Informe um número de WhatsApp válido com DDD.");
       const templateName = requireString(params.templateName, "Informe o nome do template.");
-      const languageCode = typeof params.languageCode === "string" && params.languageCode.trim() ? params.languageCode.trim() : "pt_BR";
+      const languageCode =
+        typeof params.languageCode === "string" && params.languageCode.trim()
+          ? params.languageCode.trim()
+          : "pt_BR";
       const data = await fetchJson<{ messages?: Array<{ id?: string }> }>(
         fetchImpl,
         `${META_GRAPH_BASE}/${phoneId}/messages`,
@@ -363,12 +397,20 @@ export function createStackHandlers(fetchImpl: FetchLike = fetch): Record<string
           }),
         },
       );
-      return ok({ provider: "cloud_api", to, templateName, messageId: String(data.messages?.[0]?.id ?? "sent") });
+      return ok({
+        provider: "cloud_api",
+        to,
+        templateName,
+        messageId: String(data.messages?.[0]?.id ?? "sent"),
+      });
     },
 
     "whatsapp:whatsapp_list_templates": async (_params, runCtx) => {
       const token = requireCredential(runCtx);
-      const wabaId = requireString(settingsOf(runCtx).wabaId, "WABA ID não configurado nas settings da conexão.");
+      const wabaId = requireString(
+        settingsOf(runCtx).wabaId,
+        "WABA ID não configurado nas settings da conexão.",
+      );
       const data = await fetchJson<{ data?: Array<Record<string, unknown>> }>(
         fetchImpl,
         `${META_GRAPH_BASE}/${wabaId}/message_templates?limit=50`,
@@ -390,7 +432,10 @@ export function createStackHandlers(fetchImpl: FetchLike = fetch): Record<string
       const apiKey = requireCredential(runCtx);
       const settings = settingsOf(runCtx);
       const base = requireHttpUrl(settings.evolutionUrl, "a URL da Evolution API").replace(/\/+$/, "");
-      const instance = requireString(settings.evolutionInstance, "Instância da Evolution API não configurada.");
+      const instance = requireString(
+        settings.evolutionInstance,
+        "Instância da Evolution API não configurada.",
+      );
       const to = normalizePhone(params.to);
       if (to.length < 10) throw new Error("Informe um número de WhatsApp válido com DDD.");
       const text = requireString(params.message, "Digite a mensagem antes de enviar.");
@@ -410,7 +455,10 @@ export function createStackHandlers(fetchImpl: FetchLike = fetch): Record<string
       const apiKey = requireCredential(runCtx);
       const settings = settingsOf(runCtx);
       const base = requireHttpUrl(settings.evolutionUrl, "a URL da Evolution API").replace(/\/+$/, "");
-      const instance = requireString(settings.evolutionInstance, "Instância da Evolution API não configurada.");
+      const instance = requireString(
+        settings.evolutionInstance,
+        "Instância da Evolution API não configurada.",
+      );
       const data = await fetchJson<Record<string, unknown>>(
         fetchImpl,
         `${base}/instance/connectionState/${encodeURIComponent(instance)}`,
@@ -421,4 +469,3 @@ export function createStackHandlers(fetchImpl: FetchLike = fetch): Record<string
     },
   };
 }
-

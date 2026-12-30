@@ -1,3 +1,4 @@
+import { Journey, Results } from "./Growth";
 import { MessageCircle, Plug, Sparkles, Wand2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CampaignsTab } from "./CampaignsTab";
@@ -9,9 +10,11 @@ import { useSquadia } from "./useSquadia";
 import { useSquadiaText } from "@/i18n/squadia-text";
 
 const TABS = [
-  { id: "hoje" as const, label: "Hoje na Agência" },
-  { id: "campanhas" as const, label: "Campanhas & Instagram" },
-  { id: "whatsapp" as const, label: "WhatsApp & Vendas" },
+  { id: "hoje" as const, label: "Início" },
+  { id: "agencia" as const, label: "Minha agência" },
+  { id: "campanhas" as const, label: "Campanhas" },
+  { id: "whatsapp" as const, label: "Clientes" },
+  { id: "resultados" as const, label: "Resultados" },
   { id: "conexoes" as const, label: "Conexões & Negócio" },
 ];
 
@@ -38,10 +41,12 @@ export function SquadiaAgency() {
             {tr("AGÊNCIA DE INTELIGÊNCIA OPERACIONAL")}
           </div>
           <h1 className="mt-2 text-2xl font-bold tracking-tight text-foreground">
-            {bizForm.businessName ? `${tr("Agência SquadIA")} — ${bizForm.businessName}` : tr("Agência SquadIA")}
+            {bizForm.businessName
+              ? `${tr("Agência SquadIA")} — ${bizForm.businessName}`
+              : tr("Agência SquadIA")}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            {tr("Configure seu negócio, conecte Meta Ads / WhatsApp / Stack e use todo o poder da plataforma sem complicação.")}
+            {tr("Defina sua meta, aprove os materiais e acompanhe as vendas.")}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -54,7 +59,7 @@ export function SquadiaAgency() {
             }}
           >
             <Wand2 className="mr-1.5 size-4" />
-            {tr("Wizard Guiado")}
+            {tr("Configurar meu negócio")}
           </Button>
           <Button variant="outline" size="sm" onClick={() => navigate("/apps")}>
             <Plug className="mr-1.5 size-4" />
@@ -71,9 +76,7 @@ export function SquadiaAgency() {
         <div
           role="status"
           className={`rounded-lg border px-4 py-3 text-sm ${
-            notice.kind === "ok"
-              ? "squadia-notice-ok"
-              : "squadia-notice-err"
+            notice.kind === "ok" ? "squadia-notice-ok" : "squadia-notice-err"
           }`}
         >
           {notice.text}
@@ -82,29 +85,43 @@ export function SquadiaAgency() {
 
       {wizardOpen && <Wizard squadia={squadia} />}
 
-      {/* SUB-ABAS DA CENTRAL DA AGÊNCIA */}
-      <nav className="flex flex-wrap gap-2 border-b border-border pb-3">
-        {TABS.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => setTab(item.id)}
-            aria-current={tab === item.id ? "page" : undefined}
-            className={`rounded-lg px-3.5 py-2 text-sm font-medium transition ${
-              tab === item.id
-                ? "squadia-tab-active"
-                : "border border-border bg-card text-muted-foreground hover:border-[color:var(--squadia-blue)] hover:text-foreground"
-            }`}
-          >
-            {tr(item.label)}
-          </button>
-        ))}
-      </nav>
+      {!wizardOpen && (
+        <>
+          <nav className="flex flex-wrap gap-2 border-b border-border pb-3">
+            {TABS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                aria-current={tab === item.id ? "page" : undefined}
+                className={`rounded-lg px-3.5 py-2 text-sm font-medium transition ${
+                  tab === item.id
+                    ? "squadia-tab-active"
+                    : "border border-border bg-card text-muted-foreground hover:border-[color:var(--squadia-blue)] hover:text-foreground"
+                }`}
+              >
+                {tr(item.label)}
+              </button>
+            ))}
+            <Button variant="outline" onClick={() => navigate("/studio")}>
+              {tr("Materiais")}
+            </Button>
+          </nav>
 
-      {tab === "hoje" && <TodayTab squadia={squadia} />}
-      {tab === "campanhas" && <CampaignsTab squadia={squadia} />}
-      {tab === "whatsapp" && <WhatsAppTab squadia={squadia} />}
-      {tab === "conexoes" && <ConnectionsTab squadia={squadia} />}
+          {tab === "hoje" && <Results squadia={squadia} compact />}
+          {tab === "resultados" && (
+            <>
+              <Results squadia={squadia} />
+              <TodayTab squadia={squadia} reportsOnly />
+            </>
+          )}
+          {tab === "agencia" && <TodayTab squadia={squadia} />}
+          {tab === "campanhas" && <Journey key={squadia.selectedCompanyId} squadia={squadia} />}
+          {tab === "campanhas" && <CampaignsTab squadia={squadia} />}
+          {tab === "whatsapp" && <WhatsAppTab squadia={squadia} />}
+          {tab === "conexoes" && <ConnectionsTab squadia={squadia} />}
+        </>
+      )}
     </div>
   );
 }

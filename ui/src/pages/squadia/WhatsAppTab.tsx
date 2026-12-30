@@ -96,7 +96,10 @@ export function WhatsAppTab({ squadia }: { squadia: SquadiaController }) {
           ) : (
             <ul className="space-y-2 text-xs">
               {waTemplates.map((tpl) => (
-                <li key={`${tpl.name}-${tpl.language}`} className="flex items-center justify-between border-b border-border/60 pb-2">
+                <li
+                  key={`${tpl.name}-${tpl.language}`}
+                  className="flex items-center justify-between border-b border-border/60 pb-2"
+                >
                   <span className="font-medium">{tpl.name}</span>
                   <span className="text-muted-foreground">
                     {tpl.status} · {tpl.language}
@@ -112,10 +115,15 @@ export function WhatsAppTab({ squadia }: { squadia: SquadiaController }) {
         <div className="mb-3">
           <h2 className="text-base font-semibold">{tr("Leads & CRM")}</h2>
           <p className="text-xs text-muted-foreground">
-            {tr("Adicione leads manualmente ou receba automaticamente pelo webhook configurado em Conexões & Negócio.")}
+            {tr(
+              "Adicione leads manualmente ou receba automaticamente pelo webhook configurado em Conexões & Negócio.",
+            )}
           </p>
         </div>
-        <form onSubmit={(e) => void handleCreateLead(e)} className="mb-4 grid grid-cols-1 gap-2 md:grid-cols-5 md:items-end">
+        <form
+          onSubmit={(e) => void handleCreateLead(e)}
+          className="mb-4 grid grid-cols-1 gap-2 md:grid-cols-5 md:items-end"
+        >
           <div>
             <label className={LABEL_CLS}>{tr("Nome")}</label>
             <input
@@ -177,15 +185,39 @@ export function WhatsAppTab({ squadia }: { squadia: SquadiaController }) {
                   <tr key={lead.id} className="border-b border-border/60">
                     <td className="py-2 pr-3">
                       <div className="font-medium">{lead.name || "Sem nome"}</div>
-                      {lead.message && (
-                        <div className="text-xs text-muted-foreground">{lead.message}</div>
-                      )}
+                      {lead.message && <div className="text-xs text-muted-foreground">{lead.message}</div>}
                     </td>
                     <td className="py-2 pr-3 text-xs">
                       {lead.phone && <div>{lead.phone}</div>}
                       {lead.email && <div className="text-muted-foreground">{lead.email}</div>}
                     </td>
-                    <td className="py-2 pr-3 text-xs text-muted-foreground">{lead.source}</td>
+                    <td className="py-2 pr-3 text-xs text-muted-foreground">
+                      {lead.source}
+                      <select
+                        className="block mt-1 max-w-44 rounded border bg-background p-1"
+                        aria-label={tr("Campanha de origem")}
+                        value={lead.attribution?.campaignId ?? ""}
+                        onChange={(e) =>
+                          void handleUpdateLeadStatus(lead.id, lead.status, undefined, e.target.value)
+                        }
+                      >
+                        <option value="">{tr("Sem atribuição")}</option>
+                        {lead.attribution?.campaignId &&
+                          !squadia.metaCampaigns.some((c) => c.id === lead.attribution?.campaignId) && (
+                            <option value={lead.attribution.campaignId}>{lead.attribution.campaignId}</option>
+                          )}
+                        {squadia.metaCampaigns.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </select>
+                      {lead.attribution?.variant && (
+                        <span>
+                          {tr("Variante")} {lead.attribution.variant}
+                        </span>
+                      )}
+                    </td>
                     <td className="py-2 pr-3 text-xs text-muted-foreground">
                       {new Date(lead.createdAt).toLocaleString("pt-BR")}
                     </td>
@@ -194,9 +226,16 @@ export function WhatsAppTab({ squadia }: { squadia: SquadiaController }) {
                         aria-label={`Status do lead ${lead.name || lead.id}`}
                         className="rounded-lg border border-input bg-background px-2 py-1 text-xs"
                         value={lead.status}
-                        onChange={(e) =>
-                          void handleUpdateLeadStatus(lead.id, e.target.value as LeadStatus)
-                        }
+                        onChange={(e) => {
+                          const status = e.target.value as LeadStatus;
+                          if (
+                            lead.status === "ganho" &&
+                            lead.sale &&
+                            !window.confirm(tr("Retirar esta venda dos resultados?"))
+                          )
+                            return;
+                          void handleUpdateLeadStatus(lead.id, status);
+                        }}
                       >
                         {LEAD_STATUS_OPTIONS.map((opt) => (
                           <option key={opt.value} value={opt.value}>
@@ -204,6 +243,35 @@ export function WhatsAppTab({ squadia }: { squadia: SquadiaController }) {
                           </option>
                         ))}
                       </select>
+                      {lead.status === "ganho" && (
+                        <form
+                          key={lead.sale?.cents ?? 0}
+                          className="mt-2 flex flex-wrap items-center gap-1"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const cents = Math.round(
+                              Number(new FormData(e.currentTarget).get("amount")) * 100,
+                            );
+                            void handleUpdateLeadStatus(lead.id, "ganho", cents);
+                          }}
+                        >
+                          <label className="text-xs">
+                            {tr("Venda em R$")}
+                            <input
+                              className="block w-28 rounded border bg-background p-1"
+                              name="amount"
+                              type="number"
+                              step="0.01"
+                              min="0.01"
+                              required
+                              defaultValue={lead.sale && !lead.sale.voidedAt ? lead.sale.cents / 100 : ""}
+                            />
+                          </label>
+                          <Button size="sm" type="submit">
+                            {lead.sale && !lead.sale.voidedAt ? tr("Atualizar") : tr("Confirmar venda")}
+                          </Button>
+                        </form>
+                      )}
                     </td>
                   </tr>
                 ))}

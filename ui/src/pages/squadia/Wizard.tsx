@@ -57,8 +57,8 @@ export function Wizard({ squadia }: { squadia: SquadiaController }) {
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
         {[
           { step: 1 as const, label: "1. Conte sobre seu negócio", icon: Store },
-          { step: 2 as const, label: "2. Conecte Meta & WhatsApp", icon: Plug },
-          { step: 3 as const, label: "3. Ative sua agência", icon: Rocket },
+          { step: 2 as const, label: "2. Escolha seus canais", icon: Plug },
+          { step: 3 as const, label: "3. Escolha o próximo passo", icon: Rocket },
         ].map((item) => {
           const Icon = item.icon;
           const active = wizardStep === item.step;
@@ -171,6 +171,10 @@ export function Wizard({ squadia }: { squadia: SquadiaController }) {
 
       {wizardStep === 2 && (
         <div className="space-y-4">
+          <p>{tr("Você pode preparar uma estratégia agora e conectar suas contas antes de publicar.")}</p>
+          {!st?.metaConfigured && <Button disabled={!!squadia.oauthBusy} onClick={()=>void squadia.handleStartOAuth("meta")}>{tr("Conectar com a Meta")}</Button>}
+          {squadia.oauthUrl && <Button variant="outline" onClick={()=>void squadia.refreshState()}>{tr("Atualizar conexão")}</Button>}
+          <details><summary className="cursor-pointer mb-3">{tr("Configuração manual avançada")}</summary>
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div className="space-y-3 rounded-xl border border-border p-4">
               <div className="flex items-center justify-between">
@@ -294,6 +298,7 @@ export function Wizard({ squadia }: { squadia: SquadiaController }) {
               </div>
             </div>
           </div>
+          </details>
           <div className="flex justify-between">
             <Button type="button" variant="outline" onClick={() => setWizardStep(1)}>
               {tr("Voltar")}
@@ -329,20 +334,20 @@ export function Wizard({ squadia }: { squadia: SquadiaController }) {
               className="squadia-quick-card rounded-xl border bg-background p-4 text-left"
             >
               <MessageCircle className="mb-2 size-5 text-[color:var(--squadia-blue)]" />
-              <div className="text-sm font-semibold">{tr("Conversar com o CEO")}</div>
+              <div className="text-sm font-semibold">{tr("Falar com a agência")}</div>
               <p className="mt-1 text-xs text-muted-foreground">
-                {tr("Use o chat nativo da SquadIA com todos os 6 especialistas.")}
+                {tr("Peça um diagnóstico ou tire dúvidas com a equipe.")}
               </p>
             </button>
             <button
               type="button"
-              onClick={() => navigate("/apps")}
+              onClick={() => navigate("/studio")}
               className="squadia-quick-card rounded-xl border bg-background p-4 text-left"
             >
               <Plug className="mb-2 size-5 text-[color:var(--squadia-violet)]" />
-              <div className="text-sm font-semibold">{tr("Explorar plugins e integrações")}</div>
+              <div className="text-sm font-semibold">{tr("Revisar materiais")}</div>
               <p className="mt-1 text-xs text-muted-foreground">
-                {tr("Adicione Slack, HubSpot, Notion, Google Sheets e +100 integrações.")}
+                {tr("Confira imagens, vídeos e páginas criadas para o seu negócio.")}
               </p>
             </button>
           </div>

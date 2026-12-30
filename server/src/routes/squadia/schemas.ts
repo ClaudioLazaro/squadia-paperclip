@@ -100,6 +100,17 @@ export const leadInputSchema = z
     name: z.string().max(200).optional(),
     phone: z.string().max(40).optional(),
     email: z.string().max(200).optional(),
+    attribution: z
+      .object({
+        campaignId: z.string().max(300).optional(),
+        adId: z.string().max(300).optional(),
+        adSetId: z.string().max(300).optional(),
+        creativeId: z.string().max(300).optional(),
+        variant: z.string().max(40).optional(),
+        channel: z.string().max(100).optional(),
+        page: z.string().max(300).optional(),
+      })
+      .optional(),
     source: z.string().max(100).optional(),
     message: z.string().max(2000).optional(),
   })
@@ -108,6 +119,8 @@ export const leadInputSchema = z
   });
 
 export const leadStatusSchema = z.object({
+  saleCents: z.number().int().positive().max(100000000000).optional(),
+  campaignId: z.string().max(300).optional(),
   status: z.enum(["novo", "em_atendimento", "qualificado", "ganho", "perdido"]),
 });
 
@@ -119,10 +132,12 @@ export const metaCampaignSchema = z.object({
 
 export const campaignStatusSchema = z.object({
   active: z.boolean(),
+  approvedCents: z.number().int().positive().optional(),
 });
 
 export const campaignBudgetSchema = z.object({
   dailyBudgetBrl: z.number(),
+  approvedCents: z.number().int().positive(),
 });
 
 export const instagramPublishSchema = z.object({

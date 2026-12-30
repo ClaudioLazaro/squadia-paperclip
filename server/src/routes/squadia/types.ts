@@ -112,6 +112,17 @@ export interface BusinessContextForm {
 export type LeadStatus = "novo" | "em_atendimento" | "qualificado" | "ganho" | "perdido";
 
 export interface Lead {
+  attribution?: {
+    campaignId?: string;
+    adSetId?: string;
+    adId?: string;
+    creativeId?: string;
+    variant?: string;
+    channel?: string;
+    page?: string;
+  };
+  qualifiedAt?: string;
+  sale?: { cents: number; at: string; voidedAt?: string };
   id: string;
   name: string;
   phone: string;
@@ -148,7 +159,10 @@ export interface ReportSnapshot {
     ctr: number;
     cpc: number;
     leads: number;
-    cpl: number;
+    conversations?: number;
+    purchases?: number;
+    available?: boolean;
+    cpl: number | null;
   } | null;
   ga4: {
     propertyId: string;

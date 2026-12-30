@@ -1,3 +1,5 @@
+import { rules, configure, ruleSchema } from "./monitor.js";
+import { verifyActivation, fetchPerformance, prepareMedia, planSchema } from "./media-plan.js";
 import type { Request, Response, Router } from "express";
 import { SquadiaError, sendError } from "./errors.js";
 import {
@@ -21,19 +23,42 @@ import {
   parseBody,
   whatsappSendSchema,
 } from "./schemas.js";
-import {
-  appendAudit,
-  cancelSchedule,
-  createSchedule,
-  loadSchedules,
-  recordError,
-} from "./storage.js";
+import { appendAudit, cancelSchedule, createSchedule, loadSchedules, recordError } from "./storage.js";
 import { processDueSchedules } from "./scheduler.js";
 
 export function registerMarketingRoutes(router: Router): void {
   // -------------------------------------------------------------------------
   // Meta Ads
   // -------------------------------------------------------------------------
+
+  router.get("/meta/monitor", (_req: Request, res: Response) => {
+    try {
+      res.json(rules());
+    } catch (e) {
+      sendError(res, e);
+    }
+  });
+  router.post("/meta/monitor", (req: Request, res: Response) => {
+    try {
+      res.json(configure(parseBody(ruleSchema, req.body)));
+    } catch (e) {
+      sendError(res, e);
+    }
+  });
+  router.get("/meta/performance", async (req: Request, res: Response) => {
+    try {
+      res.json(await fetchPerformance(String(req.query.datePreset ?? "last_7d")));
+    } catch (e) {
+      sendError(res, e);
+    }
+  });
+  router.post("/meta/prepare", async (req: Request, res: Response) => {
+    try {
+      res.status(201).json(await prepareMedia(parseBody(planSchema, req.body)));
+    } catch (e) {
+      sendError(res, e);
+    }
+  });
 
   router.get("/meta/campaigns", async (_req: Request, res: Response) => {
     try {
@@ -62,7 +87,11 @@ export function registerMarketingRoutes(router: Router): void {
         objective: input.objective ?? "whatsapp",
         dailyBudgetBrl: input.dailyBudgetBrl,
       });
-      appendAudit("meta.campaign.create", { id: created.id, name: created.name, objective: created.objective });
+      appendAudit("meta.campaign.create", {
+        id: created.id,
+        name: created.name,
+        objective: created.objective,
+      });
       res.json(created);
     } catch (err) {
       recordError("meta.campaign.create", err);
@@ -72,7 +101,11 @@ export function registerMarketingRoutes(router: Router): void {
 
   router.post("/meta/campaigns/:id/status", async (req: Request, res: Response) => {
     try {
-      const { active } = parseBody(campaignStatusSchema, req.body);
+      const { active, approvedCents } = parseBody(campaignStatusSchema, req.body);
+      if (active) {
+        if (!approvedCents) throw new SquadiaError(400, "Confirme o orçamento antes de ativar.");
+        await verifyActivation(String(req.params.id), approvedCents);
+      }
       const result = await setMetaCampaignStatus(String(req.params.id), active);
       appendAudit("meta.campaign.status", { id: String(req.params.id), status: result.status });
       res.json(result);
@@ -84,9 +117,14 @@ export function registerMarketingRoutes(router: Router): void {
 
   router.post("/meta/campaigns/:id/budget", async (req: Request, res: Response) => {
     try {
-      const { dailyBudgetBrl } = parseBody(campaignBudgetSchema, req.body);
+      const { dailyBudgetBrl, approvedCents } = parseBody(campaignBudgetSchema, req.body);
+      if (Math.round(dailyBudgetBrl * 100) !== approvedCents)
+        throw new SquadiaError(409, "Confirme o novo valor.");
       const result = await setMetaCampaignBudget(String(req.params.id), dailyBudgetBrl);
-      appendAudit("meta.campaign.budget", { id: String(req.params.id), dailyBudgetCents: result.dailyBudgetCents });
+      appendAudit("meta.campaign.budget", {
+        id: String(req.params.id),
+        dailyBudgetCents: result.dailyBudgetCents,
+      });
       res.json(result);
     } catch (err) {
       recordError("meta.campaign.budget", err);

@@ -1,3 +1,5 @@
+import { executive } from "./monitor.js";
+import {fetchPerformance} from "./media-plan.js";
 import { spawn } from "node:child_process";
 import type { Request, Response, Router } from "express";
 import { SquadiaError, asSquadiaError, requireHttpUrl, sendError } from "./errors.js";
@@ -328,10 +330,10 @@ export function registerCoreRoutes(router: Router): void {
 
   router.patch("/leads/:id", (req: Request, res: Response) => {
     try {
-      const { status } = parseBody(leadStatusSchema, req.body);
-      const lead = updateLeadStatus(String(req.params.id), status);
+      const { status, saleCents, campaignId } = parseBody(leadStatusSchema, req.body);
+      const lead = updateLeadStatus(String(req.params.id), status, saleCents, campaignId);
       if (!lead) throw new SquadiaError(404, "Lead não encontrado.");
-      appendAudit("lead.status", { id: lead.id, status });
+      appendAudit("lead.status", { id: lead.id, status, saleCents, campaignId });
       res.json({ lead });
     } catch (err) {
       sendError(res, err);
@@ -376,7 +378,9 @@ export function registerCoreRoutes(router: Router): void {
       if (isMetaConfigured(cfg)) {
         try {
           const insights = await fetchMetaInsights(preset);
+          if (!insights.available) throw new Error("Sem dados no período.");
           meta = {
+            conversations: insights.conversations, purchases: insights.purchases, available: true,
             spend: insights.spend,
             impressions: insights.impressions,
             clicks: insights.clicks,
@@ -405,9 +409,11 @@ export function registerCoreRoutes(router: Router): void {
 
       const parts: string[] = [];
       if (meta) {
+        try { parts.push(executive(await fetchPerformance(preset))); }
+        catch { errors.push("Comparação por campanha indisponível."); }
         parts.push(
           `Meta Ads (${preset}): investimento ${formatBRL(meta.spend)}, ${meta.impressions} impressões, ` +
-            `${meta.clicks} cliques, CTR ${meta.ctr.toFixed(2)}%, ${meta.leads} leads, CPL ${formatBRL(meta.cpl)}.`,
+            `${meta.clicks} cliques, CTR ${meta.ctr.toFixed(2)}%, ${meta.leads} leads, ${meta.conversations} conversas, ${meta.purchases} compras reportadas pela Meta, CPL ${meta.cpl == null ? "indisponível" : formatBRL(meta.cpl)}.`,
         );
       }
       if (ga4) {

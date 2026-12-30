@@ -67,7 +67,7 @@ export function getSquadiaSessionToken(): string {
   return "";
 }
 
-async function squadiaRequest<T>(method: string, path: string, body?: unknown): Promise<T> {
+export async function squadiaRequest<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const token = getSquadiaSessionToken();
@@ -199,7 +199,10 @@ export interface MetaInsights {
   ctr: number;
   cpc: number;
   leads: number;
-  cpl: number;
+  conversations?: number;
+  purchases?: number;
+  available?: boolean;
+  cpl: number | null;
 }
 
 export interface WhatsAppTemplate {
@@ -229,6 +232,9 @@ export interface Ga4Summary {
 export type LeadStatus = "novo" | "em_atendimento" | "qualificado" | "ganho" | "perdido";
 
 export interface Lead {
+  attribution?: { campaignId?: string; adSetId?: string; adId?: string; creativeId?: string; variant?: string; channel?: string; page?: string };
+  qualifiedAt?: string;
+  sale?: { cents: number; at: string; voidedAt?: string };
   id: string;
   name: string;
   phone: string;
@@ -335,15 +341,15 @@ export const squadiaApi = {
       "/meta/campaigns",
       payload,
     ),
-  toggleMetaCampaign: (id: string, active: boolean) =>
+  toggleMetaCampaign: (id: string, active: boolean, approvedCents?: number) =>
     squadiaRequest<{ status: string }>("POST", `/meta/campaigns/${encodeURIComponent(id)}/status`, {
-      active,
+      active, approvedCents,
     }),
   updateMetaBudget: (id: string, dailyBudgetBrl: number) =>
     squadiaRequest<{ ok: boolean; dailyBudgetCents: number }>(
       "POST",
       `/meta/campaigns/${encodeURIComponent(id)}/budget`,
-      { dailyBudgetBrl },
+      { dailyBudgetBrl, approvedCents:Math.round(dailyBudgetBrl*100) },
     ),
 
   publishInstagram: (imageUrl: string, caption: string) =>
@@ -375,8 +381,8 @@ export const squadiaApi = {
   listLeads: () => squadiaRequest<{ leads: Lead[] }>("GET", "/leads"),
   createLead: (payload: LeadInput) =>
     squadiaRequest<{ lead: Lead }>("POST", "/leads", payload),
-  updateLeadStatus: (id: string, status: LeadStatus) =>
-    squadiaRequest<{ lead: Lead }>("PATCH", `/leads/${encodeURIComponent(id)}`, { status }),
+  updateLeadStatus: (id: string, status: LeadStatus, saleCents?: number, campaignId?: string) =>
+    squadiaRequest<{ lead: Lead }>("PATCH", `/leads/${encodeURIComponent(id)}`, { status, saleCents, campaignId }),
 
   listReports: () => squadiaRequest<{ reports: ReportSnapshot[] }>("GET", "/reports"),
   generateReport: (datePreset: string) =>
