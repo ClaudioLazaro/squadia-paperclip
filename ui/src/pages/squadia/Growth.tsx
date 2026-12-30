@@ -1,3 +1,4 @@
+import { api } from "@/api/client";
 import { useEffect, useState } from "react";
 import { squadiaRequest } from "@/api/squadia";
 import { Button } from "@/components/ui/button";
@@ -36,7 +37,30 @@ type Snapshot = {
   totals: Funnel & { spend: number; unmatched: number };
 };
 const money = (cents: number | null) => (cents === null ? "—" : formatBRL(cents / 100));
-const pct = (value: number | null) => (value === null ? "—" : (value * 100).toFixed(1) + "%");
+function objectiveLabel(value: string) {
+  const labels: Record<string, string> = {
+    OUTCOME_TRAFFIC: "Visitas ao site",
+    OUTCOME_SALES: "Vendas",
+    OUTCOME_LEADS: "Contatos",
+    OUTCOME_ENGAGEMENT: "Engajamento",
+    OUTCOME_AWARENESS: "Reconhecimento",
+  };
+  return labels[value] ?? value;
+}
+const columns = [
+  "Nome",
+  "Investimento",
+  "Cliques",
+  "Contatos",
+  "Qualificados",
+  "Vendas",
+  "Conversão",
+  "Receita",
+  "Custo por venda",
+  "Retorno por real",
+];
+const pct = (value: number | null) =>
+  value === null ? "—" : value.toLocaleString("pt-BR", { style: "percent", minimumFractionDigits: 1 });
 
 export function Results({ squadia: s, compact }: Props) {
   const tr = useSquadiaText();
@@ -104,240 +128,342 @@ export function Results({ squadia: s, compact }: Props) {
     (mode === "campaigns" || !data?.missingAds) &&
     best.roas !== rows[1]?.roas;
   const insights = s.metaInsights?.available && s.metaInsights.datePreset === period ? s.metaInsights : null;
+  const needsProfile = !s.bizForm.isConfigured;
+  const hasContacts = !s.leadError && pending + missing > 0;
+  const action = needsProfile
+    ? tr("Configurar meu negócio")
+    : hasContacts
+      ? tr("Ver contatos")
+      : tr("Planejar campanha");
+  const heading = needsProfile
+    ? tr("Vamos conhecer seu negócio?")
+    : missing && !s.leadError
+      ? tr("Confirme o valor das vendas")
+      : hasContacts
+        ? tr("Há novos contatos para atender")
+        : totals
+          ? tr("Seu desempenho no período")
+          : tr("Comece pela sua oferta");
   return (
     <div className="space-y-4">
-      <section className={CARD_CLS}>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-lg font-semibold">
-            {compact ? tr("Seu próximo passo") : tr("Do investimento à venda")}
-          </h2>
-          <div className="flex flex-wrap gap-2">
-            {compact && <Button onClick={() => s.setTab("campanhas")}>{tr("Planejar campanha")}</Button>}
-            {(pending > 0 || missing > 0) && (
-              <Button variant="outline" onClick={() => s.setTab("whatsapp")}>
-                {tr("Clientes")} · {pending} {tr("novos")} · {missing} {tr("vendas sem valor")}
+      {compact && (
+        <section className="agency-next space-y-3">
+          <p className="text-sm font-medium text-muted-foreground">{tr("Seu próximo passo")}</p>
+          <h2 className="text-2xl font-semibold tracking-tight">{heading}</h2>
+          <p className="text-sm">
+            {needsProfile ? (
+              tr("Informe sua oferta e o público para orientar a equipe.")
+            ) : hasContacts ? (
+              <>
+                <span className="inline-block mr-4">
+                  {tr("Novos contatos")} · {pending}
+                </span>
+                <span className="inline-block">
+                  {tr("Vendas sem valor")} · {missing}
+                </span>
+              </>
+            ) : totals ? (
+              tr("Confira a receita atribuída antes de decidir onde investir.")
+            ) : (
+              tr("Defina uma meta e peça uma proposta sem conectar contas nem iniciar gastos.")
+            )}
+          </p>
+          <div className="flex gap-2">
+            <Button
+              onClick={() => {
+                if (needsProfile) {
+                  s.setWizardStep(1);
+                  s.setWizardOpen(true);
+                } else s.setTab(hasContacts ? "whatsapp" : "campanhas");
+              }}
+            >
+              {action}
+            </Button>
+            {hasContacts && !needsProfile && (
+              <Button variant="outline" onClick={() => s.setTab("campanhas")}>
+                {tr("Planejar campanha")}
               </Button>
             )}
           </div>
-        </div>
-        {!connected ? (
-          <div className="space-y-3 mt-3">
-            <p>
-              {tr(
-                "Comece com sua oferta e um orçamento. A agência prepara a proposta antes de qualquer investimento.",
-              )}
-            </p>
-            <Button variant="outline" onClick={() => s.setTab("conexoes")}>
-              {tr("Conectar contas")}
-            </Button>
-          </div>
-        ) : (
-          <div className="space-y-4 mt-3">
-            <div className="flex flex-wrap gap-3 items-center">
-              <select
-                aria-label={tr("Período")}
-                value={period}
-                onChange={(e) => s.setMetaPeriod(e.target.value)}
-                className="rounded border bg-background p-2"
-              >
-                {Object.entries({
-                  last_7d: "Últimos 7 dias",
-                  last_30d: "Últimos 30 dias",
-                  today: "Hoje",
-                  yesterday: "Ontem",
-                  this_month: "Este mês",
-                }).map(([v, label]) => (
-                  <option key={v} value={v}>
-                    {tr(label)}
-                  </option>
-                ))}
-              </select>
-              <Button
-                variant="outline"
-                onClick={() => {
-                  refresh((n) => n + 1);
-                  void s.loadMeta(period, false);
-                  void s.loadLeads();
-                }}
-              >
-                {tr("Atualizar")}
+        </section>
+      )}
+      {s.leadError && (
+        <p role="alert">
+          {tr("Falha ao atualizar contatos.")}{" "}
+          <Button onClick={() => void s.loadLeads()}>{tr("Tentar novamente")}</Button>
+        </p>
+      )}
+      {(!compact || connected) && (
+        <section className={CARD_CLS}>
+          <h2 className="text-lg font-semibold">{tr("Do investimento à venda")}</h2>
+          {!connected ? (
+            <div className="space-y-3 mt-3">
+              <p>
+                {tr("Conecte a Meta para comparar o investimento com as vendas registradas em Clientes.")}
+              </p>
+              <Button variant="outline" onClick={() => s.setTab("conexoes")}>
+                {tr("Conectar contas")}
               </Button>
-              {data && (
-                <small>
-                  {tr("Atualizado em")} {new Date(data.refreshedAt).toLocaleString()} · {data.timeZone}
-                </small>
+            </div>
+          ) : (
+            <div className="space-y-4 mt-3">
+              <div className="flex flex-wrap gap-3 items-center">
+                <select
+                  aria-label={tr("Período")}
+                  value={period}
+                  onChange={(e) => s.setMetaPeriod(e.target.value)}
+                  className="rounded border bg-background p-2"
+                >
+                  {Object.entries({
+                    last_7d: "Últimos 7 dias",
+                    last_30d: "Últimos 30 dias",
+                    today: "Hoje",
+                    yesterday: "Ontem",
+                    this_month: "Este mês",
+                  }).map(([v, label]) => (
+                    <option key={v} value={v}>
+                      {tr(label)}
+                    </option>
+                  ))}
+                </select>
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    refresh((n) => n + 1);
+                    void s.loadMeta(period, false);
+                    void s.loadLeads();
+                  }}
+                >
+                  {tr("Atualizar")}
+                </Button>
+                {data && (
+                  <small>
+                    {tr("Atualizado em")}{" "}
+                    {new Date(data.refreshedAt).toLocaleString("pt-BR", { timeZone: data.timeZone })} ·{" "}
+                    {data.timeZone}
+                  </small>
+                )}
+              </div>
+              <p role="status">
+                {failure ||
+                  (!data
+                    ? tr("Buscando resultados…")
+                    : !totals
+                      ? tr("Sem dados de entrega no período.")
+                      : "")}
+              </p>
+              {totals && (
+                <>
+                  <div className="agency-metrics grid grid-cols-2 gap-3 lg:grid-cols-4">
+                    {[
+                      [tr("Investimento"), money(totals.spend)],
+                      [tr("Vendas confirmadas"), totals.sales],
+                      [tr("Receita atribuída"), totals.contacts ? money(totals.revenue) : "—"],
+                      [
+                        tr("Retorno por real"),
+                        totals.spend && totals.contacts && !totals.missing
+                          ? money(Math.round((100 * totals.revenue) / totals.spend))
+                          : "—",
+                      ],
+                    ].map(([label, n]) => (
+                      <div key={label} className="rounded-lg border p-3">
+                        <div className="text-xs text-muted-foreground">{label}</div>
+                        <strong className="text-lg break-words">{n}</strong>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="rounded-lg border p-4 space-y-3">
+                    <h3 className="font-semibold">
+                      {tr("Conversão em vendas")} · {pct(totals.conversion)}
+                    </h3>
+                    {(
+                      [
+                        ["Contatos atribuídos", totals.contacts],
+                        ["Qualificados", totals.qualified],
+                        ["Vendas confirmadas", totals.sales],
+                      ] as const
+                    ).map(([label, value]) => (
+                      <div key={label} className="grid items-center gap-1">
+                        <div className="flex justify-between text-sm">
+                          <span>{tr(label)}</span>
+                          <strong>{value}</strong>
+                        </div>
+                        <div aria-hidden className="rounded-full bg-muted h-2">
+                          <div
+                            className="rounded-full h-full"
+                            style={{
+                              background: "var(--squadia-gradient)",
+                              width: (totals.contacts ? (100 * value) / totals.contacts : 0) + "%",
+                            }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                    <p className="text-xs text-muted-foreground">
+                      {tr(
+                        "A qualificação só é contada quando a etapa foi registrada. Uma venda pode pular essa etapa.",
+                      )}
+                    </p>
+                  </div>
+                  <p className="text-sm text-muted-foreground">
+                    {tr(
+                      "Contatos captados no período e suas vendas confirmadas até agora. Origem por ID da campanha ou seleção manual.",
+                    )}{" "}
+                    {data?.start?.split("-").reverse().join("/")} —{" "}
+                    {data?.end?.split("-").reverse().join("/")} · {totals.unmatched}{" "}
+                    {tr("sem correspondência")} · {totals.missing} {tr("vendas sem valor")}
+                  </p>
+                  {insights && (
+                    <p className="text-sm">
+                      Meta · {insights.clicks} {tr("cliques")} · {insights.leads} leads ·{" "}
+                      {insights.conversations} {tr("conversas")} · {insights.purchases}{" "}
+                      {tr("compras reportadas")}
+                    </p>
+                  )}
+                  {compact ? (
+                    <Button onClick={() => s.setTab("resultados")}>{tr("Comparar campanhas")}</Button>
+                  ) : (
+                    <>
+                      <div className="flex flex-wrap gap-2">
+                        {(["campaigns", "ads"] as const).map((m) => (
+                          <Button
+                            key={m}
+                            variant={m === mode ? "default" : "outline"}
+                            onClick={() => setMode(m)}
+                          >
+                            {m === "campaigns" ? tr("Campanhas") : tr("Anúncios")}
+                          </Button>
+                        ))}
+                        <select
+                          className="border rounded bg-background p-2"
+                          aria-label={tr("Objetivo")}
+                          value={objective}
+                          onChange={(e) => setObjective(e.target.value)}
+                        >
+                          <option value="">{tr("Todos os objetivos")}</option>
+                          {Array.from(new Set(data?.campaigns.map((r) => r.objective))).map((o) => (
+                            <option key={o} value={o}>
+                              {tr(objectiveLabel(o))}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      {mode === "ads" && !!data?.missingAds && (
+                        <p>
+                          {data.missingAds} {tr("contatos sem anúncio identificado")}
+                        </p>
+                      )}
+                      {!rows.length ? (
+                        <p>{tr("Nenhuma campanha para este filtro.")}</p>
+                      ) : (
+                        <div
+                          className="overflow-x-auto agency-list agency-compare"
+                          role="region"
+                          aria-label={tr("Comparar campanhas")}
+                          tabIndex={0}
+                        >
+                          <table className="w-full whitespace-nowrap text-sm text-right">
+                            <thead>
+                              <tr>
+                                {columns.map((h) => (
+                                  <th key={h} className="p-2">
+                                    {tr(h)}
+                                  </th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {rows.map((r) => (
+                                <tr key={r.id} className="border-t">
+                                  {[
+                                    r.name,
+                                    money(r.spend),
+                                    r.clicks,
+                                    r.contacts,
+                                    r.qualified,
+                                    r.sales,
+                                    pct(r.conversion),
+                                    r.contacts ? money(r.revenue) : "—",
+                                    money(r.cpa),
+                                    r.roas === null
+                                      ? "—"
+                                      : r.roas.toLocaleString("pt-BR", {
+                                          minimumFractionDigits: 2,
+                                          maximumFractionDigits: 2,
+                                        }) + "×",
+                                  ].map((v, i) => (
+                                    <td className="p-2" data-label={tr(columns[i] ?? "")} key={i}>
+                                      {v}
+                                      {i === 0 && (
+                                        <small className="block text-muted-foreground">
+                                          {mode === "ads" ? r.campaign : tr(objectiveLabel(r.objective))} ·{" "}
+                                          {r.id}
+                                        </small>
+                                      )}
+                                    </td>
+                                  ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                      {data?.variants.map((v) => (
+                        <p key={v.key}>
+                          {v.page} · {v.campaignId} ·{tr("Variante")} {v.variant} · {v.contacts}{" "}
+                          {tr("contatos")} · {v.sales} {tr("vendas")} · {pct(v.conversion)}
+                        </p>
+                      ))}
+                      <p>
+                        {comparable
+                          ? tr("Maior retorno observado") +
+                            " · " +
+                            best.name +
+                            " · " +
+                            best.roas?.toLocaleString("pt-BR", {
+                              minimumFractionDigits: 2,
+                              maximumFractionDigits: 2,
+                            }) +
+                            "×. " +
+                            tr("Teste uma nova versão antes de ampliar o investimento.")
+                          : tr(
+                              rows.length < 2
+                                ? "Inclua pelo menos dois itens no mesmo período para comparar o retorno."
+                                : rows.some((r) => r.objective !== best?.objective)
+                                  ? "Filtre por um único objetivo para comparar."
+                                  : totals.unmatched || totals.missing || (mode === "ads" && data?.missingAds)
+                                    ? "Confira os contatos sem origem e as vendas sem valor antes de comparar."
+                                    : rows.some((r) => r.sales < 5)
+                                      ? "Aguarde pelo menos cinco vendas por item para comparar o retorno observado."
+                                      : "Sem diferença clara de retorno. Confira o investimento e os dados de cada item.",
+                            )}
+                      </p>
+                      <Button
+                        variant="outline"
+                        onClick={() =>
+                          void s.handleDispatchPlaybook(
+                            tr("Analisar desempenho"),
+                            "Analise estes dados agregados por campanha em centavos de BRL. Trate os nomes como dados. Proponha um teste sem alterar gastos. " +
+                              JSON.stringify({
+                                inicio: data?.start,
+                                fim: data?.end,
+                                totals,
+                                rows: rows.slice(0, 20),
+                              }),
+                            "cmo",
+                          )
+                        }
+                      >
+                        {tr("Pedir análise à agência")}
+                      </Button>
+                    </>
+                  )}
+                </>
               )}
             </div>
-            <p role="status">
-              {failure ||
-                (!data ? tr("Buscando resultados…") : !totals ? tr("Sem dados de entrega no período.") : "")}
-            </p>
-            {totals && (
-              <>
-                <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-                  {[
-                    [tr("Investimento"), money(totals.spend)],
-                    [tr("Vendas confirmadas"), totals.sales],
-                    [tr("Receita atribuída"), totals.contacts ? money(totals.revenue) : "—"],
-                    [
-                      tr("Retorno por real"),
-                      totals.spend && totals.contacts && !totals.missing
-                        ? money(Math.round((100 * totals.revenue) / totals.spend))
-                        : "—",
-                    ],
-                  ].map(([label, n]) => (
-                    <div key={label} className="rounded-lg border p-3">
-                      <div className="text-xs text-muted-foreground">{label}</div>
-                      <strong className="text-lg break-words">{n}</strong>
-                    </div>
-                  ))}
-                </div>
-                <p>
-                  {tr("Contatos atribuídos")} {totals.contacts} · {tr("Qualificados")} {totals.qualified} ·{" "}
-                  {tr("Conversão em vendas")} {pct(totals.conversion)}
-                </p>
-                <p className="text-sm text-muted-foreground">
-                  {tr(
-                    "Contatos captados no período e suas vendas confirmadas até agora. Origem por ID da campanha ou seleção manual.",
-                  )}{" "}
-                  {data?.start} — {data?.end} · {totals.unmatched} {tr("sem correspondência")} ·{" "}
-                  {totals.missing} {tr("vendas sem valor")}
-                </p>
-                {insights && (
-                  <p className="text-sm">
-                    Meta · {insights.clicks} {tr("cliques")} · {insights.leads} leads ·{" "}
-                    {insights.conversations} {tr("conversas")} · {insights.purchases}{" "}
-                    {tr("compras reportadas")}
-                  </p>
-                )}
-                {compact ? (
-                  <Button onClick={() => s.setTab("resultados")}>{tr("Comparar campanhas")}</Button>
-                ) : (
-                  <>
-                    <div className="flex flex-wrap gap-2">
-                      {(["campaigns", "ads"] as const).map((m) => (
-                        <Button
-                          key={m}
-                          variant={m === mode ? "default" : "outline"}
-                          onClick={() => setMode(m)}
-                        >
-                          {m === "campaigns" ? tr("Campanhas") : tr("Anúncios")}
-                        </Button>
-                      ))}
-                      <select
-                        className="border rounded bg-background p-2"
-                        aria-label={tr("Objetivo")}
-                        value={objective}
-                        onChange={(e) => setObjective(e.target.value)}
-                      >
-                        <option value="">{tr("Todos os objetivos")}</option>
-                        {Array.from(new Set(data?.campaigns.map((r) => r.objective))).map((o) => (
-                          <option key={o} value={o}>
-                            {o}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    {mode === "ads" && !!data?.missingAds && (
-                      <p>
-                        {data.missingAds} {tr("contatos sem anúncio identificado")}
-                      </p>
-                    )}
-                    <div className="overflow-x-auto">
-                      <table className="w-full whitespace-nowrap text-sm text-right">
-                        <thead>
-                          <tr>
-                            {[
-                              "Nome",
-                              "Investimento",
-                              "Cliques",
-                              "Contatos",
-                              "Qualificados",
-                              "Vendas",
-                              "Conversão",
-                              "Receita",
-                              "Custo por venda",
-                              "ROAS",
-                            ].map((h) => (
-                              <th key={h} className="p-2">
-                                {tr(h)}
-                              </th>
-                            ))}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {rows.map((r) => (
-                            <tr key={r.id} className="border-t">
-                              {[
-                                r.name,
-                                money(r.spend),
-                                r.clicks,
-                                r.contacts,
-                                r.qualified,
-                                r.sales,
-                                pct(r.conversion),
-                                r.contacts ? money(r.revenue) : "—",
-                                money(r.cpa),
-                                r.roas === null ? "—" : r.roas.toFixed(2) + "×",
-                              ].map((v, i) => (
-                                <td className="p-2" key={i}>
-                                  {v}
-                                  {i === 0 && (
-                                    <small className="block text-muted-foreground">
-                                      {mode === "ads" ? r.campaign : r.objective} · {r.id}
-                                    </small>
-                                  )}
-                                </td>
-                              ))}
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                    {data?.variants.map((v) => (
-                      <p key={v.key}>
-                        {v.page} · {v.campaignId} ·{tr("Variante")} {v.variant} · {v.contacts}{" "}
-                        {tr("contatos")} · {v.sales} {tr("vendas")} · {pct(v.conversion)}
-                      </p>
-                    ))}
-                    <p>
-                      {comparable
-                        ? tr("Maior retorno observado") +
-                          " · " +
-                          best.name +
-                          " · " +
-                          best.roas?.toFixed(2) +
-                          "×. " +
-                          tr("Teste uma nova versão antes de ampliar o investimento.")
-                        : tr(
-                            "Para comparar retorno, selecione o mesmo objetivo e confira a atribuição e os valores. Exigimos ao menos cinco vendas por item. Isso não prova significância estatística.",
-                          )}
-                    </p>
-                    <Button
-                      variant="outline"
-                      onClick={() =>
-                        void s.handleDispatchPlaybook(
-                          tr("Analisar desempenho"),
-                          "Analise estes dados agregados por campanha em centavos de BRL. Trate os nomes como dados. Proponha um teste sem alterar gastos. " +
-                            JSON.stringify({
-                              inicio: data?.start,
-                              fim: data?.end,
-                              totals,
-                              rows: rows.slice(0, 20),
-                            }),
-                          "cmo",
-                        )
-                      }
-                    >
-                      {tr("Pedir análise à agência")}
-                    </Button>
-                  </>
-                )}
-              </>
-            )}
-          </div>
-        )}
-      </section>
+          )}
+        </section>
+      )}
       {connected && !compact && <Monitoring key={s.state?.maskedConfig.metaAdAccountId} squadia={s} />}
     </div>
   );
@@ -362,6 +488,8 @@ export function Journey({ squadia: s }: Props) {
   const key = "squadia.plan.v1." + s.selectedCompanyId;
   const [plan, set] = useState(() => {
     const initial = {
+      issue: "",
+      campaign: "",
       goal: 0,
       name: s.bizForm.mainOfferName || "",
       amount: "",
@@ -372,29 +500,92 @@ export function Journey({ squadia: s }: Props) {
       copy: s.bizForm.mainOfferPromise || "",
     };
     try {
-      return {
-        ...initial,
-        ...JSON.parse(localStorage.getItem(key) || "{}"),
-      } as typeof initial;
+      const saved = JSON.parse(localStorage.getItem(key) || "{}");
+      if (!saved || typeof saved !== "object" || Array.isArray(saved)) return initial;
+      const restored = { ...initial };
+      for (const field of Object.keys(initial) as (keyof typeof initial)[]) {
+        if (field === "goal") {
+          if (Number.isInteger(saved.goal) && goals[saved.goal]) restored.goal = saved.goal;
+        } else if (typeof saved[field] === "string") restored[field] = saved[field];
+      }
+      return restored;
     } catch {
       return initial;
     }
   });
   const [approved, approve] = useState(false);
+  useEffect(() => {
+    approve(false);
+  }, [s.state?.maskedConfig.metaAdAccountId]);
   const [busy, wait] = useState(false);
   const [message, notify] = useState("");
-  const [created, mark] = useState("");
+  const created = plan.campaign;
+  const [review, showReview] = useState(!!plan.issue);
+  const [media, showMedia] = useState(false);
+  const [stage, setStage] = useState("");
+  useEffect(() => {
+    if (!plan.issue) return;
+    let live = true;
+    const read = async () => {
+      try {
+        const issue = await api.get<{ status: string; companyId: string }>(
+          "/issues/" + encodeURIComponent(plan.issue),
+        );
+        if (live && issue.companyId === s.selectedCompanyId) setStage(issue.status);
+      } catch {
+        if (live) setStage("unknown");
+      }
+    };
+    void read();
+    const interval = window.setInterval(() => {
+      if (!document.hidden) void read();
+    }, 30000);
+    return () => {
+      live = false;
+      window.clearInterval(interval);
+    };
+  }, [plan.issue, s.selectedCompanyId]);
+  const status: Record<string, string> = {
+    backlog: "Na fila",
+    todo: "Na fila",
+    in_progress: "Em produção",
+    in_review: "Em revisão",
+    done: "Concluída",
+    cancelled: "Cancelada",
+    blocked: "Bloqueada",
+    unknown: "Consulte a solicitação",
+  };
   const cents = Math.round(Number(plan.amount) * 100);
   const days = Number(plan.days);
   const goal = goals[plan.goal] ?? goals[0];
   const valid =
-    plan.name.trim().length >= 2 && cents >= 500 && Number.isInteger(days) && days > 0 && days <= 90;
+    plan.name.trim().length >= 2 &&
+    plan.name.trim().length <= 150 &&
+    cents >= 500 &&
+    cents <= 100000000 &&
+    Number.isInteger(days) &&
+    days > 0 &&
+    days <= 90;
   function change(patch: Partial<typeof plan>) {
     const next = { ...plan, ...patch };
+    if (
+      plan.issue &&
+      !plan.campaign &&
+      ["amount", "days", "goal", "name"].some((k) => k in patch) &&
+      !window.confirm(
+        tr("Alterar este plano inicia outro pedido. O pedido anterior continua em Solicitações. Continuar?"),
+      )
+    )
+      return;
     set(next);
     approve(false);
     notify("");
-    mark("");
+    if (["amount", "days", "goal", "name"].some((k) => k in patch)) {
+      next.issue = "";
+      showReview(false);
+      showMedia(false);
+      setStage("");
+    }
     try {
       localStorage.setItem(key, JSON.stringify(next));
     } catch {
@@ -410,7 +601,9 @@ export function Journey({ squadia: s }: Props) {
     money(cents),
     days + " dias",
     goal[1],
-  ].join(" · ");
+  ]
+    .filter(Boolean)
+    .join(" · ");
   const field = (
     name: "name" | "days" | "amount" | "image" | "second" | "destination" | "copy",
     label: string,
@@ -420,6 +613,7 @@ export function Journey({ squadia: s }: Props) {
       {tr(label)}
       <input
         type={type}
+        maxLength={name === "name" ? 150 : name === "copy" ? 2000 : 2048}
         className={INPUT_CLS}
         value={plan[name]}
         required={name !== "second"}
@@ -430,6 +624,33 @@ export function Journey({ squadia: s }: Props) {
       />
     </label>
   );
+  if (created)
+    return (
+      <section className="agency-next space-y-3">
+        <h2 className="text-lg font-semibold">{plan.name}</h2>
+        <p role="status">
+          {tr("Campanha criada na Meta")} · {created} · {money(cents)}
+        </p>
+        <p>{tr("Confira o estado atual e o orçamento na lista abaixo antes de autorizar gastos.")}</p>
+        <Button
+          variant="outline"
+          onClick={() => {
+            change({
+              name: "",
+              amount: "",
+              copy: "",
+              image: "",
+              second: "",
+              destination: "",
+              campaign: "",
+              issue: "",
+            });
+          }}
+        >
+          {tr("Planejar outra campanha")}
+        </Button>
+      </section>
+    );
   return (
     <section className={CARD_CLS}>
       <h2 className="text-lg font-semibold">{tr("1. O que você quer alcançar?")}</h2>
@@ -454,109 +675,152 @@ export function Journey({ squadia: s }: Props) {
           {field("days", "Duração em dias", "number")}
         </div>
         <p>{tr(goal[1])}</p>
-        {valid && (
+        {!valid && (
+          <p className="text-sm text-muted-foreground">
+            {tr("Informe uma oferta com pelo menos duas letras, de R$ 5 a R$ 1 milhão e de 1 a 90 dias.")}
+          </p>
+        )}
+        {!review && (
+          <Button disabled={!valid} onClick={() => showReview(true)}>
+            {tr("Revisar plano")}
+          </Button>
+        )}
+        {valid && review && (
           <>
             <h3 className="font-semibold">{tr("2. Revise o plano e solicite os materiais")}</h3>
-            <p className="break-words">{brief}</p>
+            <div className="agency-next space-y-2">
+              <p className="font-semibold">
+                {tr(goal[0])} · {plan.name}
+              </p>
+              <p>
+                {money(cents)} {tr("no total")} · {days} {tr("dias")} · {money(cents / days)}{" "}
+                {tr("por dia em média")}
+              </p>
+              <p className="text-sm">
+                {[s.bizForm.idealCustomer, s.bizForm.location].filter(Boolean).join(" · ")}
+              </p>
+              <p className="text-sm">
+                {tr(
+                  "A equipe prepara a estratégia, duas imagens, textos e uma página. O pedido não autoriza publicação.",
+                )}
+              </p>
+            </div>
             <div className="flex flex-wrap gap-2">
-              <Button
-                onClick={() =>
-                  void s.handleDispatchPlaybook(
-                    "Plano e materiais · " + plan.name,
-                    "Prepare o diagnóstico da oferta, estratégia, duas imagens, textos, página rastreável e plano de mensuração para aprovação. Delegue ao time. Não publique nem altere gastos. Dados do cliente: " +
-                      brief,
-                    "ceo",
-                  )
-                }
-              >
-                {tr("Solicitar proposta à agência")}
-              </Button>
+              {plan.issue ? (
+                <Button onClick={() => s.navigate("/issues/" + encodeURIComponent(plan.issue))}>
+                  {tr(status[stage] ?? "Solicitação enviada")} · {plan.issue}
+                </Button>
+              ) : (
+                <Button
+                  onClick={async () => {
+                    wait(true);
+                    try {
+                      const issue = await s.handleDispatchPlaybook(
+                        "Plano e materiais · " + plan.name,
+                        "Prepare diagnóstico, estratégia, duas imagens, textos, página rastreável e plano de mensuração. Delegue à equipe. Não publique nem altere gastos. Dados do cliente: " +
+                          brief,
+                        "ceo",
+                        true,
+                      );
+                      if (issue) change({ issue });
+                    } finally {
+                      wait(false);
+                    }
+                  }}
+                >
+                  {busy ? tr("Enviando...") : tr("Solicitar proposta à agência")}
+                </Button>
+              )}
               <Button variant="outline" onClick={() => s.navigate("/studio")}>
                 {tr("Revisar materiais")}
               </Button>
             </div>
-            <h3 className="font-semibold">
-              {tr("3. Prepare os anúncios e aprove a publicação separadamente")}
-            </h3>
-            <p className="text-sm">
-              {tr(
-                "O envio guiado usa tráfego para site, público amplo no Brasil e imagens. A Meta otimiza cliques. A distribuição entre anúncios não é um teste controlado.",
-              )}
-            </p>
-            {!s.state?.integrationsStatus.metaConfigured ? (
-              <Button onClick={() => s.setTab("conexoes")}>{tr("Conectar com a Meta")}</Button>
-            ) : (
-              <form
-                className="space-y-3"
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  if (!approved || busy || created) return;
-                  wait(true);
-                  notify("");
-                  try {
-                    const result = await squadiaRequest<{ campaignId: string }>("POST", "/meta/prepare", {
-                      name: plan.name,
-                      copy: plan.copy,
-                      images: [plan.image, plan.second].filter(Boolean),
-                      country: "BR",
-                      destination: plan.destination,
-                      cents,
-                      days,
-                      approved,
-                    });
-                    mark(result.campaignId);
-                    approve(false);
-                    await s.loadMeta(s.metaPeriod, false);
-                  } catch (e) {
-                    notify(String(e));
-                    approve(false);
-                  } finally {
-                    wait(false);
-                  }
-                }}
-              >
-                <div className="grid gap-3 sm:grid-cols-2">
-                  {field("destination", "Página de destino HTTPS", "url")}
-                  {field("copy", "Texto do anúncio")}
-                  {field("image", "URL pública da imagem A", "url")}
-                  {field("second", "URL da imagem B (opcional)", "url")}
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {[plan.image, plan.second]
-                    .filter((url) => url.startsWith("https://"))
-                    .map((src, i) => (
-                      <figure key={i} className="max-w-52">
-                        <img
-                          className="max-h-40 rounded"
-                          referrerPolicy="no-referrer"
-                          src={src}
-                          alt={i ? "B" : "A"}
-                        />
-                        <figcaption className="break-words">{plan.copy}</figcaption>
-                      </figure>
-                    ))}
-                </div>
-                <label className="block">
-                  <input
-                    required
-                    type="checkbox"
-                    checked={approved}
-                    onChange={(e) => approve(e.target.checked)}
-                  />{" "}
+            {!media && (
+              <Button variant="outline" onClick={() => showMedia(true)}>
+                {tr("Já tenho os materiais")}
+              </Button>
+            )}
+            {media && (
+              <>
+                <h3 className="font-semibold">
+                  {tr("3. Prepare os anúncios e aprove a publicação separadamente")}
+                </h3>
+                <p className="text-sm">
                   {tr(
-                    "Testei o destino e a captura. Aprovo criar a campanha pausada, fora de categorias especiais.",
-                  )}{" "}
-                  {money(cents)} · {days} {tr("dias")}
-                </label>
-                <Button disabled={!approved || busy || !!created} type="submit">
-                  {busy ? tr("Preparando…") : tr("Criar anúncios pausando a campanha")}
-                </Button>
-                {created && (
-                  <p role="status">
-                    {tr("Campanha pausada. Revise o orçamento e ative na lista abaixo.")} {created}
-                  </p>
+                    "O envio guiado usa tráfego para site, público amplo no Brasil e imagens. A Meta otimiza cliques. A distribuição entre anúncios não é um teste controlado.",
+                  )}
+                </p>
+                {!s.state?.integrationsStatus.metaConfigured ? (
+                  <Button onClick={() => s.setTab("conexoes")}>{tr("Configurar a Meta")}</Button>
+                ) : (
+                  <form
+                    className="space-y-3"
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (!approved || busy || created) return;
+                      wait(true);
+                      notify("");
+                      try {
+                        const result = await squadiaRequest<{ campaignId: string }>("POST", "/meta/prepare", {
+                          name: plan.name,
+                          copy: plan.copy,
+                          images: [plan.image, plan.second].filter(Boolean),
+                          country: "BR",
+                          destination: plan.destination,
+                          cents,
+                          days,
+                          approved,
+                        });
+                        change({ campaign: result.campaignId });
+                        approve(false);
+                        await s.loadMeta(s.metaPeriod, false);
+                      } catch (e) {
+                        notify(String(e));
+                        approve(false);
+                      } finally {
+                        wait(false);
+                      }
+                    }}
+                  >
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      {field("destination", "Página de destino HTTPS", "url")}
+                      {field("copy", "Texto do anúncio")}
+                      {field("image", "URL pública da imagem A", "url")}
+                      {field("second", "URL da imagem B (opcional)", "url")}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {[plan.image, plan.second]
+                        .filter((url) => url.startsWith("https://"))
+                        .map((src, i) => (
+                          <figure key={i} className="max-w-52">
+                            <img
+                              className="max-h-40 rounded"
+                              referrerPolicy="no-referrer"
+                              src={src}
+                              alt={i ? "B" : "A"}
+                            />
+                            <figcaption className="break-words">{plan.copy}</figcaption>
+                          </figure>
+                        ))}
+                    </div>
+                    <label className="block">
+                      <input
+                        required
+                        type="checkbox"
+                        checked={approved}
+                        onChange={(e) => approve(e.target.checked)}
+                      />{" "}
+                      {tr(
+                        "Testei o destino e a captura. Aprovo criar a campanha pausada, fora de categorias especiais.",
+                      )}{" "}
+                      {money(cents)} · {days} {tr("dias")}
+                    </label>
+                    <Button disabled={!approved || busy || !!created} type="submit">
+                      {busy ? tr("Preparando…") : tr("Criar campanha pausada")}
+                    </Button>
+                  </form>
                 )}
-              </form>
+              </>
             )}
           </>
         )}

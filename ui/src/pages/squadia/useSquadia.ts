@@ -120,6 +120,7 @@ export function useSquadia() {
   const flash = useCallback((kind: "ok" | "err", text: string) => {
     setNotice({ kind, text });
     if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current);
+    if (kind === "err") return;
     noticeTimer.current = window.setTimeout(() => {
       noticeTimer.current = null;
       setNotice((prev) => (prev?.text === text ? null : prev));
@@ -177,11 +178,14 @@ export function useSquadia() {
     }
   }, []);
 
+  const [leadError, setLeadError] = useState(false);
+  const [campaignError, setCampaignError] = useState(false);
   const loadLeads = useCallback(async () => {
     try {
       setLeads((await squadiaApi.listLeads()).leads);
+      setLeadError(false);
     } catch {
-      // Secondary data; the main state load surfaces connectivity errors.
+      setLeadError(true);
     }
   }, []);
 
@@ -225,10 +229,11 @@ export function useSquadia() {
           squadiaApi.getMetaInsights(preset),
           squadiaApi.listMetaCampaigns(),
         ]);
-        setMetaCampaigns(list.status==="fulfilled"?list.value.campaigns:[]);
-        if(insights.status==="rejected")throw insights.reason;
+        setCampaignError(list.status === "rejected");
+        setMetaCampaigns(list.status === "fulfilled" ? list.value.campaigns : []);
+        if (insights.status === "rejected") throw insights.reason;
         setMetaInsights(insights.value);
-        if(list.status==="rejected"&&!silent)flash("err",errorMessage(list.reason));
+        if (list.status === "rejected" && !silent) flash("err", errorMessage(list.reason));
       } catch (err) {
         setMetaInsights(null);
         if (!silent) flash("err", errorMessage(err));
@@ -253,9 +258,7 @@ export function useSquadia() {
     try {
       const res = await squadiaApi.saveContext(bizForm);
       setState((prev) =>
-        prev
-          ? { ...prev, businessContext: res.businessContext, wizardCompleted: res.wizardCompleted }
-          : prev,
+        prev ? { ...prev, businessContext: res.businessContext, wizardCompleted: res.wizardCompleted } : prev,
       );
       setBizForm(res.businessContext);
       flash("ok", "Informações do negócio salvas! Todos os especialistas já estão atualizados.");
@@ -354,7 +357,11 @@ export function useSquadia() {
   async function handleToggleCampaign(campaign: MetaCampaign) {
     const activate = campaign.status !== "ACTIVE";
     try {
-      await squadiaApi.toggleMetaCampaign(campaign.id, activate, activate ? campaign.lifetimeBudgetCents || campaign.dailyBudgetCents || undefined : undefined);
+      await squadiaApi.toggleMetaCampaign(
+        campaign.id,
+        activate,
+        activate ? campaign.lifetimeBudgetCents || campaign.dailyBudgetCents || undefined : undefined,
+      );
       flash("ok", activate ? "Ativação solicitada. Confira a entrega em Resultados." : "Campanha pausada!");
       await loadMeta(metaPeriod, true);
     } catch (err) {
@@ -370,7 +377,10 @@ export function useSquadia() {
     if (!window.confirm(`Aprovar R$ ${value.toFixed(2)} por dia para ${campaign.name}?`)) return false;
     try {
       await squadiaApi.updateMetaBudget(campaign.id, value);
-      flash("ok", `Orçamento atualizado para ${new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(value)}/dia.`);
+      flash(
+        "ok",
+        `Orçamento atualizado para ${new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(value)}/dia.`,
+      );
       await loadMeta(metaPeriod, true);
       return true;
     } catch (err) {
@@ -488,9 +498,15 @@ export function useSquadia() {
     }
   }
 
-  async function handleUpdateLeadStatus(id: string, status: LeadStatus, saleCents?: number, campaignId?: string) {
+  async function handleUpdateLeadStatus(
+    id: string,
+    status: LeadStatus,
+    saleCents?: number,
+    campaignId?: string,
+  ) {
     try {
       await squadiaApi.updateLeadStatus(id, status, saleCents, campaignId);
+      if (saleCents) flash("ok", "Venda confirmada. Confira a atribuição em Resultados.");
       await loadLeads();
     } catch (err) {
       flash("err", errorMessage(err));
@@ -511,7 +527,7 @@ export function useSquadia() {
     }
   }
 
-  async function loadDiagnostics() {
+  const loadDiagnostics = useCallback(async () => {
     setLoadingDiagnostics(true);
     try {
       setDiagnostics(await squadiaApi.getDiagnostics());
@@ -520,20 +536,22 @@ export function useSquadia() {
     } finally {
       setLoadingDiagnostics(false);
     }
-  }
+  }, [flash]);
 
-  async function handleDispatchPlaybook(title: string, description: string, agentRole: string) {
+  async function handleDispatchPlaybook(title: string, description: string, agentRole: string, stay = false) {
     if (!selectedCompanyId) {
       flash("err", "Nenhuma empresa selecionada ainda.");
       return;
     }
     try {
-      let assigneeAgentId: string | undefined;
       const agents = await api
         .get<Array<{ id: string; role: string }>>(`/companies/${selectedCompanyId}/agents`)
         .catch(() => []);
       const found = agents.find((a) => a.role === agentRole);
-      if (found) assigneeAgentId = found.id;
+      if (!found)
+        throw new Error(
+          "Especialista indisponível. Confira a equipe em Minha agência antes de tentar novamente.",
+        );
 
       const created = await api.post<{ id: string; identifier?: string }>(
         `/companies/${selectedCompanyId}/issues`,
@@ -541,11 +559,12 @@ export function useSquadia() {
           title,
           description,
           priority: "medium",
-          ...(assigneeAgentId ? { assigneeAgentId } : {}),
+          assigneeAgentId: found.id,
         },
       );
       flash("ok", `Demanda criada (${created.identifier ?? "nova tarefa"}) e enviada ao time!`);
-      navigate(`/issues/${created.identifier ?? created.id}`);
+      if (!stay) navigate(`/issues/${created.identifier ?? created.id}`);
+      return created.identifier ?? created.id;
     } catch (err) {
       flash("err", errorMessage(err));
     }
@@ -565,6 +584,10 @@ export function useSquadia() {
 
   return {
     selectedCompanyId,
+    dismiss: () => setNotice(null),
+    retryState: () => loadState(true),
+    leadError,
+    campaignError,
     loadLeads,
     navigate,
     loading,

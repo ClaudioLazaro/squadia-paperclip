@@ -1,0 +1,150 @@
+.agency-view {
+  container: agency / inline-size;
+  padding: clamp(14px, 3vw, 32px);
+  overflow-wrap: anywhere;
+}
+.agency-view :where(fieldset, section, div, label, form, select, input) {
+  min-width: 0;
+}
+.agency-view :where(select, input) {
+  max-width: 100%;
+}
+.agency-view :where(button, summary, select, input:not([type="checkbox"])) {
+  min-height: 40px;
+}
+.agency-view :where(button:not([data-size="icon"])) {
+  max-width: 100%;
+}
+.agency-view button:not([data-size="icon"]) {
+  white-space: normal;
+  height: auto;
+  padding-block: 9px;
+  line-height: 1.35;
+}
+.agency-view summary {
+  cursor: pointer;
+  padding-block: 8px;
+  font-size: 0.925rem;
+  font-weight: 550;
+}
+.agency-view :is(summary, button, select, a, input):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 3px;
+}
+.agency-view input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  vertical-align: middle;
+  accent-color: var(--primary);
+}
+.agency-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 0.6rem;
+}
+.agency-nav > button:not(:last-child) {
+  display: none;
+}
+.agency-nav select {
+  flex: 1;
+}
+.agency-view .agency-feedback {
+  position: sticky;
+  top: 6px;
+  z-index: 5;
+  background-color: var(--card);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.agency-feedback button {
+  font-size: 22px;
+  min-width: 40px;
+}
+.agency-view .agency-next {
+  background: linear-gradient(
+    110deg,
+    color-mix(in srgb, var(--squadia-cyan) 9%, var(--card)),
+    var(--card) 77%
+  );
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  padding: clamp(16px, 3cqi, 32px);
+}
+@container agency (min-width:720px) {
+  .agency-nav select {
+    display: none;
+  }
+  .agency-nav > button:not(:last-child) {
+    display: block;
+    color: var(--muted-foreground);
+    font-weight: 550;
+    font-size: 0.9rem;
+    padding-inline: 12px;
+    border-radius: 9px;
+  }
+  .agency-nav > button:is([aria-current], :hover):not(:last-child) {
+    color: var(--foreground);
+    background: var(--squadia-gradient-soft);
+  }
+  .agency-nav > button:last-child {
+    margin-left: auto;
+  }
+}
+@container agency (max-width:719px) {
+  .agency-view .squadia-brand-card {
+    padding: 15px;
+  }
+  .agency-view :is(.grid, .flex):not(.agency-nav) {
+    min-width: 0;
+  }
+  .agency-view div.flex:not(.agency-nav) {
+    flex-wrap: wrap;
+  }
+  .agency-view .grid:not(.agency-metrics) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .agency-view .agency-list :is(table, tbody, tr, td) {
+    display: block;
+    max-width: 100%;
+  }
+  .agency-list thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .agency-list tr {
+    padding-block: 12px;
+  }
+  .agency-list td {
+    padding-block: 4px;
+  }
+  .agency-list td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    font-size: 12px;
+    color: var(--muted-foreground);
+  }
+}
+
+@container agency (max-width:719px) {
+  .agency-compare td {
+    white-space: normal;
+    text-align: left;
+  }
+  .agency-compare tr {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+  }
+  .agency-compare td:first-child {
+    grid-column: span 2;
+    font-weight: 600;
+  }
+}

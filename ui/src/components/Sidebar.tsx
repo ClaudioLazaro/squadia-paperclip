@@ -1,3 +1,5 @@
+import { useLocation } from "@/lib/router";
+import { useSquadiaText } from "@/i18n/squadia-text";
 import { isWaitingToStart } from "../lib/agent-queue-wait";
 import { useCoordinatorWorkspaceEnabled } from "@/hooks/useCoordinatorWorkspaceEnabled";
 import {
@@ -62,13 +64,36 @@ const CoordinatorSidebar = lazy(() =>
 
 export function Sidebar({ children }: { children?: ReactNode }) {
   const { enabled } = useCoordinatorWorkspaceEnabled();
-  return enabled ? (
+  const {pathname}=useLocation();
+  const tr=useSquadiaText();
+  const [advanced,setAdvanced]=useState(false);
+  const agency=/\/squadia\/?$/.test(pathname);
+  const original=enabled ? (
     <Suspense fallback={null}>
       <CoordinatorSidebar>{children}</CoordinatorSidebar>
     </Suspense>
   ) : (
     <ClassicSidebar>{children}</ClassicSidebar>
   );
+  if(!agency)return original;
+  return <div className="flex h-full min-h-0 flex-col">
+    <div className="min-h-0 flex-1">
+    {advanced?original:<aside className="flex h-full flex-col overflow-auto border-r border-border bg-background">
+      <div className="flex h-(--sz-60px) shrink-0 items-center px-3"><SidebarCompanyMenu/></div>
+      <nav className={primarySidebarStyles.nav} aria-label={tr("Minha agência")}>
+        <div className={primarySidebarStyles.group}>
+          <SidebarNavItem to="/squadia" label={tr("Minha agência")} icon={Sparkles}/>
+          <SidebarNavItem to="/studio" label={tr("Materiais")} icon={Palette}/>
+          <SidebarNavItem to="/issues" label={tr("Solicitações")} icon={CircleCheck}/>
+          <SidebarNavItem to="/inbox" label={tr("Caixa de entrada")} icon={Inbox}/>
+        </div>
+      </nav>
+    </aside>}
+    </div>
+    <button type="button" aria-pressed={advanced} className="shrink-0 border-t p-3 text-sm hover:bg-muted" onClick={()=>setAdvanced(!advanced)}>
+      {advanced?tr("Modo agência"):tr("Modo avançado")}
+    </button>
+  </div>;
 }
 
 function ClassicSidebar({ children }: { children?: ReactNode }) {
