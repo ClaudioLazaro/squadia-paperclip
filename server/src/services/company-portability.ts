@@ -6,6 +6,10 @@ import { notifyIssueRecovery } from "./issue-recovery-notifications.js";
 import { createAgentLifecycle, requestAgentHireInTransaction, initializeImportedAgentConfigurationInTransaction, scheduleAgentLifecycle } from "./agent-lifecycle.js";
 import { agentAppearanceSchema, agentHarnessType, paperclipRunnerProfileForHarness, agentRunner, type AgentRunnerChoice } from "@paperclipai/shared";
 import { resolveNewAgentRunnerForCompany } from "./agent-runner-selection.js";
+import {
+  applyCompanyDefaultAiRuntime,
+  resolveCompanyDefaultAiRuntime,
+} from "./company-default-ai-runtime.js";
 import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { execFile } from "node:child_process";
@@ -5784,6 +5788,19 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
             runner,
             existingImportAgent?.defaultEnvironmentId,
           );
+          const importedRuntimeConfig = sanitizeImportedAgentRuntimeConfig(manifestAgent.runtimeConfig, existingImportAgent?.runtimeConfig);
+          const companyDefaultRuntime = await resolveCompanyDefaultAiRuntime(db, targetCompany.id);
+          const inheritedRuntime = companyDefaultRuntime
+            ? applyCompanyDefaultAiRuntime(
+                {
+                  adapterType: normalizedAdapter.adapterType,
+                  adapterConfig: normalizedAdapter.adapterConfig,
+                  runtimeConfig: importedRuntimeConfig,
+                  metadata: manifestAgent.metadata,
+                },
+                companyDefaultRuntime,
+              )
+            : null;
           const patch = {
             name: planAgent.plannedName,
             role: manifestAgent.role,
@@ -5792,12 +5809,12 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
             ...(manifestAgent.appearance ? { appearance: portableAgentAppearance(manifestAgent.appearance, warnings, manifestAgent.slug) } : {}),
             capabilities: manifestAgent.capabilities,
             reportsTo: null,
-            adapterType: normalizedAdapter.adapterType,
-            adapterConfig: normalizedAdapter.adapterConfig,
-            runtimeConfig: sanitizeImportedAgentRuntimeConfig(manifestAgent.runtimeConfig, existingImportAgent?.runtimeConfig),
+            adapterType: inheritedRuntime?.adapterType ?? normalizedAdapter.adapterType,
+            adapterConfig: inheritedRuntime?.adapterConfig ?? normalizedAdapter.adapterConfig,
+            runtimeConfig: inheritedRuntime?.runtimeConfig ?? importedRuntimeConfig,
             budgetMonthlyCents: manifestAgent.budgetMonthlyCents,
             permissions: manifestAgent.permissions,
-            metadata: manifestAgent.metadata,
+            metadata: inheritedRuntime?.metadata ?? manifestAgent.metadata,
           };
           // "import", not "system": the UI reads this to explain that the
           // agent was parked by the import safety default and to offer a

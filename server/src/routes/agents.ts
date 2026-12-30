@@ -69,6 +69,11 @@ import { antigravityConnectionRefusal } from "../services/native-runtime/antigra
 import { antigravityCandidateTarget, antigravityReleasePending } from "../services/native-runtime/antigravity-release.js";
 import { antigravityRemoteCandidateAdmitted, resolveAntigravityCandidateAdmission, resolveKimiCandidateAdmission } from "../services/native-runtime/acpx-qualification.js";
 import { defaultAiConnectionForHire } from "../services/agent-ai-connection-default.js";
+import {
+  applyCompanyDefaultAiRuntime,
+  isAgentRuntimeUnconfigured,
+  resolveCompanyDefaultAiRuntime,
+} from "../services/company-default-ai-runtime.js";
 import { assertAiConnectionCreateAccess, canInstallSharedAiConnectionForNewAgent, canManageAiConnections, responsibleUserForAiRequest } from "./ai-connections.js";
 import { isAiConnectionCompatible } from "@paperclipai/shared";
 import { applyConnectorSkills, resolveConnectorAssignments, annotateConnectorSkills, isConnectorSkill, withConnectorResources } from "../services/connector-runtime.js";
@@ -2463,9 +2468,15 @@ function inlineAgentFileMimeType(filename: string): string | null {
     adapterType: string,
     adapterConfig: Record<string, unknown>,
     runtimeConfig: unknown,
-  ) {
+    metadata?: unknown,
+  ): Promise<{
+    adapterConfig: Record<string, unknown>;
+    runtimeConfig: Record<string, unknown>;
+    metadata?: Record<string, unknown>;
+  }> {
     const normalized = normalizeNewAgentRuntimeConfig(runtimeConfig);
-    if (normalized.aiConnection) return normalized;
+    const unchanged = (config = adapterConfig) => ({ adapterConfig: config, runtimeConfig: normalized });
+    if (normalized.aiConnection) return unchanged();
     if (req.actor.type === "agent") {
       const manager = req.actor.agentId ? await svc.getById(req.actor.agentId) : null;
       if (!manager || manager.companyId !== companyId) throw forbidden("Hiring agent is unavailable");
@@ -2492,7 +2503,28 @@ function inlineAgentFileMimeType(filename: string): string | null {
       && adapterConfig.provider === "acpx" && adapterConfig.acpxAgent === "copilot") {
       normalized.aiConnection = { provider: "github", method: "api_key", mode: "responsible_user" };
     }
-    return normalized;
+    // When nobody configured a Harness/Runtime, inherit the company default
+    // configured in Settings → Connections → Fast response.
+    if (
+      !normalized.aiConnection
+      && isAgentRuntimeUnconfigured({ adapterType, adapterConfig, runtimeConfig: normalized, metadata })
+    ) {
+      const companyDefault = await resolveCompanyDefaultAiRuntime(db, companyId);
+      if (companyDefault) {
+        const applied = applyCompanyDefaultAiRuntime(
+          { adapterType, adapterConfig, runtimeConfig: normalized, metadata },
+          companyDefault,
+        );
+        if (applied) {
+          return {
+            adapterConfig: applied.adapterConfig,
+            runtimeConfig: applied.runtimeConfig,
+            metadata: applied.metadata,
+          };
+        }
+      }
+    }
+    return unchanged();
   }
 
   async function normalizeMediatedAdapterConfigForPersistence(input: {
@@ -5281,14 +5313,24 @@ function inlineAgentFileMimeType(filename: string): string | null {
       ),
       "add",
     );
-    const normalizedAdapterConfig = await normalizeMediatedAdapterConfigForPersistence({
+    let normalizedAdapterConfig = await normalizeMediatedAdapterConfigForPersistence({
       companyId,
       adapterType: hireInput.adapterType,
       adapterConfig: desiredSkillAssignment.adapterConfig,
     });
-    const normalizedRuntimeConfig = await normalizeCreatedAgentRuntimeConfig(req, companyId, hireInput.adapterType, normalizedAdapterConfig, hireInput.runtimeConfig);
+    const runtimeDefaultResolution = await normalizeCreatedAgentRuntimeConfig(
+      req,
+      companyId,
+      hireInput.adapterType,
+      normalizedAdapterConfig,
+      hireInput.runtimeConfig,
+      hireInput.metadata,
+    );
+    normalizedAdapterConfig = runtimeDefaultResolution.adapterConfig;
+    const normalizedRuntimeConfig = runtimeDefaultResolution.runtimeConfig;
     const normalizedHireInput = {
       ...hireInput,
+      ...(runtimeDefaultResolution.metadata ? { metadata: runtimeDefaultResolution.metadata } : {}),
       adapterConfig: normalizedAdapterConfig,
       runtimeConfig: normalizedRuntimeConfig,
     };
@@ -5651,13 +5693,23 @@ function inlineAgentFileMimeType(filename: string): string | null {
       ),
       "add",
     );
-    const normalizedAdapterConfig = await normalizeMediatedAdapterConfigForPersistence({
+    let normalizedAdapterConfig = await normalizeMediatedAdapterConfigForPersistence({
       companyId,
       adapterType: createInput.adapterType,
       adapterConfig: desiredSkillAssignment.adapterConfig,
       setupOnly: Boolean(setupId),
     });
-    const normalizedRuntimeConfig = await normalizeCreatedAgentRuntimeConfig(req, companyId, createInput.adapterType, normalizedAdapterConfig, createInput.runtimeConfig);
+    const runtimeDefaultResolution = await normalizeCreatedAgentRuntimeConfig(
+      req,
+      companyId,
+      createInput.adapterType,
+      normalizedAdapterConfig,
+      createInput.runtimeConfig,
+      createInput.metadata,
+    );
+    normalizedAdapterConfig = runtimeDefaultResolution.adapterConfig;
+    const normalizedRuntimeConfig = runtimeDefaultResolution.runtimeConfig;
+    if (runtimeDefaultResolution.metadata) createInput.metadata = runtimeDefaultResolution.metadata;
     await assertAgentEnvironmentSelection(companyId, createInput.adapterType, createInput.defaultEnvironmentId);
     await assertAntigravityCandidateCoversEnvironment(companyId, createInput.adapterType, createInput.adapterConfig, createInput.defaultEnvironmentId);
     await assertAgentDefaultEnvironmentSelection(companyId, createInput.defaultEnvironmentId, {

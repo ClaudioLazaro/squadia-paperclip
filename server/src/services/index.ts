@@ -1,4 +1,8 @@
 export { companyService } from "./companies.js";
+export {
+  reconcileCompanyDefaultAiRuntimes,
+  type ReconcileCompanyDefaultAiRuntimesResult,
+} from "./company-default-ai-runtime.js";
 export { companyArtifactsService } from "./company-artifacts.js";
 export { companySearchService } from "./company-search.js";
 export { companySearchExtractService } from "./company-search-extract.js";

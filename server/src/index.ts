@@ -205,6 +205,7 @@ import {
   instanceSettingsService,
   reconcileBuiltInAgentsOnStartup,
   reconcileCodexLocalManagedHomesOnStartup,
+  reconcileCompanyDefaultAiRuntimes,
   reconcilePersistedRuntimeServicesOnStartup,
   expirePendingInteractionsOnClosedIssues,
   routineService,
@@ -938,6 +939,10 @@ async function startServerWithDatabaseTeardown(
   const taggedConnectionTokens = await tagConnectionOAuthTokenSecrets(db as any);
   if (taggedConnectionTokens > 0) {
     logger.info({ taggedConnectionTokens }, "Labelled connection OAuth tokens as server-only secrets");
+  }
+  const companyDefaultAiRuntime = await reconcileCompanyDefaultAiRuntimes(db as any);
+  if (companyDefaultAiRuntime.updated > 0) {
+    logger.info(companyDefaultAiRuntime, "Inherited company fast-response AI runtime for unconfigured agents");
   }
   const confirmationSweep = await issueThreadInteractionService(db as any)
     .sweepSupersededPendingRequestConfirmations();

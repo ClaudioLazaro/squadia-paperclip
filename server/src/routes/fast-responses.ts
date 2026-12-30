@@ -10,6 +10,7 @@ import { canManageAiConnections } from "./ai-connections.js";
 import { forbidden } from "../errors.js";
 import { validate } from "../middleware/validate.js";
 import { fastResponseService } from "../services/fast-responses.js";
+import { reconcileCompanyDefaultAiRuntimes } from "../services/company-default-ai-runtime.js";
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
 import { heartbeatService } from "../services/heartbeat.js";
 import { listOpenRouterModels } from "../services/openrouter-models.js";
@@ -79,9 +80,15 @@ export function fastResponseRoutes(
     async (req, res) => {
       const companyId = req.params.companyId as string;
       if (!(await canManageAiConnections(db, req, companyId))) throw forbidden();
-      res.json(
-        await service.configure(companyId, getActorInfo(req).actorId, req.body),
-      );
+      const configured = await service.configure(companyId, getActorInfo(req).actorId, req.body);
+      try {
+        await reconcileCompanyDefaultAiRuntimes(db, { companyId });
+      } catch (error) {
+        // The fast-response setting is already saved; inheritance reconciliation
+        // is idempotent and will retry at the next startup.
+        console.error(`failed to reconcile company default AI runtime for ${companyId}`, error);
+      }
+      res.json(configured);
     },
   );
   router.get(
