@@ -2663,6 +2663,75 @@ export function registerStudioRoutes(router: Router, db?: Db): void {
     }, res);
   });
 
+  router.get("/creative/landing/projects", async (req: Request, res: Response) => {
+    await withDb(async (database) => {
+      const companyId = requireCompany(req.query.companyId ?? req.query.company_id);
+      const rows = await rowsOf(database, sql`
+        select id, company_id, client_id, campaign_id, name, kind, width, height, fps, duration_ms, version, status, document, thumbnail_artifact_id, created_by, created_at, updated_at
+        from ${sql.raw(T.projects)}
+        where company_id = ${companyId} and kind = 'landing'
+        order by updated_at desc limit 100
+      `);
+      const projects = [];
+      for (const row of rows) {
+        const document = asRecord(row.document);
+        const meta = asRecord(asRecord(document.metadata).landing);
+        if (meta.schema !== LANDING_PROJECT_SCHEMA && meta.landingSchema !== LANDING_SCHEMA) continue;
+        const landingDoc = asRecord(meta.document);
+        const publication = asRecord(meta.publication);
+        const localPub = asRecord(publication.local);
+        const externalPub = asRecord(publication.external);
+        const latestPub = asRecord(publication.latest);
+        const localUrl = asString(localPub.siteUrl) || asString(localPub.indexUrl);
+        const externalUrl = asString(externalPub.url);
+        const openUrl = localUrl || externalUrl || null;
+        const lastAudit = asRecord(meta.lastAudit);
+        const auditScores = asRecord(lastAudit.scores);
+        const palette = asRecord(asRecord(landingDoc.theme).palette);
+        projects.push({
+          id: String(row.id),
+          companyId: String(row.company_id),
+          clientId: row.client_id ?? null,
+          campaignId: row.campaign_id ?? null,
+          name: String(row.name),
+          version: Number(row.version),
+          status: String(row.status),
+          archetype: asString(landingDoc.archetype) || null,
+          brandName: asString(landingDoc.brandName) || null,
+          sourceHash: asString(meta.sourceHash) || null,
+          sectionCount: Array.isArray(landingDoc.sections) ? landingDoc.sections.length : 0,
+          updatedAt: row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at),
+          createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
+          previewUrl: `/api/squadia/creative/landing/projects/${String(row.id)}/view/${companyId}/index.html`,
+          editorUrl: `/studio?project=${String(row.id)}&tab=landing`,
+          openUrl,
+          openUrlKind: localUrl ? "local" : externalUrl ? "external" : null,
+          publication: {
+            localUrl: localUrl || null,
+            externalUrl: externalUrl || null,
+            externalAdapter: asString(externalPub.adapter) || null,
+            latestAdapter: asString(latestPub.adapter) || null,
+            publishedAt: asString(latestPub.publishedAt) || asString(localPub.publishedAt) || asString(externalPub.publishedAt) || null,
+            projectVersion: asNumber(latestPub.projectVersion) ?? null,
+          },
+          lastAudit: {
+            passed: lastAudit.passed === true,
+            overall: asNumber(auditScores.overall) ?? null,
+            checkedAt: asString(lastAudit.checkedAt) || null,
+          },
+          palette: {
+            primary: asString(palette.primary) || null,
+            background: asString(palette.background) || null,
+            accent: asString(palette.accent) || null,
+            ink: asString(palette.ink) || null,
+          },
+          thumbnailArtifactId: row.thumbnail_artifact_id ?? null,
+        });
+      }
+      res.json({ projects });
+    }, res);
+  });
+
   router.get("/creative/landing/projects/:id", async (req: Request, res: Response) => {
     await withDb(async (database) => {
       const companyId = requireCompany(req.query.companyId ?? req.query.company_id);

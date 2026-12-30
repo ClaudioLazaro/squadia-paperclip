@@ -20,6 +20,7 @@ import { useSearchParams, Link } from "@/lib/router";
 import { ArtifactLayoutToggle, ArtifactsToolbar, ARTIFACT_KIND_FILTERS, type ArtifactsLayout } from "@/components/artifacts/ArtifactsToolbar";
 import { useArtifactPreview } from "@/components/artifacts/ArtifactPreview";
 import { ArtifactsListView } from "@/components/artifacts/ArtifactsListView";
+import { LandingPagesArtifactsSection } from "@/components/artifacts/LandingPagesArtifactsSection";
 import { ArtifactSingleTile, ArtifactStackTile, ArtifactTileGrid, ArtifactsV1Filters, artifactsV1View, subjectFromCompanyArtifact, type ArtifactsV1View } from "@/components/artifacts/v1";
 import { useArtifactsV1Enabled } from "@/hooks/useArtifactsV1Enabled";
 import { usePageContentReady } from "../hooks/usePageContentReady";
@@ -297,6 +298,8 @@ export function Artifacts() {
         filters={v1 ? <ArtifactsV1Filters view={artifactsV1View(groupBy, kind)} onViewChange={selectV1View} /> : undefined}
         viewControls={v1 ? <ArtifactLayoutToggle layout={layout} onLayoutChange={selectLayout} /> : undefined}
       />
+
+      <LandingPagesArtifactsSection companyId={selectedCompanyId} />
 
       {viewingSelectedStack ? (
         <div className="flex flex-wrap items-center gap-2 text-sm">

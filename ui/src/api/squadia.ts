@@ -1190,9 +1190,51 @@ export interface CreativeLandingVersionDetail {
   files: Record<string, string>;
 }
 
+export interface CreativeLandingSummary {
+  id: string;
+  companyId: string;
+  clientId: string | null;
+  campaignId: string | null;
+  name: string;
+  version: number;
+  status: string;
+  archetype: string | null;
+  brandName: string | null;
+  sourceHash: string | null;
+  sectionCount: number;
+  updatedAt: string;
+  createdAt: string;
+  previewUrl: string;
+  editorUrl: string;
+  openUrl: string | null;
+  openUrlKind: "local" | "external" | null;
+  publication: {
+    localUrl: string | null;
+    externalUrl: string | null;
+    externalAdapter: string | null;
+    latestAdapter: string | null;
+    publishedAt: string | null;
+    projectVersion: number | null;
+  };
+  lastAudit: {
+    passed: boolean;
+    overall: number | null;
+    checkedAt: string | null;
+  };
+  palette: {
+    primary: string | null;
+    background: string | null;
+    accent: string | null;
+    ink: string | null;
+  };
+  thumbnailArtifactId: string | null;
+}
+
 type LandingJobAccepted = { jobId: string; projectId?: string; status: string; kind: string };
 
 export const creativeLandingApi = {
+  list: (companyId: string) =>
+    squadiaRequest<{ projects: CreativeLandingSummary[] }>("GET", `/creative/landing/projects${queryString({ companyId })}`),
   create: (companyId: string, payload: Record<string, unknown>) =>
     squadiaRequest<LandingJobAccepted>("POST", "/creative/landing/create", { companyId, ...payload }),
   analyzeReference: (companyId: string, payload: Record<string, unknown>) =>

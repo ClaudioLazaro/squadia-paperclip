@@ -34,6 +34,7 @@ import {
 } from "@/api/squadia";
 import { useSquadiaText } from "@/i18n/squadia-text";
 import { cn } from "@/lib/utils";
+import { openUrlInDefaultBrowser } from "@/lib/open-external";
 
 type LandingStudioProps = {
   companyId: string | null;
@@ -105,6 +106,11 @@ export function LandingStudio({ companyId, clientId, campaignId, referenceAnalys
     noticeTimer.current = window.setTimeout(() => setNotice(null), 9000);
   }, []);
   useEffect(() => () => { if (noticeTimer.current) window.clearTimeout(noticeTimer.current); }, []);
+  const openInDefaultBrowser = useCallback(async (rawUrl: string) => {
+    if (!rawUrl) return;
+    const ok = await openUrlInDefaultBrowser(rawUrl);
+    if (!ok) showNotice("err", tr("Não foi possível abrir no navegador padrão."));
+  }, [showNotice, tr]);
 
   const [projects, setProjects] = useState<CreativeStudioProject[]>([]);
   const [projectsLoading, setProjectsLoading] = useState(false);
@@ -674,6 +680,10 @@ export function LandingStudio({ companyId, clientId, campaignId, referenceAnalys
     ? tokenizedUrl(payload.previewUrl, { v: String(previewNonce), variant: previewVariant || undefined })
     : "";
   const publicPreviewHref = payload?.previewUrl ? tokenizedUrl(payload.previewUrl) : "";
+  const landingPublication = asRecord(payload?.landing?.publication);
+  const publishedLocalUrl = asString(asRecord(landingPublication.local).siteUrl);
+  const publishedExternalUrl = asString(asRecord(landingPublication.external).url);
+  const browserOpenHref = publicPreviewHref || publishedLocalUrl || publishedExternalUrl;
 
   const auditScores = asRecord(auditResult?.scores);
   const auditPassed = auditResult?.passed === true;
@@ -854,9 +864,9 @@ export function LandingStudio({ companyId, clientId, campaignId, referenceAnalys
                 <Button type="button" size="sm" variant="outline" onClick={refreshPreview} disabled={busy} title={tr("Atualizar preview isolado")}>
                   <RefreshCw className="size-4" />
                 </Button>
-                <a href={publicPreviewHref} target="_blank" rel="noreferrer" className="inline-flex h-8 items-center gap-1 rounded-md border border-border px-2.5 text-xs font-medium text-foreground hover:bg-muted/40">
-                  <ExternalLink className="size-3.5" /> {tr("Abrir")}
-                </a>
+                <Button type="button" size="sm" variant="outline" onClick={() => void openInDefaultBrowser(browserOpenHref)} disabled={!browserOpenHref} title={tr("Abrir no navegador padrão")}>
+                  <ExternalLink className="mr-1 size-3.5" /> {tr("Abrir no navegador")}
+                </Button>
               </div>
             </div>
             <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -892,17 +902,17 @@ export function LandingStudio({ companyId, clientId, campaignId, referenceAnalys
                 {asString(asRecord(asRecord(payload.landing.publication).local).siteUrl) && (
                   <div className="mt-1">
                     {tr("Site local:")}{" "}
-                    <a className="text-primary underline" target="_blank" rel="noreferrer" href={asString(asRecord(asRecord(payload.landing.publication).local).siteUrl)}>
-                      {asString(asRecord(asRecord(payload.landing.publication).local).siteUrl)}
-                    </a>
+                    <button type="button" className="text-primary underline" onClick={() => void openInDefaultBrowser(publishedLocalUrl)}>
+                      {publishedLocalUrl}
+                    </button>
                   </div>
                 )}
                 {asString(asRecord(asRecord(payload.landing.publication).external).url) && (
                   <div className="mt-1">
                     {tr("Externo:")}{" "}
-                    <a className="text-primary underline" target="_blank" rel="noreferrer" href={asString(asRecord(asRecord(payload.landing.publication).external).url)}>
-                      {asString(asRecord(asRecord(payload.landing.publication).external).url)}
-                    </a>
+                    <button type="button" className="text-primary underline" onClick={() => void openInDefaultBrowser(publishedExternalUrl)}>
+                      {publishedExternalUrl}
+                    </button>
                   </div>
                 )}
               </div>
@@ -1459,8 +1469,13 @@ export function LandingStudio({ companyId, clientId, campaignId, referenceAnalys
                           <>
                             <div className="font-medium text-foreground">{tr("Publicado com sucesso via")} {asString(publishResult.adapter)}</div>
                             {asString(publishResult.url) && (
-                              <div className="mt-1">
-                                <a className="text-primary underline break-all" href={asString(publishResult.url)} target="_blank" rel="noreferrer">{asString(publishResult.url)}</a>
+                              <div className="mt-1 flex flex-wrap items-center gap-2">
+                                <button type="button" className="text-primary underline break-all text-left" onClick={() => void openInDefaultBrowser(asString(publishResult.url))}>
+                                  {asString(publishResult.url)}
+                                </button>
+                                <Button type="button" size="sm" variant="outline" onClick={() => void openInDefaultBrowser(asString(publishResult.url))}>
+                                  <ExternalLink className="mr-1 size-3.5" /> {tr("Abrir no navegador")}
+                                </Button>
                               </div>
                             )}
                             {asString(publishResult.leadEndpoint) && <div className="mt-1 text-muted-foreground">{tr("Endpoint de leads:")} {asString(publishResult.leadEndpoint)}</div>}
