@@ -54,7 +54,7 @@ export interface CreativePlanSpec {
   model?: string | null;
   clientId?: string | null;
   campaignId?: string | null;
-  renderEngine?: "auto" | "studio" | "hyperframes";
+  renderEngine?: "auto" | "studio" | "hyperframes" | "threejs";
 }
 
 export interface OrchestrationProvider {
@@ -80,6 +80,7 @@ export interface OrchestrationCapabilities {
     piper: boolean;
     whisper?: boolean;
     hyperframes?: boolean;
+    threejs?: boolean;
   };
   providers: OrchestrationProvider[];
   externalProvidersEnabled: boolean;
@@ -137,7 +138,7 @@ export interface CreativePlanTask {
   id: string;
   type: string;
   title: string;
-  engine: "studio" | "ffmpeg" | "blender" | "comfyui" | "gateway" | "piper" | "local" | "hyperframes";
+  engine: "studio" | "ffmpeg" | "blender" | "comfyui" | "gateway" | "piper" | "local" | "hyperframes" | "threejs";
   operation?: string;
   providerId?: string | null;
   model?: string | null;
@@ -213,7 +214,7 @@ export interface CreativeOrchestrationPlan {
   video?: {
     mode: "generative" | "programmatic" | "hybrid";
     /** Selected programmatic composition engine (Studio/Skia+FFmpeg or HyperFrames HTML/GSAP). */
-    engine?: "studio" | "hyperframes";
+    engine?: "studio" | "hyperframes" | "threejs";
     requestedMode: CreativeVideoMode;
     aspectRatio: string;
     scenes: CreativeScenePlan[];
@@ -416,6 +417,7 @@ interface NeedsAnalysis {
   wantsSubtitles: boolean;
   wantsMultiScene: boolean;
   wantsHyperframes: boolean;
+  wantsThreejs: boolean;
 }
 
 function analyzeNeeds(brief: CreativePlanBrief, format: CreativePlanFormat, spec: CreativePlanSpec): NeedsAnalysis {
@@ -445,7 +447,9 @@ function analyzeNeeds(brief: CreativePlanBrief, format: CreativePlanFormat, spec
   const hfCue = /hyperframes|motion graphics?|motion design|anima[çc][ãa]o tipogr[áa]fica|kinetic typography|tipografia animada|\bkinetic\b|gr[aá]fico animado|gr[aá]ficos animados|data ?viz|visualiza[çc][ãa]o de dados animada|dashboard animado|lower[- ]third|html animado|composi[çc][ãa]o audiovisual program[aá]tica|v[íi]deo explicativo|explainer|apresenta[çc][ãa]o animada|anima[çc][ãa]o 2d|anima[çc][ãa]o 3d via web|motion/.test(combined);
   const explicitHyperframes = spec.renderEngine === "hyperframes";
   const wantsHyperframes = isVideo && spec.renderEngine !== "studio" && (explicitHyperframes || (hfCue && spec.videoMode !== "generative"));
-  return { isVideo, wants3d, wantsGenerativeVideo, wantsFoto, editOperation, wantsNarration, wantsMusic, wantsSubtitles, wantsMultiScene, wantsHyperframes };
+  const threeCue = /three\.?js|webgl|3d interativo|tempo real|real[- ]time|logo 3d|logotipo 3d|embalagem 3d|packaging 3d|mockup 3d|produto 3d|infogr[aá]fico 3d|gr[aá]fico 3d|dados 3d|shader|glsl|part[íi]culas|vfx|glb|gltf|360|turntable|three/.test(combined);
+  const wantsThreejs = spec.renderEngine === "threejs" || (threeCue && spec.videoMode !== "generative" && !explicitHyperframes);
+  return { isVideo, wants3d, wantsGenerativeVideo, wantsFoto, editOperation, wantsNarration, wantsMusic, wantsSubtitles, wantsMultiScene, wantsHyperframes, wantsThreejs };
 }
 
 function providerForOperation(caps: OrchestrationCapabilities, operation: MediaOperation, spec: CreativePlanSpec): OrchestrationProvider | null {
@@ -794,8 +798,8 @@ function buildTasks(input: {
     add({
       id: storyboardId,
       type: "storyboard",
-      title: plan.video?.engine === "hyperframes" ? "Storyboard multicenas HTML/GSAP (HyperFrames)" : "Storyboard multicenas e continuidade visual",
-      engine: plan.video?.engine === "hyperframes" ? "hyperframes" : "studio",
+      title: plan.video?.engine === "threejs" ? "Storyboard 3D + overlay 2D (Three.js × HyperFrames)" : plan.video?.engine === "hyperframes" ? "Storyboard multicenas HTML/GSAP (HyperFrames)" : "Storyboard multicenas e continuidade visual",
+      engine: plan.video?.engine === "threejs" ? "threejs" : plan.video?.engine === "hyperframes" ? "hyperframes" : "studio",
       operation: "build_storyboard",
       availability: "local",
       instructions: `${plan.video?.scenes.length ?? 0} cenas com continuidade de paleta, tipografia, referências e enquadramento.`,
@@ -803,22 +807,23 @@ function buildTasks(input: {
     });
   }
 
-  // 3D task (Blender) when requested and available.
-  if (needs.wants3d) {
-    const available = caps.engines.blender;
+  // 3D task: Three.js (tempo real/3D programático) ou Blender (fotorreal/simulação) conforme o objetivo.
+  if ((needs.wants3d || needs.wantsThreejs) && plan.video?.engine !== "threejs") {
+    const useThree = spec.renderEngine === "threejs" ? caps.engines.threejs === true : needs.wantsThreejs && !/blender|\.blend/i.test(plan.concept.bigIdea) && caps.engines.threejs === true;
+    const available = useThree ? true : caps.engines.blender;
     add({
       id: "task-3d",
       type: "generate_3d",
-      title: "Render 3D headless (Blender) do produto/cena",
-      engine: "blender",
-      operation: "render_3d",
+      title: useThree ? "Cena 3D Three.js (WebGL2/PBR) + composição HyperFrames" : "Render 3D headless (Blender) do produto/cena",
+      engine: useThree ? "threejs" : "blender",
+      operation: useThree ? "render_threejs" : "render_3d",
       availability: available ? "available" : "requires_component",
       instructions: plan.concept.bigIdea,
       inputs: plan.visual?.referenceAssetIds ?? [],
-      output: "PNG/MP4 3D ou .blend/GLB",
+      output: useThree ? "PNG/MP4 3D + projeto squadia.3d.scene.v1" : "PNG/MP4 3D ou .blend/GLB",
       fallback: available
-        ? { allowed: true, engine: "studio", reason: "Usar render 2D se a cena 3D falhar." }
-        : { allowed: true, engine: "studio", reason: "Blender não instalado; composição 2D com referências aprovadas (limitação explícita)." },
+        ? { allowed: true, engine: useThree ? "studio" : "studio", reason: "Usar composição 2D se a cena 3D falhar." }
+        : { allowed: true, engine: "studio", reason: "Componente 3D não instalado; composição 2D com referências aprovadas (limitação explícita)." },
       estimatedCostCents: 0,
     });
   }
@@ -852,6 +857,31 @@ function buildTasks(input: {
       plan.engineBudget.estimatedCostCents += perCall * sceneCount;
       plan.engineBudget.requiresGenerative = true;
       void auth;
+    } else if (plan.video?.engine === "threejs") {
+      const sceneCount = Math.max(1, video.scenes.length);
+      add({
+        id: "task-scene-compose",
+        type: "compose_scenes",
+        title: "Compor cena 3D Three.js + overlay HTML/CSS/GSAP (HyperFrames)",
+        engine: "threejs",
+        operation: "compose_threejs",
+        availability: caps.engines.threejs === true ? "available" : "requires_component",
+        instructions: "Gerar cena 3D original squadia.3d.scene.v1 (PBR, luzes, câmera animada, efeitos) e composição HTML compatível com HyperFrames, com canvas Three.js sincronizado à timeline GSAP pausada e overlay 2D.",
+        output: "projeto squadia.3d.scene.v1 + HTML autocontido",
+      });
+      add({
+        id: "task-render-video",
+        type: "render_video",
+        title: "Renderizar cena Three.js (Chromium headless WebGL2 + FFmpeg)",
+        engine: "threejs",
+        operation: "render_threejs",
+        dependsOn: ["task-scene-compose"],
+        availability: caps.engines.hyperframes === true ? "available" : "requires_component",
+        instructions: "Render determinístico seek-by-frame com rede bloqueada, validação/lint, consistência preview × render e benchmark opcional; saída MP4/WebM/MOV/GIF ou still de alta resolução.",
+        output: "MP4/WebM/MOV/GIF + projeto editável",
+        fallback: caps.engines.hyperframes === true ? { allowed: true, engine: "studio", reason: "Fallback para Studio+FFmpeg apenas se o render Three.js/HyperFrames falhar em runtime." } : { allowed: true, engine: "studio", reason: "Componente HyperFrames ausente para render; usar Studio+FFmpeg com limitação explícita." },
+      });
+      void sceneCount;
     } else if (plan.video?.engine === "hyperframes") {
       const sceneCount = Math.max(1, video.scenes.length);
       add({
@@ -999,7 +1029,7 @@ function buildTasks(input: {
   } else {
     const op = providerOps.operation;
     const provider = providerOps.image;
-    if (needs.wants3d && caps.engines.blender) {
+    if ((needs.wants3d || needs.wantsThreejs) && (caps.engines.blender || caps.engines.threejs === true)) {
       add({
         id: "task-compose-2d",
         type: "compose",
@@ -1189,8 +1219,8 @@ function buildLlmPrompt(input: OrchestrationInput, plan: CreativeOrchestrationPl
     `Direção de arte base: segmento=${input.artDirection.segmentLabel}; conceito=${input.artDirection.conceptName}; estilo=${input.artDirection.visualLanguage.style}; layout=${input.artDirection.composition.layoutStyle}; fotografia=${JSON.stringify(input.artDirection.photography)}; motion=${JSON.stringify(input.artDirection.motion)}.`,
     `Memória criativa (tokens de estilo): ${plan.constraints.memoryTokens.join(" | ") || "nenhuma"}.`,
     `Qualidade: ${plan.quality.tier} (threshold ${plan.quality.threshold}; revisão multimodal obrigatória=${plan.quality.requireMultimodalReview}).`,
-    `Necessidades detectadas: vídeo=${needs.isVideo}; vídeo generativo=${needs.wantsGenerativeVideo}; 3D=${needs.wants3d}; fotorrealismo=${needs.wantsFoto}; narração=${needs.wantsNarration}; trilha=${needs.wantsMusic}; operação de edição=${needs.editOperation ?? "nenhuma"}; HyperFrames=${needs.wantsHyperframes}.`,
-    `Capacidades locais: Studio/Skia=${input.capabilities.engines.studio}; FFmpeg=${input.capabilities.engines.ffmpeg}; Blender=${input.capabilities.engines.blender}; ComfyUI=${input.capabilities.engines.comfyui}; Piper TTS=${input.capabilities.engines.piper}; HyperFrames=${input.capabilities.engines.hyperframes === true}.`,
+    `Necessidades detectadas: vídeo=${needs.isVideo}; vídeo generativo=${needs.wantsGenerativeVideo}; 3D=${needs.wants3d}; 3D tempo real Three.js=${needs.wantsThreejs}; fotorrealismo=${needs.wantsFoto}; narração=${needs.wantsNarration}; trilha=${needs.wantsMusic}; operação de edição=${needs.editOperation ?? "nenhuma"}; HyperFrames=${needs.wantsHyperframes}.`,
+    `Capacidades locais: Studio/Skia=${input.capabilities.engines.studio}; FFmpeg=${input.capabilities.engines.ffmpeg}; Blender=${input.capabilities.engines.blender}; Three.js=${input.capabilities.engines.threejs === true}; ComfyUI=${input.capabilities.engines.comfyui}; Piper TTS=${input.capabilities.engines.piper}; HyperFrames=${input.capabilities.engines.hyperframes === true}.`,
     `Provedores externos disponíveis:\n${providerLines.join("\n") || "- nenhum"}`,
     "Regras: preserve fidelidade de marca (paleta/fontes do brand kit); não inclua texto/letras/logotipo dentro de prompts de imagem/vídeo generativo; texto/logo/CTA serão compostos em camadas determinísticas; para vídeo, crie cenas com continuidade visual e duração total próxima à solicitada; evite clichês e templates repetidos; seja específico e executável.",
   ].join("\n");
@@ -1233,6 +1263,10 @@ export async function orchestrateCreativePlan(input: OrchestrationInput): Promis
   }
   const explicitHyperframes = input.spec.renderEngine === "hyperframes";
   const useHyperframes = needs.isVideo && videoMode !== "generative" && input.spec.renderEngine !== "studio" && (explicitHyperframes || (needs.wantsHyperframes && input.capabilities.engines.hyperframes === true));
+  const explicitThreejs = input.spec.renderEngine === "threejs";
+  const explicitBlender = /blender|\.blend/i.test([input.brief.objective, input.brief.product, input.brief.body].filter(Boolean).join(" "));
+  const threeCapable = input.capabilities.engines.threejs === true;
+  const useThreejs = !useHyperframes && needs.isVideo && videoMode !== "generative" && input.spec.renderEngine !== "studio" && (explicitThreejs || (threeCapable && needs.wantsThreejs && !explicitBlender));
   const canGenerateKeyframes = Boolean(providerForOperation(input.capabilities, "text_to_image", input.spec) || providerForOperation(input.capabilities, "image_to_image", input.spec));
   const videoProviderOperation: MediaOperation | null = needs.isVideo && (videoMode === "generative" || videoMode === "hybrid")
     ? (providerForOperation(input.capabilities, "image_to_video", input.spec) && (canGenerateKeyframes || referenceAssetIds.length > 0)
@@ -1277,9 +1311,14 @@ export async function orchestrateCreativePlan(input: OrchestrationInput): Promis
     limitations.push("Fotorrealismo solicitado sem provedor de imagem disponível; composição determinística local não substitui geração fotorrealista.");
   }
   if (needs.isVideo && videoMode === "programmatic") {
-    limitations.push(useHyperframes
+    limitations.push(useThreejs
+      ? "Vídeo programático 3D em Three.js + composição HTML/CSS/GSAP renderizada por Chromium headless WebGL2 + FFmpeg — distinto de vídeo generativo por IA."
+      : useHyperframes
       ? "Vídeo programático composto em HTML/CSS/JS/GSAP pelo HyperFrames (Chromium headless + FFmpeg) — distinto de vídeo generativo por IA."
       : "Vídeo programático (animações sobre cenas compostas) — distinto de vídeo generativo por IA.");
+  }
+  if (needs.wantsThreejs) {
+    limitations.push("Three.js é usado como camada 3D programática em tempo real (WebGL2, sem CDN); Blender permanece a opção para fotorrealismo/simulação física e o pipeline híbrido Blender → GLB → Three.js → HyperFrames → FFmpeg é suportado.");
   }
   if (needs.isVideo && needs.wantsHyperframes && input.capabilities.engines.hyperframes !== true) {
     limitations.push(explicitHyperframes
@@ -1333,7 +1372,7 @@ export async function orchestrateCreativePlan(input: OrchestrationInput): Promis
       copy: { headline, body, callToAction },
       video: needs.isVideo ? {
         mode: videoMode,
-        engine: useHyperframes ? "hyperframes" : "studio",
+        engine: useThreejs ? "threejs" : useHyperframes ? "hyperframes" : "studio",
         requestedMode: requestedVideoMode,
         aspectRatio: format.orientation === "portrait" ? "9:16" : format.orientation === "square" ? "1:1" : "16:9",
         scenes,
@@ -1501,7 +1540,7 @@ export async function orchestrateCreativePlan(input: OrchestrationInput): Promis
     copy: mergedCopy,
     video: needs.isVideo ? {
       mode: videoMode,
-      engine: useHyperframes ? "hyperframes" : "studio",
+      engine: useThreejs ? "threejs" : useHyperframes ? "hyperframes" : "studio",
       requestedMode: requestedVideoMode,
       aspectRatio: format.orientation === "portrait" ? "9:16" : format.orientation === "square" ? "1:1" : "16:9",
       scenes,

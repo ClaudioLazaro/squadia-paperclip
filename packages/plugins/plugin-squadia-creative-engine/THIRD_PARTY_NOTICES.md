@@ -14,6 +14,7 @@ Este plugin distribui ou baixa os componentes abaixo. Nenhum binário GPL do FFm
 | `fflate` | 0.8.4 | MIT | https://github.com/101arrowz/fflate |
 | `opentype.js` | 1.3.4 | MIT | https://opentype.js.org/ |
 | `@napi-rs/canvas` | 0.1.80 | MIT (bindings nativos Skia; binários `@napi-rs/canvas-*` por SO/arch) | https://github.com/Brooooooklyn/canvas |
+| `three` | 0.188.0 | MIT | https://threejs.org/ · https://github.com/mrdoob/three.js |
 
 ### UI (não empacotada no worker do plugin)
 
@@ -91,3 +92,12 @@ O Provider Gateway não distribui modelos. Quando o operador configura um proved
 ## Texto de licença LGPL (FFmpeg)
 
 FFmpeg é software livre licenciado sob LGPL-2.1-or-later (https://ffmpeg.org/legal.html). As builds usadas são configuradas sem componentes GPL (`--enable-gpl` ausente). O código-fonte do FFmpeg está disponível em https://ffmpeg.org/download.html e o script de build das builds LGPL em https://github.com/BtbN/FFmpeg-Builds e https://github.com/mt-mograph/ffmpeg-lgpl.
+
+
+### Three.js (`three@0.188.0`) — runtime 3D local
+
+O plugin depende de `three@0.188.0` (MIT) e empacota um único bundle IIFE local (`dist/three/squadia-three-runtime.min.js`, ~1 MB) consumido pelo HyperFrames e pelo viewport do Creative Studio — **sem CDN ou requisições de rede**. Addons oficiais incluídos: `GLTFLoader`, `GLTFExporter`, `DRACOLoader`, `KTX2Loader`, `HDRLoader` (alias compatível `RGBELoader`), `EffectComposer`, `RenderPass`, `UnrealBloomPass`, `BokehPass`, `ShaderPass`, `OutputPass`, `OrbitControls`, `RoomEnvironment`, `RoundedBoxGeometry`.
+
+Decoders locais opcionais em `dist/three/draco` e `dist/three/basis` (copiados de `three/examples/jsm/libs`): `draco_decoder.js`/`draco_decoder.wasm`/`draco_wasm_wrapper.js` (Apache-2.0, Google Draco) e `basis_transcoder.js`/`basis_transcoder.wasm` (Apache-2.0, Binomial KTX2/Basis Universal). O caminho padrão local-first usa GLB não comprimido e texturas PNG/JPEG/WebP; Draco/KTX2 exigem esses decoders locais e política de CSP compatível com WASM/workers (o preview embarcado com CSP estrita pode bloquear WASM).
+
+Licença MIT resumida de Three.js: Copyright © 2010-2026 three.js authors; permissão concedida, livre de royalties, para usar, copiar, modificar, mesclar, publicar, distribuir, sublicenciar e/ou vender cópias do Software, sujeito à inclusão do aviso de copyright e permissão em todas as cópias ou partes substanciais do Software; THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.

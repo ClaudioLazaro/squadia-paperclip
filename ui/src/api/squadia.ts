@@ -1006,6 +1006,76 @@ export const creativeStudioApi = {
       "GET",
       `/creative/hyperframes/projects/${encodeURIComponent(projectId)}/timeline${queryString({ companyId })}`,
     ),
+  threeCreate: (companyId: string, payload: Record<string, unknown>) =>
+    squadiaRequest<{ jobId: string; status: string; kind: string }>("POST", "/creative/three/create", { companyId, ...payload }),
+  threeEdit: (companyId: string, projectId: string, payload: { instruction?: string; operations?: Array<Record<string, unknown>>; note?: string }) =>
+    squadiaRequest<{ jobId: string; projectId: string; status: string; kind: string }>(
+      "POST",
+      `/creative/three/projects/${encodeURIComponent(projectId)}/edit`,
+      { companyId, ...payload },
+    ),
+  threeMaterial: (companyId: string, projectId: string, payload: Record<string, unknown>) =>
+    squadiaRequest<{ jobId: string; projectId: string; status: string; kind: string }>(
+      "POST",
+      `/creative/three/projects/${encodeURIComponent(projectId)}/material`,
+      { companyId, ...payload },
+    ),
+  threeEnvironment: (companyId: string, projectId: string, payload: Record<string, unknown>) =>
+    squadiaRequest<{ jobId: string; projectId: string; status: string; kind: string }>(
+      "POST",
+      `/creative/three/projects/${encodeURIComponent(projectId)}/environment`,
+      { companyId, ...payload },
+    ),
+  threeLighting: (companyId: string, projectId: string, payload: Record<string, unknown>) =>
+    squadiaRequest<{ jobId: string; projectId: string; status: string; kind: string }>(
+      "POST",
+      `/creative/three/projects/${encodeURIComponent(projectId)}/lighting`,
+      { companyId, ...payload },
+    ),
+  threeCamera: (companyId: string, projectId: string, payload: Record<string, unknown>) =>
+    squadiaRequest<{ jobId: string; projectId: string; status: string; kind: string }>(
+      "POST",
+      `/creative/three/projects/${encodeURIComponent(projectId)}/camera`,
+      { companyId, ...payload },
+    ),
+  threeEffects: (companyId: string, projectId: string, payload: Record<string, unknown>) =>
+    squadiaRequest<{ jobId: string; projectId: string; status: string; kind: string }>(
+      "POST",
+      `/creative/three/projects/${encodeURIComponent(projectId)}/effects`,
+      { companyId, ...payload },
+    ),
+  threeModelImport: (companyId: string, payload: Record<string, unknown>) =>
+    squadiaRequest<{ jobId: string; projectId?: string; status: string; kind: string }>("POST", "/creative/three/model-import", { companyId, ...payload }),
+  threePreview: (companyId: string, projectId: string, payload: Record<string, unknown> = {}) =>
+    squadiaRequest<{ jobId: string; projectId: string; status: string; kind: string }>(
+      "POST",
+      `/creative/three/projects/${encodeURIComponent(projectId)}/preview`,
+      { companyId, ...payload },
+    ),
+  threeRender: (companyId: string, projectId: string, payload: Record<string, unknown> = {}) =>
+    squadiaRequest<{ jobId: string; projectId: string; status: string; kind: string }>(
+      "POST",
+      `/creative/three/projects/${encodeURIComponent(projectId)}/render`,
+      { companyId, ...payload },
+    ),
+  threeExport: (companyId: string, projectId: string, payload: Record<string, unknown> = {}) =>
+    squadiaRequest<{ jobId: string; projectId: string; status: string; kind: string }>(
+      "POST",
+      `/creative/three/projects/${encodeURIComponent(projectId)}/export`,
+      { companyId, ...payload },
+    ),
+  threeValidate: (companyId: string, projectId: string, payload: Record<string, unknown> = {}) =>
+    squadiaRequest<{ jobId: string; projectId: string; status: string; kind: string }>(
+      "POST",
+      `/creative/three/projects/${encodeURIComponent(projectId)}/validate`,
+      { companyId, ...payload },
+    ),
+  getThreeProjectDocument: (companyId: string, projectId: string) =>
+    squadiaRequest<{
+      projectId: string; companyId: string; name: string; version: number;
+      scene3d: Record<string, unknown>; assets: Record<string, { base64: string; contentType: string }>;
+      warnings: string[]; runtimeVersion: string | null; previewUrl: string; editorUrl: string; runtimeUrl: string;
+    }>("GET", `/creative/three/projects/${encodeURIComponent(projectId)}/document${queryString({ companyId })}`),
   fetchAssetBlob: (companyId: string, assetId: string) =>
     squadiaFetchBlob(`/creative/assets/${encodeURIComponent(assetId)}/content${queryString({ companyId })}`),
   fetchArtifactBlob: (companyId: string, artifactId: string) =>

@@ -289,6 +289,30 @@ export async function dispatchTool(
       return engine.hyperframesCatalogSearchTool(params, runCtx);
     case TOOLS.hyperframesExport:
       return engine.hyperframesExportTool(params, runCtx);
+    case TOOLS.threeSceneCreate:
+      return engine.threeSceneCreateTool(params, runCtx);
+    case TOOLS.threeSceneEdit:
+      return engine.threeSceneEditTool(params, runCtx);
+    case TOOLS.threeModelImport:
+      return engine.threeModelImportTool(params, runCtx);
+    case TOOLS.threeMaterialApply:
+      return engine.threeMaterialApplyTool(params, runCtx);
+    case TOOLS.threeEnvironmentSetup:
+      return engine.threeEnvironmentSetupTool(params, runCtx);
+    case TOOLS.threeLightingSetup:
+      return engine.threeLightingSetupTool(params, runCtx);
+    case TOOLS.threeCameraAnimate:
+      return engine.threeCameraAnimateTool(params, runCtx);
+    case TOOLS.threeEffectsApply:
+      return engine.threeEffectsApplyTool(params, runCtx);
+    case TOOLS.threeScenePreview:
+      return engine.threeScenePreviewTool(params, runCtx);
+    case TOOLS.threeSceneRender:
+      return engine.threeSceneRenderTool(params, runCtx);
+    case TOOLS.threeSceneExport:
+      return engine.threeSceneExportTool(params, runCtx);
+    case TOOLS.threeSceneValidate:
+      return engine.threeSceneValidateTool(params, runCtx);
     default:
       return { error: `Ferramenta desconhecida: ${name}` };
   }

@@ -1589,6 +1589,232 @@ const manifest: PaperclipPluginManifestV1 = {
         required: ["projectId"],
       },
     },
+    // Three.js real-time 3D production layer (shared by HyperFrames + Creative Studio)
+    {
+      name: TOOLS.threeSceneCreate,
+      displayName: "3D: criar cena Three.js original (produto, logo, embalagem, ambiente, dados, VFX)",
+      description:
+        "Cria uma cena 3D interativa/animada original no runtime Three.js local (WebGL2, PBR, luzes, sombras, câmera, efeitos, shaders GLSL, partículas, instancing, LOD) com esquema versionado squadia.3d.scene.v1 e fonte editável no Creative Studio. Gera composição HTML compatível com HyperFrames (canvas Three.js sincronizado à timeline GSAP pausada + overlay HTML/CSS, fontes e ativos locais embutidos, sem CDN/rede). Templates: logo, product, commercial, packaging, environment, data, abstract, custom. Usa marca (paleta/logo) e ativos aprovados; Three.js é opcional e escolhido pelo orquestrador quando faz sentido (tempo real/interatividade/3D programático).",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          name: { type: "string" },
+          prompt: { type: "string", description: "Pedido em linguagem natural (ex.: 'embalagem 360 da linha premium', 'logo 3D animado da marca', 'comercial cinematográfico do produto')." },
+          brief: { type: "object", description: "Briefing: objective, product, productName, headline, subheadline, offer, callToAction, mandatoryText, eyebrow, brandName, data, metrics...", additionalProperties: true },
+          template: { type: "string", enum: ["logo", "product", "commercial", "packaging", "environment", "data", "abstract", "custom"] },
+          style: { type: "string" }, motion: { type: "string", enum: ["calm", "dynamic", "cinematic", "playful", "corporate", "smooth"] },
+          kind: { type: "string", enum: ["video", "ad", "story", "still", "square", "portrait"] },
+          width: { type: "number" }, height: { type: "number" }, fps: { type: "number" }, durationSeconds: { type: "number" }, seed: { type: "number" },
+          palette: { type: "object", description: "Sobrescreve cores da marca: primary, secondary, accent, background, surface, text, muted." },
+          assets: { type: "array", items: { type: "object" }, description: "Ativos da biblioteca: assetId, path (assets/...), role (logo|product|reference|hdri), contentType, filename." },
+          data: { type: "array", items: { type: "object" }, description: "Dados para template data: [{label, value}] (máx. 8)." },
+          overlay: { type: "object", description: "Sobrescreve overlay HTML/CSS: eyebrow, headline, subtitle, cta ou elements[]." },
+          scene: { type: "object", description: "Documento squadia.3d.scene.v1 autoral (substitui o gerador; sujeito à varredura de segurança)." },
+          lightingPreset: { type: "string", enum: ["studio", "product", "cinematic", "soft", "dramatic", "rim", "neon", "outdoor", "golden"] },
+          effectsPreset: { type: "string", enum: ["clean", "product", "cinematic", "film", "neon", "soft", "none"] },
+          referenceAnalysisId: { type: "string", description: "Análise ReaVideo autorizada para orientar ritmo/câmera/luz como técnica (conteúdo original)." },
+          clientId: { type: "string" }, campaignId: { type: "string" },
+          issueId: { type: "string" }, waitMs: commonOutputProps.waitMs, timeoutSeconds: { type: "number" },
+        },
+      },
+    },
+    {
+      name: TOOLS.threeSceneEdit,
+      displayName: "3D: editar cena incrementalmente (objetos, materiais, luz, câmera, efeitos, animação)",
+      description:
+        "Edita uma cena squadia.3d.scene.v1 existente de forma incremental, preservando objetos/materiais/luzes/efeitos/animações não envolvidos, e cria nova versão no Creative Studio (histórico/rollback). Aceita operações estruturadas (update_object, add_object, remove_object, set_material/apply_material, set_environment, apply_lighting_preset, set_lights, add_light, update_light, remove_light, set_camera, animate_camera, set_effects, apply_effects_preset, add_effect, remove_effect, add_animation, remove_animation, set_duration, set_render, set_overlay, add_asset, replace_asset) ou instrução em linguagem natural (cor/material, iluminação, fundo, bloom, câmera, rotação 360°, título, duração). Não reconstrói a cena inteira: aplica apenas o diff.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" }, instruction: { type: "string" },
+          operations: { type: "array", items: { type: "object" }, description: "Operações estruturadas com type e campos específicos." },
+          note: { type: "string" }, clientId: { type: "string" }, campaignId: { type: "string" },
+          issueId: { type: "string" }, waitMs: commonOutputProps.waitMs, timeoutSeconds: { type: "number" },
+        },
+        required: ["projectId"],
+      },
+    },
+    {
+      name: TOOLS.threeModelImport,
+      displayName: "3D: importar modelo GLB/glTF (ex.: produzido no Blender)",
+      description:
+        "Importa um modelo 3D glTF 2.0 (.glb ou .gltf embutido) da biblioteca ou inline (source), valida cabeçalho/JSON, limites e recursos remotos, extrai metadados (malhas, materiais, texturas, animações, extensões Draco/KTX2) e adiciona o modelo à cena Three.js (criando uma cena de estúdio se projectId não for informado). Preserva proveniência/hash e documenta as perdas de fidelidade Blender ⇄ glTF/GLB ⇄ Three.js.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string", description: "Cena existente para receber o modelo; se omitido, cria uma nova cena." },
+          assetId: { type: "string", description: "Ativo GLB/glTF da biblioteca." },
+          source: sourceSchema,
+          filename: { type: "string" }, name: { type: "string" },
+          modelId: { type: "string" }, objectName: { type: "string" },
+          position: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3 },
+          rotation: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3 },
+          scale: { type: "number" },
+          materialOverride: { type: "string", description: "Nome de material da cena para sobrescrever todos os materiais do modelo." },
+          lightingPreset: { type: "string" }, effectsPreset: { type: "string" },
+          width: { type: "number" }, height: { type: "number" }, durationSeconds: { type: "number" },
+          clientId: { type: "string" }, campaignId: { type: "string" },
+          issueId: { type: "string" }, waitMs: commonOutputProps.waitMs, timeoutSeconds: { type: "number" },
+        },
+      },
+    },
+    {
+      name: TOOLS.threeMaterialApply,
+      displayName: "3D: aplicar material PBR/GLSL/textura/rótulo",
+      description:
+        "Aplica ou edita material PBR (physical/standard/basic) em um material existente ou objeto da cena Three.js: cor, metalness, roughness, emissive, transmission, clearcoat, ior, opacidade, mapas de textura locais, rótulo de marca (logo/nome/oferta em textura canvas) e shader GLSL seguro. Se o material for compartilhado por vários objetos e o alvo for um objeto, cria clone incremental para não afetar os demais. Gera nova versão do projeto.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" }, materialId: { type: "string" }, objectId: { type: "string" },
+          material: { type: "object", description: "Propriedades do material: type, color, metalness, roughness, emissive, emissiveIntensity, transmission, thickness, ior, clearcoat, clearcoatRoughness, opacity, side, map, normalMap, label, vertexShader, fragmentShader, uniforms...", additionalProperties: true },
+          color: { type: "string" }, metalness: { type: "number" }, roughness: { type: "number" },
+          emissive: { type: "string" }, emissiveIntensity: { type: "number" }, clearcoat: { type: "number" }, transmission: { type: "number" }, opacity: { type: "number" },
+          label: { type: "object", description: "Rótulo de marca desenhado em Canvas: title, subtitle, footer, background, gradientTo, accent, textColor, logoAsset..." },
+          note: { type: "string" }, issueId: { type: "string" }, waitMs: commonOutputProps.waitMs, timeoutSeconds: { type: "number" },
+        },
+        required: ["projectId"],
+      },
+    },
+    {
+      name: TOOLS.threeEnvironmentSetup,
+      displayName: "3D: configurar ambiente, fundo, HDRI e atmosfera",
+      description:
+        "Configura o ambiente da cena Three.js: gradiente/cores/estúdio/room, HDRI equirretangular local (RGBE), intensidade de reflexão (PBR IBL via RoomEnvironment/PMREM), cor de fundo e neblina (fog). Sem CDNs: HDRI deve ser ativo local da biblioteca. Gera nova versão preservando objetos/luzes/materiais.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" },
+          preset: { type: "string", enum: ["studio", "dark", "light", "neon", "gradient", "color", "room", "hdri"] },
+          environment: { type: "object", description: "type, background, skyColor, groundColor, intensity, fog, asset." },
+          type: { type: "string", enum: ["color", "gradient", "room", "studio", "hdri"] },
+          background: { type: "string" }, skyColor: { type: "string" }, groundColor: { type: "string" },
+          intensity: { type: "number" }, fog: { type: "object" },
+          assetId: { type: "string" }, assetPath: { type: "string" },
+          note: { type: "string" }, issueId: { type: "string" }, waitMs: commonOutputProps.waitMs, timeoutSeconds: { type: "number" },
+        },
+        required: ["projectId"],
+      },
+    },
+    {
+      name: TOOLS.threeLightingSetup,
+      displayName: "3D: configurar iluminação física, sombras e presets",
+      description:
+        "Define a iluminação 3D física da cena: presets (studio, product, cinematic, soft, dramatic, rim, neon, outdoor, golden) ou lista estruturada de luzes (directional, spot, point, ambient, hemisphere) com cor, intensidade, posição, alvo, ângulo, penumbra, distância, decay e sombras (mapSize/bias). Gera nova versão preservando o restante da cena.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" }, preset: { type: "string", enum: ["studio", "product", "cinematic", "soft", "dramatic", "rim", "neon", "outdoor", "golden"] },
+          lights: { type: "array", items: { type: "object" } },
+          target: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3 },
+          note: { type: "string" }, issueId: { type: "string" }, waitMs: commonOutputProps.waitMs, timeoutSeconds: { type: "number" },
+        },
+        required: ["projectId"],
+      },
+    },
+    {
+      name: TOOLS.threeCameraAnimate,
+      displayName: "3D: animar câmera cinematográfica (dolly, órbita, fov, alvo)",
+      description:
+        "Configura ou anima a câmera perspective da cena Three.js com keyframes determinísticos: posição inicial/final, alvo (lookAt), fov e duração/easing (dolly, push-in, órbita, reveal). Também aceita câmera estática (from=to). Gera nova versão preservando objetos/materiais/luzes.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" },
+          from: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3 },
+          to: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3 },
+          fromTarget: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3 },
+          toTarget: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3 },
+          fov: { type: "number" }, fromFov: { type: "number" },
+          duration: { type: "number" }, easing: { type: "string", enum: ["linear", "easeIn", "easeOut", "easeInOut", "backOut", "sine"] },
+          note: { type: "string" }, issueId: { type: "string" }, waitMs: commonOutputProps.waitMs, timeoutSeconds: { type: "number" },
+        },
+        required: ["projectId"],
+      },
+    },
+    {
+      name: TOOLS.threeEffectsApply,
+      displayName: "3D: aplicar pós-processamento (bloom, DOF, vinheta, grão, aberração, grade)",
+      description:
+        "Aplica efeitos de pós-processamento reais via EffectComposer/WebGL2: bloom (UnrealBloomPass), profundidade de campo (BokehPass), vinheta, grão de filme determinístico por tempo, aberração cromática e color grade. Aceita preset (clean, product, cinematic, film, neon, soft, none) ou lista effects. Gera nova versão preservando a cena.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" }, preset: { type: "string", enum: ["clean", "product", "cinematic", "film", "neon", "soft", "none"] },
+          effects: { type: "array", items: { type: "object" } },
+          note: { type: "string" }, issueId: { type: "string" }, waitMs: commonOutputProps.waitMs, timeoutSeconds: { type: "number" },
+        },
+        required: ["projectId"],
+      },
+    },
+    {
+      name: TOOLS.threeScenePreview,
+      displayName: "3D: preview embarcado e frames de prévia (WebGL2 real)",
+      description:
+        "Gera preview verificável da cena Three.js: atualiza o HTML autocontido do Studio (CSP estrita, sem rede), captura frames PNG reais em Chromium headless (WebGL2) via HyperFrames snapshot no mesmo seek determinístico do render e registra os frames como artefatos/ativos. Retorna previewUrl para o viewport interativo e frames para revisão.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" }, at: { type: "array", items: { type: "number" }, description: "Tempos (s) dos frames de prévia." },
+          frames: { type: "number" }, width: { type: "number" }, height: { type: "number" },
+          issueId: { type: "string" }, waitMs: commonOutputProps.waitMs, timeoutSeconds: { type: "number" },
+        },
+        required: ["projectId"],
+      },
+    },
+    {
+      name: TOOLS.threeSceneRender,
+      displayName: "3D: renderizar vídeo MP4/WebM/MOV/GIF ou still de alta resolução",
+      description:
+        "Renderiza a cena Three.js com Chromium headless WebGL2 + FFmpeg via pipeline HyperFrames (determinístico, offline, timeout/cancelamento/progresso): vídeo MP4/WebM/MOV/GIF ou still PNG/WebP/JPG de alta resolução (ex.: 4096×4096 para anúncio). Salva artefato no Artifact Manager/Artifacts e ativo na biblioteca; mede consistência preview × render e, opcionalmente, benchmark de CPU/GPU/memória/tempo de render.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" },
+          mode: { type: "string", enum: ["video", "still", "image"], description: "video (padrão) ou still/image para imagem publicitária de alta resolução." },
+          format: { type: "string", enum: ["mp4", "webm", "mov", "gif", "png", "webp", "jpg", "jpeg"] },
+          time: { type: "number", description: "Tempo (s) do frame para still; padrão meio da timeline." },
+          width: { type: "number" }, height: { type: "number" }, fps: { type: "number" },
+          quality: { type: "string", enum: ["draft", "standard", "high", "delivery", "looks"] },
+          resolution: { type: "string" }, filename: { type: "string" }, slug: { type: "string" },
+          saveToLibrary: { type: "boolean" }, checkPreviewConsistency: { type: "boolean" }, benchmark: { type: "boolean" },
+          issueId: { type: "string" }, waitMs: commonOutputProps.waitMs, timeoutSeconds: { type: "number" },
+        },
+        required: ["projectId"],
+      },
+    },
+    {
+      name: TOOLS.threeSceneExport,
+      displayName: "3D: exportar projeto editável (ZIP/HTML), cena JSON ou GLB",
+      description:
+        "Exporta a cena Three.js como projeto editável autocontido (ZIP com scene3d.json, index.html + runtime Three.js local + GSAP + ativos + README/licenças), cena JSON (squadia.3d.scene.v1), HTML autocontido ou GLB real via GLTFExporter no Chromium. Registra artefato no Artifact Manager e ativo na biblioteca, com SHA-256 e limitações de interoperabilidade.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" }, format: { type: "string", enum: ["zip", "glb", "json", "html"] },
+          filename: { type: "string" }, includeAssets: { type: "boolean" }, registerArtifact: { type: "boolean" },
+          issueId: { type: "string" }, waitMs: commonOutputProps.waitMs, timeoutSeconds: { type: "number" },
+        },
+        required: ["projectId"],
+      },
+    },
+    {
+      name: TOOLS.threeSceneValidate,
+      displayName: "3D: validar cena (schema/segurança/lint/check/visual/benchmark/consistência)",
+      description:
+        "Executa o gate de qualidade da cena Three.js: normalização de schema, varredura de segurança (shaders/ativos sem rede/APIs privilegiadas, limites de polígonos/texturas), verificação de ativos/proveniência, lint/check HyperFrames em Chromium headless (runtime WebGL2, layout, contraste, movimento), snapshots reais, revisão visual determinística (e multimodal quando configurada), benchmark opcional de CPU/GPU/memória/tempo e consistência preview × render. Retorna relatório JSON registrado como artefato.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" }, threshold: { type: "number" }, visualReview: { type: "boolean" },
+          at: { type: "array", items: { type: "number" } }, frames: { type: "number" }, samples: { type: "number" },
+          benchmark: { type: "boolean" }, checkPreviewConsistency: { type: "boolean" },
+          authorizeSpend: { type: "boolean" }, visionProvider: { type: "string" },
+          issueId: { type: "string" }, waitMs: commonOutputProps.waitMs, timeoutSeconds: { type: "number" },
+        },
+        required: ["projectId"],
+      },
+    },
   ],
 };
 

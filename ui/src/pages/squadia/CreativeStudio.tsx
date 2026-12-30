@@ -18,6 +18,7 @@ import {
   ArrowDown,
   ArrowUp,
   Bot,
+  Box,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -68,8 +69,9 @@ import { useCompany } from "@/context/CompanyContext";
 import { useSquadiaText } from "@/i18n/squadia-text";
 import { cn } from "@/lib/utils";
 import { HyperFramesStudio } from "./HyperFramesStudio";
+import { ThreeStudio } from "./ThreeStudio";
 
-type StudioTab = "create" | "reference" | "motion" | "materials" | "library" | "advanced";
+type StudioTab = "create" | "reference" | "motion" | "three" | "materials" | "library" | "advanced";
 
 const FONT_OPTIONS = ["Inter", "Poppins", "DM Serif Display", "Bebas Neue", "system-ui"];
 const KIND_OPTIONS = [
@@ -379,7 +381,13 @@ export function CreativeStudio() {
   const tr = useSquadiaText();
   const { selectedCompanyId } = useCompany();
   const companyId = selectedCompanyId ?? null;
-  const [tab, setTab] = useState<StudioTab>("create");
+  const [tab, setTab] = useState<StudioTab>(() => {
+    if (typeof window === "undefined") return "create";
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("tab") === "3d" || params.get("tab") === "three") return "three";
+    if (params.get("tab") === "motion") return "motion";
+    return "create";
+  });
   const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [projects, setProjects] = useState<CreativeStudioProject[]>([]);
   const [projectsLoading, setProjectsLoading] = useState(false);
@@ -1872,6 +1880,9 @@ export function CreativeStudio() {
           <Button variant={tab === "motion" ? "default" : "outline"} size="sm" onClick={() => setTab("motion")}>
             <Clapperboard className="mr-1.5 size-4" /> {tr("Motion HTML")}
           </Button>
+          <Button variant={tab === "three" ? "default" : "outline"} size="sm" onClick={() => setTab("three")}>
+            <Box className="mr-1.5 size-4" /> {tr("3D")}
+          </Button>
           <Button variant={tab === "advanced" ? "default" : "ghost"} size="sm" onClick={() => setTab("advanced")} title={tr("Editor manual opcional para designers e casos avançados")}>
             <Palette className="mr-1.5 size-4" /> {tr("Avançado")}
           </Button>
@@ -3355,6 +3366,15 @@ export function CreativeStudio() {
           clientId={createClientId.trim() || undefined}
           campaignId={createCampaignId.trim() || undefined}
           referenceAnalysisId={referenceAnalysisId}
+        />
+      )}
+      {tab === "three" && (
+        <ThreeStudio
+          companyId={companyId}
+          clientId={createClientId.trim() || undefined}
+          campaignId={createCampaignId.trim() || undefined}
+          referenceAnalysisId={referenceAnalysisId}
+          initialProjectId={typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("project") : null}
         />
       )}
     </div>

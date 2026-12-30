@@ -4,6 +4,17 @@ Plugin nativo do Paperclip que evolui o Creative Engine 2.0 para um **estúdio d
 
 > Documento arquitetural completo, matriz de decisão tecnológica e detalhes de segurança: [`docs/CREATIVE_STUDIO.md`](../../../../docs/CREATIVE_STUDIO.md) no repositório raiz.
 
+## Novidades 3.5 — Three.js: camada 3D em tempo real integrada ao HyperFrames e ao Creative Studio (fb28)
+
+- **12 ferramentas novas**: `creative_3d_scene_create`, `creative_3d_scene_edit`, `creative_3d_model_import`, `creative_3d_material_apply`, `creative_3d_environment_setup`, `creative_3d_lighting_setup`, `creative_3d_camera_animate`, `creative_3d_effects_apply`, `creative_3d_scene_preview`, `creative_3d_scene_render`, `creative_3d_scene_export`, `creative_3d_scene_validate` — total **99 tools** `creative_*`.
+- **Runtime local**: bundle IIFE `dist/three/squadia-three-runtime.min.js` (Three.js 0.188.0 MIT + addons oficiais, sem CDN), compartilhado por HyperFrames (render determinístico seiq-by-frame) e pelo viewport interativo da UI (`ui/public/three/`).
+- **Fonte de verdade versionada**: `squadia.3d.scene.v1` em `metadata.three.scene3d` (objetos/hierarquia, geometrias/modelos GLB, materiais PBR/GLSL/texturas/rótulos, luzes/sombras, câmera/keyframes, ambiente/HDRI, efeitos, overlay HTML/CSS, assets/proveniência) com edições incrementais e rollback no Creative Studio.
+- **Composição HyperFrames**: HTML/CSS/GSAP pausada + canvas WebGL2 sincronizado por `seek(t)` determinístico, fontes/ativos locais embutidos, overlay 2D agrupado por posição, sem relógio real/`Math.random`/timers; render via Chromium headless WebGL2 (`--no-browser-gpu` SwiftShader determinístico) + FFmpeg; still de alta resolução até 7680 px.
+- **Creative Studio**: aba **3D** (`ThreeStudio.tsx`) AI-first com viewport interativo (OrbitControls, seleção por raycast), ajustes por linguagem natural/presets, material/ambiente/luz/câmera/efeitos, timeline, import GLB, render de vídeo/still inline, validação/benchmark, export e histórico de versões.
+- **Interoperabilidade**: Blender → GLB → `creative_3d_model_import` → Three.js → HyperFrames → FFmpeg → revisão visual; perdas documentadas em `docs/THREEJS_INTEGRATION.md` e no ZIP exportado.
+- **Skills**: `threejs-3d-artist`, `threejs-motion-designer`, `threejs-product-visualization`, `threejs-cinematography`, `threejs-lighting-materials`, `threejs-creative-direction` no `squadia-bundle`.
+- **Licenças**: Three.js MIT, decoders Draco/Basis Apache-2.0 (ver `THIRD_PARTY_NOTICES.md`); `pnpm-lock.yaml` atualizado com `three@0.188.0`.
+
 ## Novidades 3.4 — Integração nativa do HyperFrames (fb28)
 
 - **Motor de composição audiovisual programática** (`src/hyperframes.ts`): HTML/CSS/JS/GSAP original, determinístico e offline, com subcomposições, timelines GSAP pausadas em `window.__timelines`, cenas `title/statement/feature/product/metric/chart/captions/cta/outro/quote` + HTML autoral por cena, fontes OFL mapeadas, ativos aprovados e componentes do Registry curado (commit `16ada556f0…`). Comporta motion graphics, anúncios, institucional, produto, explicador, tipografia cinética, dados animados, legendas dinâmicas e vídeo social sem depender de templates fixos.
@@ -49,7 +60,7 @@ Plugin nativo do Paperclip que evolui o Creative Engine 2.0 para um **estúdio d
 - **Hardware e capacidades** (`src/hardware.ts`, `creative_system_info`): perfil de hardware multiplataforma, relatório de capacidades com indisponibilidades/fallbacks por SO/arquitetura/GPU e status dos componentes gerenciados.
 - **UI Creative Studio** (`/studio`), **AI-first para usuários leigos**: a aba padrão “Criar com IA” recebe um pedido em linguagem natural, deriva título/apoio/CTA e formato, usa marca/ativos aprovados, executa o pipeline autônomo em tempo real (briefing → direção de arte → composição → render → revisão → entrega), mostra preview/download e aceita “Pedir ajuste à IA” conversacional. “Minhas criações” lista entregas/revisões; “Biblioteca” aprova/arquiva ativos; “Avançado” mantém o editor manual Konva (timeline/keyframes/render/OTIO) como opção secundária para designers.
 
-Lista completa de ferramentas: `src/manifest.ts` (**87 tools**, prefixo `squadia.creative-engine:` no catálogo de agentes).
+Lista completa de ferramentas: `src/manifest.ts` (**99 tools**, prefixo `squadia.creative-engine:` no catálogo de agentes).
 
 ## Funcionalidades preservadas (2.0 e 1.0)
 

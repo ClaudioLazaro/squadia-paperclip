@@ -127,4 +127,17 @@ export const TOOLS = {
   hyperframesTimeline: "creative_hyperframes_timeline",
   hyperframesCatalogSearch: "creative_hyperframes_catalog_search",
   hyperframesExport: "creative_hyperframes_export",
+  // Three.js real-time 3D production layer integration (fb28)
+  threeSceneCreate: "creative_3d_scene_create",
+  threeSceneEdit: "creative_3d_scene_edit",
+  threeModelImport: "creative_3d_model_import",
+  threeMaterialApply: "creative_3d_material_apply",
+  threeEnvironmentSetup: "creative_3d_environment_setup",
+  threeLightingSetup: "creative_3d_lighting_setup",
+  threeCameraAnimate: "creative_3d_camera_animate",
+  threeEffectsApply: "creative_3d_effects_apply",
+  threeScenePreview: "creative_3d_scene_preview",
+  threeSceneRender: "creative_3d_scene_render",
+  threeSceneExport: "creative_3d_scene_export",
+  threeSceneValidate: "creative_3d_scene_validate",
 } as const;

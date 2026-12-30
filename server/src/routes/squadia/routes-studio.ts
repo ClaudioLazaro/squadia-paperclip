@@ -608,6 +608,108 @@ async function resolveHyperframesCoreRuntimePath(): Promise<string | null> {
   return null;
 }
 
+const THREE_RUNTIME_FILENAME = "squadia-three-runtime.min.js";
+const THREE_RUNTIME_ASSET = "assets/vendor/three/squadia-three-runtime.min.js";
+const THREE_PREVIEW_CSP = "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+const THREE_FONT_FILES = new Set(["Poppins-Bold.ttf", "Poppins-SemiBold.ttf", "Poppins-Regular.ttf"]);
+
+async function firstExistingFile(candidates: string[]): Promise<string | null> {
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    const info = await stat(candidate).catch(() => null);
+    if (info?.isFile()) return candidate;
+  }
+  return null;
+}
+
+async function firstExistingDir(candidates: string[]): Promise<string | null> {
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    const info = await stat(candidate).catch(() => null);
+    if (info?.isDirectory()) return candidate;
+  }
+  return null;
+}
+
+function workspacePluginCandidates(...rel: string[]): string[] {
+  const cwd = process.cwd();
+  return [
+    path.join(cwd, "packages", "plugins", "plugin-squadia-creative-engine", ...rel),
+    path.join(cwd, "paperclip", "packages", "plugins", "plugin-squadia-creative-engine", ...rel),
+    path.join(cwd, "..", "packages", "plugins", "plugin-squadia-creative-engine", ...rel),
+  ];
+}
+
+async function resolveThreeRuntimePath(): Promise<string | null> {
+  const dataDir = resolveCreativeDataDir();
+  return firstExistingFile([
+    path.join(dataDir, "studio", "three", THREE_RUNTIME_FILENAME),
+    ...workspacePluginCandidates("dist", "three", THREE_RUNTIME_FILENAME),
+  ]);
+}
+
+async function resolveThreeFontsDir(): Promise<string | null> {
+  const dataDir = resolveCreativeDataDir();
+  return firstExistingDir([
+    path.join(dataDir, "studio", "three", "fonts"),
+    ...workspacePluginCandidates("dist", "fonts"),
+    ...workspacePluginCandidates("assets", "fonts"),
+  ]);
+}
+
+async function resolveThreeDecoderDir(sub: "draco" | "basis"): Promise<string | null> {
+  const dataDir = resolveCreativeDataDir();
+  return firstExistingDir([
+    path.join(dataDir, "studio", "three", sub),
+    ...workspacePluginCandidates("dist", "three", sub),
+  ]);
+}
+
+function safeThreeJsonForScript(value: unknown): string {
+  return JSON.stringify(value).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+}
+
+async function readThreeAssetsData(database: Db, companyId: string, scene: Record<string, unknown>): Promise<{ assets: Record<string, { base64: string; contentType: string }>; warnings: string[] }> {
+  const assets: Record<string, { base64: string; contentType: string }> = {};
+  const warnings: string[] = [];
+  const refs = Array.isArray(scene.assets) ? scene.assets : [];
+  let total = 0;
+  for (const entry of refs) {
+    const ref = asRecord(entry);
+    const rel = asString(ref.path);
+    const assetId = asString(ref.assetId);
+    if (!rel || !rel.startsWith("assets/") || rel.includes("..") || rel.includes("\0")) { warnings.push(`Caminho de ativo inválido ignorado: ${rel || "(vazio)"}`); continue; }
+    if (!assetId || !UUID_RE.test(assetId)) { warnings.push(`Ativo ${rel} sem assetId válido; não injetado no preview.`); continue; }
+    const rows = await rowsOf(database, sql`
+      select id, company_id, content_type, file_path, status from ${sql.raw(T.assets)}
+      where id = ${assetId} and company_id = ${companyId} limit 1
+    `);
+    const asset = rows[0];
+    if (!asset) { warnings.push(`Ativo ${rel} não encontrado na biblioteca da empresa.`); continue; }
+    if (asset.status === "archived") { warnings.push(`Ativo ${rel} está arquivado e não foi injetado.`); continue; }
+    const filePath = String(asset.file_path ?? "");
+    const info = await stat(filePath).catch(() => null);
+    if (!info?.isFile()) { warnings.push(`Arquivo do ativo ${rel} não encontrado no disco.`); continue; }
+    if (info.size > 64 * 1024 * 1024) throw new SquadiaError(413, `Ativo ${rel} excede 64 MB para preview embarcado.`);
+    total += info.size;
+    if (total > 128 * 1024 * 1024) throw new SquadiaError(413, "Ativos da cena excedem 128 MB no preview embarcado.");
+    const bytes = await readFile(filePath);
+    let contentType = String(asset.content_type || "application/octet-stream");
+    if (contentType === "application/octet-stream") {
+      const lower = (String(asset.file_path || rel)).toLowerCase();
+      if (lower.endsWith(".glb")) contentType = "model/gltf-binary";
+      else if (lower.endsWith(".gltf")) contentType = "model/gltf+json";
+      else if (lower.endsWith(".hdr")) contentType = "image/vnd.radiance";
+      else if (lower.endsWith(".png")) contentType = "image/png";
+      else if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) contentType = "image/jpeg";
+      else if (lower.endsWith(".webp")) contentType = "image/webp";
+      else if (lower.endsWith(".svg")) contentType = "image/svg+xml";
+    }
+    assets[rel] = { base64: bytes.toString("base64"), contentType };
+  }
+  return { assets, warnings };
+}
+
 export function registerStudioRoutes(router: Router, db?: Db): void {
   const withDb = async (handler: (database: Db) => Promise<void>, res: Response): Promise<void> => {
     if (!db) {
@@ -1962,6 +2064,202 @@ export function registerStudioRoutes(router: Router, db?: Db): void {
     includeAssets: body.includeAssets !== false,
   }));
 
+  // -------------------------------------------------------------------------
+  // Three.js 3D scene HTTP routes (jobs executed by the Creative Engine worker)
+  // -------------------------------------------------------------------------
+
+  router.post("/creative/three/create", async (req: Request, res: Response) => {
+    await withDb(async (database) => {
+      const body = asRecord(req.body);
+      const companyId = requireCompany(body.companyId ?? req.query.companyId);
+      const clientId = asString(body.clientId).trim() || null;
+      const campaignId = asString(body.campaignId).trim() || null;
+      const prompt = (asString(body.prompt) || asString(body.objective) || asString(asRecord(body.brief).objective)).trim();
+      const name = asString(body.name).trim().slice(0, 160);
+      if (!prompt && !name && !body.brief && !body.scene) {
+        throw new SquadiaError(400, "Descreva o que você quer criar em 3D (prompt/brief) ou envie uma cena autoral squadia.3d.scene.v1.");
+      }
+      const referenceAnalysisIdRaw = asString(body.referenceAnalysisId).trim();
+      let referenceAnalysisId: string | null = null;
+      if (referenceAnalysisIdRaw) {
+        referenceAnalysisId = requireUuid(referenceAnalysisIdRaw, "referenceAnalysisId");
+        const refRows = await rowsOf(database, sql`
+          select id, company_id, client_id, campaign_id, status from ${sql.raw(T.videoAnalyses)}
+          where id = ${referenceAnalysisId} and company_id = ${companyId} limit 1
+        `);
+        const ref = refRows[0];
+        if (!ref) throw new SquadiaError(404, "Análise audiovisual de referência não encontrada.");
+        if (ref.status !== "succeeded") throw new SquadiaError(409, "A análise audiovisual de referência ainda não foi concluída.");
+        if (ref.client_id && String(ref.client_id) !== (clientId ?? "")) throw new SquadiaError(403, "A análise de referência pertence a outro cliente.");
+        if (ref.campaign_id && String(ref.campaign_id) !== (campaignId ?? "")) throw new SquadiaError(403, "A análise de referência pertence a outra campanha.");
+      }
+      const params: Record<string, unknown> = {
+        companyId, clientId, campaignId,
+        name: name || undefined,
+        prompt: prompt || undefined,
+        brief: body.brief && typeof body.brief === "object" ? body.brief : undefined,
+        template: asString(body.template) || undefined,
+        style: asString(body.style) || undefined,
+        motion: asString(body.motion) || undefined,
+        kind: asString(body.kind) || undefined,
+        width: asNumber(body.width), height: asNumber(body.height), fps: asNumber(body.fps), durationSeconds: asNumber(body.durationSeconds), seed: asNumber(body.seed),
+        palette: body.palette && typeof body.palette === "object" ? body.palette : undefined,
+        assets: Array.isArray(body.assets) ? body.assets : undefined,
+        referenceAssetIds: Array.isArray(body.referenceAssetIds) ? body.referenceAssetIds : undefined,
+        data: Array.isArray(body.data) ? body.data : undefined,
+        overlay: body.overlay && typeof body.overlay === "object" ? body.overlay : undefined,
+        scene: body.scene && typeof body.scene === "object" ? body.scene : undefined,
+        lightingPreset: asString(body.lightingPreset) || undefined,
+        effectsPreset: asString(body.effectsPreset) || undefined,
+        referenceAnalysisId,
+      };
+      const jobId = await enqueueCreativeJob(database, {
+        companyId, toolName: "creative_3d_scene_create", kind: "three.create", params,
+        timeoutMs: 10 * 60_000, label: "Criando cena 3D Three.js na fila",
+      });
+      res.status(202).json({ jobId, status: "queued", kind: "three.create" });
+    }, res);
+  });
+
+  router.post("/creative/three/projects/:id/edit", async (req: Request, res: Response) => {
+    await withDb(async (database) => {
+      const body = asRecord(req.body);
+      const companyId = requireCompany(body.companyId ?? req.query.companyId);
+      const id = requireUuid(req.params.id, "projectId");
+      if (!asString(body.instruction).trim() && !Array.isArray(body.operations)) {
+        throw new SquadiaError(400, "Informe instruction ou operations para editar a cena 3D.");
+      }
+      const rows = await rowsOf(database, sql`select id, document from ${sql.raw(T.projects)} where id = ${id} and company_id = ${companyId} limit 1`);
+      if (!rows[0]) throw new SquadiaError(404, "Projeto do Creative Studio não encontrado.");
+      const scene = asRecord(asRecord(asRecord(rows[0].document).metadata).three).scene3d;
+      if (asRecord(scene).schema !== "squadia.3d.scene.v1") throw new SquadiaError(400, "Projeto não é uma cena 3D Three.js.");
+      const jobId = await enqueueCreativeJob(database, {
+        companyId, projectId: id, toolName: "creative_3d_scene_edit", kind: "three.edit",
+        params: { companyId, projectId: id, instruction: asString(body.instruction) || undefined, operations: Array.isArray(body.operations) ? body.operations : undefined, note: asString(body.note) || undefined },
+        timeoutMs: 10 * 60_000, label: "Editando cena 3D na fila",
+      });
+      res.status(202).json({ jobId, projectId: id, status: "queued", kind: "three.edit" });
+    }, res);
+  });
+
+  const threeJobRoute = (
+    path: string,
+    kind: string,
+    toolName: string,
+    timeoutMs: number,
+    label: string,
+    pickParams: (body: Record<string, unknown>, companyId: string, projectId: string) => Record<string, unknown>,
+  ) => {
+    router.post(path, async (req: Request, res: Response) => {
+      await withDb(async (database) => {
+        const body = asRecord(req.body);
+        const companyId = requireCompany(body.companyId ?? req.query.companyId);
+        const id = requireUuid(req.params.id, "projectId");
+        const rows = await rowsOf(database, sql`select id, document from ${sql.raw(T.projects)} where id = ${id} and company_id = ${companyId} limit 1`);
+        if (!rows[0]) throw new SquadiaError(404, "Projeto do Creative Studio não encontrado.");
+        const scene = asRecord(asRecord(asRecord(rows[0].document).metadata).three).scene3d;
+        if (asRecord(scene).schema !== "squadia.3d.scene.v1") throw new SquadiaError(400, "Projeto não é uma cena 3D Three.js.");
+        const params = { companyId, projectId: id, ...pickParams(body, companyId, id) };
+        const jobId = await enqueueCreativeJob(database, { companyId, projectId: id, toolName, kind, params, timeoutMs, label });
+        res.status(202).json({ jobId, projectId: id, status: "queued", kind });
+      }, res);
+    });
+  };
+
+  threeJobRoute("/creative/three/projects/:id/material", "three.material-apply", "creative_3d_material_apply", 10 * 60_000, "Aplicando material 3D na fila", (body) => ({
+    materialId: asString(body.materialId) || undefined,
+    objectId: asString(body.objectId) || undefined,
+    target: asString(body.target) || undefined,
+    material: body.material && typeof body.material === "object" ? body.material : undefined,
+    color: asString(body.color) || undefined, metalness: asNumber(body.metalness), roughness: asNumber(body.roughness),
+    emissive: asString(body.emissive) || undefined, emissiveIntensity: asNumber(body.emissiveIntensity),
+    clearcoat: asNumber(body.clearcoat), transmission: asNumber(body.transmission), opacity: asNumber(body.opacity),
+    label: body.label && typeof body.label === "object" ? body.label : undefined,
+  }));
+  threeJobRoute("/creative/three/projects/:id/environment", "three.environment-setup", "creative_3d_environment_setup", 10 * 60_000, "Configurando ambiente 3D na fila", (body) => ({
+    preset: asString(body.preset) || undefined,
+    environment: body.environment && typeof body.environment === "object" ? body.environment : undefined,
+    type: asString(body.type) || undefined, background: asString(body.background) || undefined,
+    skyColor: asString(body.skyColor) || undefined, groundColor: asString(body.groundColor) || undefined,
+    intensity: asNumber(body.intensity), fog: body.fog && typeof body.fog === "object" ? body.fog : undefined,
+    assetId: asString(body.assetId) || undefined, assetPath: asString(body.assetPath) || undefined,
+  }));
+  threeJobRoute("/creative/three/projects/:id/lighting", "three.lighting-setup", "creative_3d_lighting_setup", 10 * 60_000, "Configurando iluminação 3D na fila", (body) => ({
+    preset: asString(body.preset) || undefined,
+    lights: Array.isArray(body.lights) ? body.lights : undefined,
+    target: Array.isArray(body.target) ? body.target : undefined,
+  }));
+  threeJobRoute("/creative/three/projects/:id/camera", "three.camera-animate", "creative_3d_camera_animate", 10 * 60_000, "Animando câmera 3D na fila", (body) => ({
+    from: Array.isArray(body.from) ? body.from : undefined, to: Array.isArray(body.to) ? body.to : undefined,
+    fromTarget: Array.isArray(body.fromTarget) ? body.fromTarget : undefined, toTarget: Array.isArray(body.toTarget) ? body.toTarget : undefined,
+    fov: asNumber(body.fov), fromFov: asNumber(body.fromFov), duration: asNumber(body.duration), durationSeconds: asNumber(body.durationSeconds),
+    easing: asString(body.easing) || undefined,
+  }));
+  threeJobRoute("/creative/three/projects/:id/effects", "three.effects-apply", "creative_3d_effects_apply", 10 * 60_000, "Aplicando efeitos 3D na fila", (body) => ({
+    preset: asString(body.preset) || undefined,
+    effects: Array.isArray(body.effects) ? body.effects : undefined,
+  }));
+  threeJobRoute("/creative/three/projects/:id/preview", "three.preview", "creative_3d_scene_preview", 15 * 60_000, "Gerando prévia 3D na fila", (body) => ({
+    at: Array.isArray(body.at) ? body.at : undefined, frames: asNumber(body.frames),
+    width: asNumber(body.width), height: asNumber(body.height), timeoutSeconds: asNumber(body.timeoutSeconds),
+  }));
+  threeJobRoute("/creative/three/projects/:id/render", "three.render", "creative_3d_scene_render", 30 * 60_000, "Renderizando Three.js na fila", (body) => ({
+    mode: asString(body.mode) || undefined, format: asString(body.format) || undefined, time: asNumber(body.time),
+    width: asNumber(body.width), height: asNumber(body.height), fps: asNumber(body.fps),
+    quality: asString(body.quality) || undefined, resolution: asString(body.resolution) || undefined,
+    filename: asString(body.filename) || undefined, slug: asString(body.slug) || undefined,
+    saveToLibrary: body.saveToLibrary !== false,
+    checkPreviewConsistency: body.checkPreviewConsistency !== false,
+    benchmark: body.benchmark === true,
+    timeoutSeconds: asNumber(body.timeoutSeconds),
+  }));
+  threeJobRoute("/creative/three/projects/:id/export", "three.export", "creative_3d_scene_export", 15 * 60_000, "Exportando projeto 3D na fila", (body) => ({
+    format: asString(body.format) || "zip", filename: asString(body.filename) || undefined,
+    includeAssets: body.includeAssets !== false, registerArtifact: body.registerArtifact !== false,
+  }));
+  threeJobRoute("/creative/three/projects/:id/validate", "three.validate", "creative_3d_scene_validate", 20 * 60_000, "Validando cena 3D na fila", (body) => ({
+    threshold: asNumber(body.threshold), visualReview: body.visualReview !== false,
+    at: Array.isArray(body.at) ? body.at : undefined, frames: asNumber(body.frames), samples: asNumber(body.samples),
+    benchmark: body.benchmark === true, checkPreviewConsistency: body.checkPreviewConsistency !== false,
+    authorizeSpend: body.authorizeSpend === true, visionProvider: asString(body.visionProvider) || undefined,
+    timeoutSeconds: asNumber(body.timeoutSeconds),
+  }));
+
+  router.post("/creative/three/model-import", async (req: Request, res: Response) => {
+    await withDb(async (database) => {
+      const body = asRecord(req.body);
+      const companyId = requireCompany(body.companyId ?? req.query.companyId);
+      const projectIdRaw = asString(body.projectId).trim();
+      const projectId = projectIdRaw ? requireUuid(projectIdRaw, "projectId") : null;
+      const assetIdRaw = asString(body.assetId).trim();
+      const assetId = assetIdRaw ? requireUuid(assetIdRaw, "assetId") : null;
+      const source = body.source && typeof body.source === "object" ? asRecord(body.source) : null;
+      if (!assetId && !source) throw new SquadiaError(400, "Informe assetId de um modelo .glb/.gltf da biblioteca ou source {dataBase64|attachmentId|artifactId, filename}.");
+      if (projectId) {
+        const rows = await rowsOf(database, sql`select id, document from ${sql.raw(T.projects)} where id = ${projectId} and company_id = ${companyId} limit 1`);
+        if (!rows[0]) throw new SquadiaError(404, "Projeto do Creative Studio não encontrado.");
+        const scene = asRecord(asRecord(asRecord(rows[0].document).metadata).three).scene3d;
+        if (asRecord(scene).schema !== "squadia.3d.scene.v1") throw new SquadiaError(400, "Projeto não é uma cena 3D Three.js.");
+      }
+      const params: Record<string, unknown> = {
+        companyId, ...(projectId ? { projectId } : {}), ...(assetId ? { assetId } : {}),
+        ...(source ? { source } : {}),
+        filename: asString(body.filename) || undefined, name: asString(body.name) || undefined,
+        objectName: asString(body.objectName) || undefined, modelId: asString(body.modelId) || undefined,
+        position: Array.isArray(body.position) ? body.position : undefined, rotation: Array.isArray(body.rotation) ? body.rotation : undefined,
+        scale: asNumber(body.scale), materialOverride: asString(body.materialOverride) || undefined,
+        spin: body.spin !== false, clientId: asString(body.clientId) || undefined, campaignId: asString(body.campaignId) || undefined,
+        palette: body.palette && typeof body.palette === "object" ? body.palette : undefined,
+        width: asNumber(body.width), height: asNumber(body.height), durationSeconds: asNumber(body.durationSeconds),
+      };
+      const jobId = await enqueueCreativeJob(database, {
+        companyId, projectId, toolName: "creative_3d_model_import", kind: "three.model-import", params,
+        timeoutMs: 15 * 60_000, label: "Importando modelo GLB/glTF na fila",
+      });
+      res.status(202).json({ jobId, ...(projectId ? { projectId } : {}), status: "queued", kind: "three.model-import" });
+    }, res);
+  });
+
   router.get("/creative/hyperframes/projects/:id/timeline", async (req: Request, res: Response) => {
     await withDb(async (database) => {
       const companyId = requireCompany(req.query.companyId);
@@ -2087,6 +2385,151 @@ export function registerStudioRoutes(router: Router, db?: Db): void {
         return;
       }
       throw new SquadiaError(404, "Arquivo não encontrado no projeto HyperFrames.");
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // Three.js 3D project document + CSP-strict preview (shared HyperFrames/Three runtime)
+  // -------------------------------------------------------------------------
+
+  router.get("/creative/three/runtime/:file", async (req: Request, res: Response) => {
+    try {
+      if (String(req.params.file) !== THREE_RUNTIME_FILENAME) throw new SquadiaError(404, "Arquivo de runtime não encontrado.");
+      const runtimePath = await resolveThreeRuntimePath();
+      if (!runtimePath) throw new SquadiaError(404, "Runtime local Three.js não encontrado.");
+      res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+      res.setHeader("Cache-Control", "private, max-age=3600");
+      res.send(await readFile(runtimePath, "utf8"));
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  router.get("/creative/three/projects/:id/document", async (req: Request, res: Response) => {
+    await withDb(async (database) => {
+      const companyId = requireCompany(req.query.companyId);
+      const id = requireUuid(req.params.id, "projectId");
+      const rows = await rowsOf(database, sql`
+        select id, company_id, client_id, campaign_id, name, version, document from ${sql.raw(T.projects)}
+        where id = ${id} and company_id = ${companyId} limit 1
+      `);
+      const project = rows[0];
+      if (!project) throw new SquadiaError(404, "Projeto 3D não encontrado.");
+      const document = asRecord(project.document);
+      const metadata = asRecord(document.metadata);
+      const three = asRecord(metadata.three);
+      const scene = asRecord(three.scene3d);
+      if (scene.schema !== "squadia.3d.scene.v1") throw new SquadiaError(400, "Projeto não é uma cena 3D Three.js (squadia.3d.scene.v1).");
+      const assets = await readThreeAssetsData(database, companyId, scene);
+      res.json({
+        projectId: id,
+        companyId,
+        name: String(project.name ?? scene.name ?? "Cena 3D"),
+        version: Number(project.version ?? 1),
+        clientId: project.client_id ?? null,
+        campaignId: project.campaign_id ?? null,
+        scene3d: scene,
+        assets: assets.assets,
+        warnings: assets.warnings,
+        runtimeVersion: asString(three.runtimeVersion) || null,
+        previewUrl: `/api/squadia/creative/three/projects/${id}/view/${companyId}/index.html`,
+        editorUrl: `/studio?project=${encodeURIComponent(id)}&tab=3d`,
+        runtimeUrl: "/three/squadia-three-runtime.min.js",
+      });
+    }, res);
+  });
+
+  router.get(/^\/creative\/three\/projects\/([0-9a-f-]{36})\/view\/([0-9a-f-]{36})\/(.+)$/i, async (req: Request, res: Response) => {
+    try {
+      if (!db) throw new SquadiaError(503, "Banco de dados indisponível.");
+      const params = req.params as unknown as Record<string, string>;
+      const projectId = params["0"] ?? "";
+      const companyId = params["1"] ?? "";
+      let rel = params["2"] ?? "";
+      try { rel = decodeURIComponent(rel); } catch { /* keep raw */ }
+      rel = rel.replace(/^\/+/, "");
+      if (!rel) rel = "index.html";
+      if (rel.includes("..") || rel.includes("\0")) throw new SquadiaError(400, "Caminho inválido.");
+      const securityHeaders: Record<string, string> = {
+        "Content-Security-Policy": THREE_PREVIEW_CSP,
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "Cache-Control": "private, no-store",
+      };
+      const sendHeaders = () => { for (const [k, v] of Object.entries(securityHeaders)) res.setHeader(k, v); };
+
+      if (rel === "assets/vendor/gsap.min.js") {
+        const gsapPath = await resolveHyperframesGsapPath();
+        if (!gsapPath) throw new SquadiaError(404, "GSAP local do componente HyperFrames não encontrado.");
+        sendHeaders();
+        res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+        res.send(await readFile(gsapPath, "utf8"));
+        return;
+      }
+      if (rel === THREE_RUNTIME_ASSET) {
+        const runtimePath = await resolveThreeRuntimePath();
+        if (!runtimePath) throw new SquadiaError(404, "Runtime local Three.js não encontrado. Execute o build do plugin e abra uma cena 3D no Studio.");
+        sendHeaders();
+        res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+        res.send(await readFile(runtimePath, "utf8"));
+        return;
+      }
+      if (rel.startsWith("assets/vendor/fonts/")) {
+        const file = path.basename(rel.slice("assets/vendor/fonts/".length));
+        if (!THREE_FONT_FILES.has(file)) throw new SquadiaError(404, "Fonte não permitida.");
+        const fontsDir = await resolveThreeFontsDir();
+        if (!fontsDir) throw new SquadiaError(404, "Fontes locais não encontradas.");
+        const fontPath = path.resolve(fontsDir, file);
+        if (!fontPath.startsWith(path.resolve(fontsDir) + path.sep)) throw new SquadiaError(400, "Caminho inválido.");
+        const info = await stat(fontPath).catch(() => null);
+        if (!info?.isFile()) throw new SquadiaError(404, "Fonte não encontrada.");
+        sendHeaders();
+        res.setHeader("Content-Type", "font/ttf");
+        res.send(await readFile(fontPath));
+        return;
+      }
+      if (rel.startsWith("assets/vendor/three/draco/") || rel.startsWith("assets/vendor/three/basis/")) {
+        const sub = rel.startsWith("assets/vendor/three/draco/") ? "draco" : "basis";
+        const file = path.basename(rel.slice(`assets/vendor/three/${sub}/`.length));
+        if (!/^[A-Za-z0-9._-]+$/.test(file) || !/\.(js|wasm)$/i.test(file)) throw new SquadiaError(404, "Decoder não permitido.");
+        const dir = await resolveThreeDecoderDir(sub);
+        if (!dir) throw new SquadiaError(404, "Decoder local não encontrado.");
+        const filePath = path.resolve(dir, file);
+        if (!filePath.startsWith(path.resolve(dir) + path.sep)) throw new SquadiaError(400, "Caminho inválido.");
+        const info = await stat(filePath).catch(() => null);
+        if (!info?.isFile()) throw new SquadiaError(404, "Decoder não encontrado.");
+        sendHeaders();
+        res.setHeader("Content-Type", file.endsWith(".wasm") ? "application/wasm" : "application/javascript; charset=utf-8");
+        res.send(await readFile(filePath));
+        return;
+      }
+      if (rel === "index.html") {
+        const rows = await rowsOf(db, sql`select id, company_id, document from ${sql.raw(T.projects)} where id = ${projectId} and company_id = ${companyId} limit 1`);
+        const project = rows[0];
+        if (!project) throw new SquadiaError(404, "Projeto 3D não encontrado.");
+        const document = asRecord(project.document);
+        const metadata = asRecord(document.metadata);
+        const three = asRecord(metadata.three);
+        const scene = asRecord(three.scene3d);
+        if (scene.schema !== "squadia.3d.scene.v1") throw new SquadiaError(400, "Projeto não é uma cena 3D Three.js.");
+        const template = asString(three.previewHtml);
+        if (!template) throw new SquadiaError(404, "Preview do projeto 3D ainda não foi gerado; abra a cena no Studio ou execute creative_3d_scene_preview.");
+        const { assets } = await readThreeAssetsData(db, companyId, scene);
+        let html = template;
+        if (html.includes("/*__SQUADIA_THREE_ASSETS_JSON__*/{}")) {
+          html = html.replace("/*__SQUADIA_THREE_ASSETS_JSON__*/{}", safeThreeJsonForScript(assets));
+        }
+        sendHeaders();
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
+        if (typeof req.query.token === "string" && req.query.token.trim()) {
+          res.setHeader("Set-Cookie", `squadia_session=${encodeURIComponent(req.query.token.trim())}; Path=/api/squadia; HttpOnly; SameSite=Strict`);
+        }
+        res.send(html);
+        return;
+      }
+      throw new SquadiaError(404, "Arquivo não encontrado no preview 3D.");
     } catch (err) {
       sendError(res, err);
     }

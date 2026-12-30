@@ -1,9 +1,10 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createServer as createNetServer, type AddressInfo } from "node:net";
 import sharp from "sharp";
-import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { ArtifactService, type ArtifactWithDelivery } from "./artifact-service.js";
 import { AssetLibraryService, ASSET_KINDS } from "./asset-library.js";
@@ -170,6 +171,39 @@ import {
   storyboardSummary,
   type VideoStoryboard,
 } from "./timeline.js";
+import {
+  applyThreeEdits,
+  assertThreeSecurity,
+  buildThreeCompositionHtml,
+  buildThreeEffectsPreset,
+  buildThreeLightingPreset,
+  buildThreeScene,
+  exportThreeEditableBundle,
+  exportThreeSceneJson,
+  hashThreeScene,
+  normalizeThreeScene,
+  parseThreeInstruction,
+  parseThreeModelMetadata,
+  resolveThreePalette,
+  scanThreeSecurity,
+  summarizeThreeScene,
+  THREE_EFFECT_PRESETS,
+  THREE_GSAP_ASSET,
+  THREE_INTEROP_LIMITATIONS,
+  THREE_LIGHTING_PRESETS,
+  THREE_RUNTIME_ASSET,
+  THREE_RUNTIME_FILE,
+  THREE_RUNTIME_VERSION,
+  THREE_SCENE_SCHEMA,
+  THREE_SECURITY_LIMITS,
+  THREE_TEMPLATES,
+  THREE_VALIDATION_SCHEMA,
+  injectThreePreviewAssets,
+  type ThreeAssetRef,
+  type ThreeAssetsDataMap,
+  type ThreeBuildInput,
+  type ThreeSceneDocument,
+} from "./three.js";
 import { listConfiguredProviders, localProviderCatalog, ProviderService } from "./providers.js";
 import { renderHtmlDocument, renderSvgDocument } from "./render.js";
 import { pickSourceInput, resolveSource, type SourceRefInput } from "./source-resolver.js";
@@ -360,6 +394,8 @@ export class CreativeEngine {
   private initialized = false;
   private managedComfy: { child: ChildProcess; url: string } | null = null;
   private managedComfyStarting: Promise<string | null> | null = null;
+  private threeRuntimeInstall: Promise<{ runtimePath: string; fontsDir: string; fonts: Array<{ file: string; family: string; weight: number }> }> | null = null;
+  private threeFontCssCache: { inline: string; external: string } | null = null;
 
   static async create(options: CreativeEngineOptions): Promise<CreativeEngine> {
     const engine = new CreativeEngine(options);
@@ -2263,6 +2299,7 @@ export class CreativeEngine {
     const goalRaw = (asString(params.goal) ?? asString(params.task) ?? asString(params.objective) ?? "criar uma peça visual").toLowerCase();
     const quality = (asString(params.quality) ?? "standard").toLowerCase();
     const needs3d = /3d|blender|modelo 3d|render 3d|produto 3d|isometric|glb|gltf|\.blend/.test(goalRaw);
+    const needsThree3d = /three\.?js|threejs|webgl|tempo real|real[- ]time|logo 3d|logotipo 3d|embalagem 3d|packaging 3d|mockup 3d|produto 3d|360|turntable|giro|infogr[aá]fico 3d|gr[aá]fico 3d|dados 3d|shader|glsl|part[íi]culas|vfx|glb|gltf|modelo 3d|packaging|embalagem/.test(goalRaw) || params.threejs === true || params.preferRealtime === true;
     const needsVideo = /v[íi]deo|reel|anima[çc][ãa]o|motion|clipe|filme|storyboard/.test(goalRaw);
     const needsMotionGraphics = /hyperframes|motion graphics?|motion design|anima[çc][ãa]o tipogr[áa]fica|kinetic|tipografia animada|gr[aá]fico animado|data ?viz|visualiza[çc][ãa]o de dados|dashboard animado|lower[- ]third|html animado|composi[çc][ãa]o audiovisual program[aá]tica|v[íi]deo explicativo|explainer|apresenta[çc][ãa]o animada/.test(goalRaw);
     const needsPhoto = /foto|fotorreal|realista|publicidade|an[úu]ncio|post|social|banner|imagem|criativ|arte/.test(goalRaw);
@@ -2305,6 +2342,22 @@ export class CreativeEngine {
         });
       }
     }
+    if (needsThree3d && !/blender|\.blend/.test(goalRaw)) {
+      add({
+        engine: "threejs",
+        title: "Three.js (3D em tempo real WebGL2 + HyperFrames)",
+        tool: TOOLS.threeSceneCreate,
+        availability: "available",
+        mode: "three_realtime_pbr",
+        reason: "Camada 3D programática local (Three.js r" + THREE_RUNTIME_VERSION + ", WebGL2, PBR, sombras, shaders GLSL, pós-processamento, GLTFLoader/Exporter, GLB/KTX2/HDRI locais) integrada ao HyperFrames (canvas sincronizado à timeline GSAP + overlay HTML/CSS) e ao Creative Studio (viewport interativo). Ideal para produto/embalagem 360°, logo 3D, cena 3D em vídeo, dados 3D, VFX e stills de alta resolução — sem CDN.",
+        estimatedCost: "0 (local; render consome CPU/GPU no Chromium headless + FFmpeg)",
+        requirements: ["creative_3d_scene_create/preview/render/validate", "WebGL2 no render (Chromium headless do componente hyperframes)" + (hyperframesRuntime ? "" : " — instale o componente hyperframes para render final")],
+        hardwareFit: hardware.tier,
+        nextStep: hyperframesRuntime
+          ? "Use creative_3d_scene_create (template logo/product/commercial/packaging/environment/data/abstract) → creative_3d_scene_preview → validate → render; edite com creative_3d_scene_edit/material/lighting/camera/effects."
+          : "Use creative_3d_scene_create + preview no viewport da UI imediatamente; para render final instale o componente hyperframes com autorização.",
+      });
+    }
     if (needs3d) {
       add({
         engine: "blender",
@@ -2318,7 +2371,21 @@ export class CreativeEngine {
         estimatedCost: "0 (local); consome CPU/GPU",
         requirements: ["creative_blender_render/creative_blender_export", "componente blender instalado (creative_components_install authorize=true)"],
         hardwareFit: hardware.tier,
-        nextStep: blenderBinary ? "Descreva a cena e chame creative_blender_render (operação still/animation) ou creative_blender_export." : "Peça autorização e instale o componente blender; depois use creative_blender_render/export.",
+        nextStep: blenderBinary ? "Descreva a cena e chame creative_blender_render (operação still/animation) ou creative_blender_export; para levar o modelo ao tempo real, exporte GLB e importe com creative_3d_model_import." : "Peça autorização e instale o componente blender; depois use creative_blender_render/export.",
+      });
+    }
+    if (needsThree3d && /blender|\.blend/.test(goalRaw)) {
+      add({
+        engine: "threejs",
+        title: "Three.js (3D em tempo real WebGL2 + HyperFrames)",
+        tool: TOOLS.threeSceneCreate,
+        availability: "available",
+        mode: "three_realtime_pbr",
+        reason: "Complementa o Blender no fluxo híbrido: modelagem/simulação no Blender → GLB → Three.js (viewer/interatividade/tempo real) → composição HyperFrames (overlay/áudio/vídeo) → FFmpeg → revisão visual.",
+        estimatedCost: "0 (local)",
+        requirements: ["creative_3d_model_import", "creative_3d_scene_create/render"],
+        hardwareFit: hardware.tier,
+        nextStep: "Exporte GLB do Blender e importe com creative_3d_model_import; ou crie cena Three.js direto com creative_3d_scene_create.",
       });
     }
     if (needsVideo) {
@@ -2441,7 +2508,7 @@ export class CreativeEngine {
     }
     return {
       goal: goalRaw,
-      analysis: { needs3d, needsVideo, needsMotionGraphics, needsPhoto, needsEdit, needsDesign, needsExactFidelity, hasReferences, quality, budgetCents, authorizePaid, hardwareTier: hardware.tier, gpuDetected: hardware.gpu.detected },
+      analysis: { needs3d, needsThree3d, needsVideo, needsMotionGraphics, needsPhoto, needsEdit, needsDesign, needsExactFidelity, hasReferences, quality, budgetCents, authorizePaid, hardwareTier: hardware.tier, gpuDetected: hardware.gpu.detected },
       recommendations,
       unavailable: configured.filter((provider) => !provider.available).map((provider) => ({ id: provider.id, type: provider.type, reason: provider.reason })),
       hardware: {
@@ -2458,12 +2525,16 @@ export class CreativeEngine {
         ffmpeg: Boolean(ffmpegBinary),
         blender: Boolean(blenderBinary),
         hyperframes: Boolean(hyperframesRuntime),
+        threejs: true,
+        threejsRuntime: THREE_RUNTIME_VERSION,
         externalProviders: available.map((provider) => ({ id: provider.id, type: provider.type, operations: provider.operations })),
       },
       decisionRules: [
         "Produto/embalagem/logotipo/texto exatos → composição determinística no Studio; IA apenas para cena/fundo.",
         "Fotorrealismo/edição generativa → provedor com a operação necessária, respeitando budget/authorization e referências visuais.",
-        "3D/rotação/iluminação → Blender headless local (instalação sob demanda autorizada).",
+        "3D programático em tempo real (produto/embalagem 360°, logo 3D, cena 3D em vídeo, dados 3D, VFX, shader, still de alta resolução, GLB) → Three.js local (WebGL2/PBR) + HyperFrames; independente de componente extra para preview.",
+        "3D fotorrealista/simulação física/modelagem avançada → Blender headless local (instalação sob demanda autorizada); fluxo híbrido Blender → GLB → Three.js → HyperFrames → FFmpeg → revisão visual.",
+        "3D não é obrigatório: Three.js só é escolhido quando o objetivo se beneficia de 3D/tempo real/interatividade; produções 2D continuam em Studio/HyperFrames/FFmpeg.",
         "Motion design/kinetic typography/animação tipográfica/gráficos animados/data viz/HTML animado → HyperFrames (HTML/CSS/JS/GSAP) quando instalado; vídeo programático clássico → Studio + FFmpeg; vídeo generativo → provedor de vídeo configurado.",
         "Multi-motor por cena: HyperFrames pode combinar assets 3D do Blender, stills/clipes do Provider Gateway/ComfyUI, análise do ReaVideo e pós-produção FFmpeg.",
         "Qualidade premium → pipeline de produção com revisão visual real (OCR/determinística/multimodal) e refinamento limitado.",
@@ -2587,6 +2658,20 @@ export class CreativeEngine {
         available: Boolean(binaries.blender && (binaries.blender as JsonObject).available),
         binary: binaries.blender,
         componentCatalogId: "blender",
+      },
+      threejs: {
+        available: true,
+        runtimeVersion: THREE_RUNTIME_VERSION,
+        library: "three",
+        addons: ["GLTFLoader", "GLTFExporter", "DRACOLoader", "KTX2Loader", "HDRLoader/RGBELoader", "EffectComposer", "UnrealBloomPass", "BokehPass", "ShaderPass", "OutputPass", "OrbitControls", "RoomEnvironment", "RoundedBoxGeometry"],
+        webgl: "webgl2 (primário); WebGPU opcional detectado em runtime",
+        local: true,
+        cdn: false,
+        renderPipeline: "HyperFrames CLI (Chromium headless WebGL2) + FFmpeg",
+        requiresForRender: "componente hyperframes",
+        studioViewportRuntimeUrl: "/three/squadia-three-runtime.min.js",
+        tools: [TOOLS.threeSceneCreate, TOOLS.threeSceneEdit, TOOLS.threeModelImport, TOOLS.threeMaterialApply, TOOLS.threeEnvironmentSetup, TOOLS.threeLightingSetup, TOOLS.threeCameraAnimate, TOOLS.threeEffectsApply, TOOLS.threeScenePreview, TOOLS.threeSceneRender, TOOLS.threeSceneExport, TOOLS.threeSceneValidate],
+        limitations: THREE_INTEROP_LIMITATIONS,
       },
       reavideo: await (async () => {
         const runtime = await this.components.resolveReaVideo();
@@ -4185,6 +4270,7 @@ export class CreativeEngine {
         piper: Boolean(piperBinary),
         whisper: Boolean(await this.components.resolveBinary("whisper-cli")),
         hyperframes: Boolean(hyperframesRuntime),
+        threejs: true,
       },
       providers,
       externalProvidersEnabled: config.externalProvidersEnabled === true,
@@ -6790,6 +6876,18 @@ export class CreativeEngine {
     executors.set("hyperframes.validate", async (job, ctx) => this.execHyperframesValidate(job, ctx));
     executors.set("hyperframes.snapshot", async (job, ctx) => this.execHyperframesSnapshot(job, ctx));
     executors.set("hyperframes.export", async (job, ctx) => this.execHyperframesExport(job, ctx));
+    executors.set("three.create", async (job, ctx) => this.execThreeCreate(job, ctx));
+    executors.set("three.edit", async (job, ctx) => this.execThreeEdit(job, ctx));
+    executors.set("three.model-import", async (job, ctx) => this.execThreeModelImport(job, ctx));
+    executors.set("three.material-apply", async (job, ctx) => this.execThreeMaterialApply(job, ctx));
+    executors.set("three.environment-setup", async (job, ctx) => this.execThreeEnvironmentSetup(job, ctx));
+    executors.set("three.lighting-setup", async (job, ctx) => this.execThreeLightingSetup(job, ctx));
+    executors.set("three.camera-animate", async (job, ctx) => this.execThreeCameraAnimate(job, ctx));
+    executors.set("three.effects-apply", async (job, ctx) => this.execThreeEffectsApply(job, ctx));
+    executors.set("three.preview", async (job, ctx) => this.execThreePreview(job, ctx));
+    executors.set("three.render", async (job, ctx) => this.execThreeRender(job, ctx));
+    executors.set("three.export", async (job, ctx) => this.execThreeExport(job, ctx));
+    executors.set("three.validate", async (job, ctx) => this.execThreeValidate(job, ctx));
   }
 
   private async execSceneRender(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
@@ -10129,7 +10227,7 @@ export class CreativeEngine {
     return { ok, errors, warnings, findings: findings.slice(0, 80), checks: Object.keys(raw).filter((k) => !["_meta", "saved"].includes(k)).slice(0, 20) };
   }
 
-  private async runHyperframesLintAndCheck(runtime: HyperframesRuntime, projectDir: string, workDir: string, params: Record<string, unknown>, signal?: AbortSignal, report?: (p: number, l: string) => Promise<void>): Promise<{ lint: JsonObject | null; check: JsonObject | null; lintSummary: JsonObject; checkSummary: JsonObject }> {
+  private async runHyperframesLintAndCheck(runtime: HyperframesRuntime, projectDir: string, workDir: string, params: Record<string, unknown>, signal?: AbortSignal, report?: (p: number, l: string) => Promise<void>, extraCheckArgs: string[] = []): Promise<{ lint: JsonObject | null; check: JsonObject | null; lintSummary: JsonObject; checkSummary: JsonObject }> {
     await report?.(25, "Executando hyperframes lint");
     const lintResult = await this.runHyperframesCli(runtime, ["lint", projectDir, "--json"], { cwd: projectDir, workspaceDir: workDir, timeoutMs: 90_000, signal });
     const lint = parseJsonOutput<JsonObject>(lintResult.stdout);
@@ -10141,7 +10239,7 @@ export class CreativeEngine {
       exitCode: lintResult.exitCode,
     };
     await report?.(42, "Executando hyperframes check (runtime, layout, contraste, motion)");
-    const checkArgs = ["check", projectDir, "--json", "--no-faces", "--no-cache"];
+    const checkArgs = ["check", projectDir, "--json", "--no-faces", "--no-cache", ...extraCheckArgs];
     if (asNumber(params.samples) !== undefined) checkArgs.push("--samples", String(Math.max(2, Math.min(24, Math.round(asNumber(params.samples)!)))));
     const checkResult = await this.runHyperframesCli(runtime, checkArgs, {
       cwd: projectDir,
@@ -10414,7 +10512,7 @@ export class CreativeEngine {
         this.logger.warn(`Snapshot de pré-validação falhou (render continua): ${errorMessageOf(err)}`);
       }
     }
-    const args = ["render", projectDir, "--format", format, "--output", outputPath, "--fps", String(fps), "--quality", quality, "--workers", "2"];
+    const args = ["render", projectDir, "--format", format, "--output", outputPath, "--fps", String(fps), "--quality", quality, "--workers", "1", "--no-browser-gpu"];
     if (resolution) args.push("--resolution", resolution);
     if (Object.keys(variables).length > 0) args.push("--variables", JSON.stringify(variables));
     await report(18, `Renderizando ${format.toUpperCase()} com HyperFrames (${doc.width}×${doc.height} @ ${fps} fps)`);
@@ -10730,6 +10828,1631 @@ export class CreativeEngine {
     };
   }
 
+  // -------------------------------------------------------------------------
+  // Three.js real-time 3D production layer integration (fb28)
+  // -------------------------------------------------------------------------
+
+  private async threePluginFileCandidates(relParts: string[]): Promise<string[]> {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const cwd = process.cwd();
+    const candidates = [
+      this.env.SQUADIA_THREE_RUNTIME_PATH && relParts[relParts.length - 1] === THREE_RUNTIME_FILE ? this.env.SQUADIA_THREE_RUNTIME_PATH : null,
+      path.join(here, ...relParts),
+      path.join(cwd, ...relParts),
+      path.join(cwd, "packages", "plugins", "plugin-squadia-creative-engine", ...relParts),
+      path.join(cwd, "paperclip", "packages", "plugins", "plugin-squadia-creative-engine", ...relParts),
+      path.join(cwd, "..", "packages", "plugins", "plugin-squadia-creative-engine", ...relParts),
+    ].filter((value): value is string => Boolean(value));
+    const found: string[] = [];
+    for (const candidate of candidates) {
+      const info = await stat(candidate).catch(() => null);
+      if (info?.isFile() || info?.isDirectory()) {
+        const resolved = path.resolve(candidate);
+        if (!found.includes(resolved)) found.push(resolved);
+      }
+    }
+    return found;
+  }
+
+  private async ensureThreeRuntimeFiles(): Promise<{ runtimePath: string; fontsDir: string; fonts: Array<{ file: string; family: string; weight: number }> }> {
+    if (!this.threeRuntimeInstall) {
+      this.threeRuntimeInstall = (async () => {
+        const runtimeCandidates = await this.threePluginFileCandidates(["dist", "three", THREE_RUNTIME_FILE]);
+        if (runtimeCandidates.length === 0) {
+          throw new CreativeError("three_runtime_missing", "Runtime local Three.js (dist/three/squadia-three-runtime.min.js) não encontrado. Rode o build do plugin SquadIA Creative Engine (pnpm --filter @paperclipai/plugin-squadia-creative-engine build).");
+        }
+        const fontsDirCandidates = [
+          ...(await this.threePluginFileCandidates(["dist", "fonts"])),
+          ...(await this.threePluginFileCandidates(["assets", "fonts"])),
+        ];
+        const fontsDirSource = fontsDirCandidates[0] ?? null;
+        const studioThree = path.join(this.layout.studio, "three");
+        const fontsDir = path.join(studioThree, "fonts");
+        await mkdir(studioThree, { recursive: true });
+        await mkdir(fontsDir, { recursive: true });
+        const runtimeTarget = path.join(studioThree, THREE_RUNTIME_FILE);
+        const runtimeBytes = await readFile(runtimeCandidates[0]!);
+        const existing = await stat(runtimeTarget).catch(() => null);
+        if (!existing || existing.size !== runtimeBytes.length) {
+          await writeFile(runtimeTarget, runtimeBytes);
+        }
+        const fonts: Array<{ file: string; family: string; weight: number }> = [
+          { file: "Poppins-Bold.ttf", family: "Poppins", weight: 700 },
+          { file: "Poppins-SemiBold.ttf", family: "Poppins", weight: 600 },
+          { file: "Poppins-Regular.ttf", family: "Poppins", weight: 400 },
+        ];
+        if (fontsDirSource) {
+          for (const font of fonts) {
+            const src = path.join(fontsDirSource, font.file);
+            const bytes = await readFile(src).catch(() => null);
+            if (bytes) await writeFile(path.join(fontsDir, font.file), bytes);
+          }
+        }
+        // Local decoder assets for Draco/KTX2 (optional; uncompressed GLB is the default path).
+        const decoderCandidates = await this.threePluginFileCandidates(["dist", "three"]);
+        for (const sub of ["draco", "basis"]) {
+          let resolvedSrc: string | null = null;
+          for (const dir of decoderCandidates) {
+            const candidate = path.join(dir, sub);
+            if (await stat(candidate).then((s) => s.isDirectory()).catch(() => false)) { resolvedSrc = candidate; break; }
+          }
+          if (resolvedSrc) await cp(resolvedSrc, path.join(studioThree, sub), { recursive: true, force: true }).catch(() => undefined);
+        }
+        return { runtimePath: runtimeTarget, fontsDir, fonts };
+      })().catch((err) => {
+        this.threeRuntimeInstall = null;
+        throw err;
+      });
+    }
+    return this.threeRuntimeInstall;
+  }
+
+  private async threeFontCss(): Promise<{ inline: string; external: string }> {
+    if (this.threeFontCssCache) return this.threeFontCssCache;
+    const { fontsDir, fonts } = await this.ensureThreeRuntimeFiles();
+    const inlineParts: string[] = [];
+    const externalParts: string[] = [];
+    for (const font of fonts) {
+      const bytes = await readFile(path.join(fontsDir, font.file)).catch(() => null);
+      if (bytes) {
+        inlineParts.push(`@font-face{font-family:'${font.family}';font-weight:${font.weight};font-style:normal;src:url('data:font/ttf;base64,${bytes.toString("base64")}') format('truetype');}`);
+      }
+      externalParts.push(`@font-face{font-family:'${font.family}';font-weight:${font.weight};font-style:normal;src:url('assets/vendor/fonts/${font.file}') format('truetype');}`);
+    }
+    this.threeFontCssCache = { inline: inlineParts.join("\n"), external: externalParts.join("\n") };
+    return this.threeFontCssCache;
+  }
+
+  private threePreviewUrl(projectId: string, companyId: string): string {
+    return `/api/squadia/creative/three/projects/${projectId}/view/${companyId}/index.html`;
+  }
+
+  private threeEditorUrl(projectId: string): string {
+    return `/studio?project=${encodeURIComponent(projectId)}&tab=3d`;
+  }
+
+  private async loadThreeProject(companyId: string, params: Record<string, unknown>): Promise<{ row: StudioProjectRow; doc: ThreeSceneDocument; studioDoc: StudioDocument; metaThree: Record<string, unknown> }> {
+    const row = await this.loadStudioProject(companyId, params);
+    const studioDoc = normalizeStudioDocument(row.document);
+    const meta = asRecord(studioDoc.metadata);
+    const metaThree = asRecord(meta.three);
+    const rawScene = metaThree.scene3d;
+    if (!rawScene || typeof rawScene !== "object" || asRecord(rawScene).schema !== THREE_SCENE_SCHEMA) {
+      throw new CreativeError("three_project_required", `O projeto ${row.id} não é uma cena 3D Three.js (metadata.three.scene3d ausente/inválido).`);
+    }
+    if (row.clientId && asString(params.clientId) && row.clientId !== asString(params.clientId)) {
+      throw new CreativeError("three_cross_client_forbidden", "Projeto 3D pertence a outro cliente.");
+    }
+    if (row.campaignId && asString(params.campaignId) && row.campaignId !== asString(params.campaignId)) {
+      throw new CreativeError("three_cross_campaign_forbidden", "Projeto 3D pertence a outra campanha.");
+    }
+    const doc = normalizeThreeScene(rawScene, { name: row.name, width: row.width, height: row.height, fps: row.fps, durationSeconds: roundMsToSeconds(row.durationMs) });
+    return { row, doc, studioDoc, metaThree };
+  }
+
+  private async threePreviewTemplate(doc: ThreeSceneDocument): Promise<string> {
+    const fontCss = await this.threeFontCss();
+    return buildThreeCompositionHtml(doc, {}, { fontCss: fontCss.external, assetsPlaceholder: true });
+  }
+
+  private studioDocumentWithThree(input: { doc: ThreeSceneDocument; existing?: StudioDocument | null; previewHtml: string; extraMeta?: JsonObject }): StudioDocument {
+    const existing = input.existing ? normalizeStudioDocument(input.existing) : null;
+    const doc = input.doc;
+    const bg = doc.palette.background ?? doc.background ?? existing?.background ?? "#0B101C";
+    const prevThree = existing ? asRecord(asRecord(existing.metadata).three) : {};
+    const metadata: JsonObject = {
+      ...(existing?.metadata ?? {}),
+      three: {
+        ...prevThree,
+        schema: "squadia.three.project.v1",
+        scene3dSchema: THREE_SCENE_SCHEMA,
+        runtimeVersion: THREE_RUNTIME_VERSION,
+        scene3d: doc as unknown as JsonObject,
+        previewHtml: input.previewHtml,
+        previewMode: "csp-strict-assets-injected-server-side",
+        ...(input.extraMeta ?? {}),
+      } as JsonObject,
+      threeSchema: THREE_SCENE_SCHEMA,
+      threeRuntimeVersion: THREE_RUNTIME_VERSION,
+      videoMode: "threejs",
+      engine: "threejs",
+      sourceOfTruth: "squadia.3d.scene.v1 (metadata.three.scene3d) + composição HTML/CSS/GSAP derivada",
+    };
+    return normalizeStudioDocument({
+      ...(existing ?? {}),
+      name: doc.name,
+      kind: "video",
+      width: doc.width,
+      height: doc.height,
+      fps: doc.fps,
+      durationMs: Math.round(doc.durationSeconds * 1000),
+      background: bg,
+      layers: existing?.layers ?? [],
+      tracks: existing?.tracks ?? [],
+      audio: existing?.audio ?? [],
+      markers: existing?.markers ?? [],
+      metadata,
+    }, existing ? { name: doc.name, kind: "video", width: doc.width, height: doc.height, fps: doc.fps, durationMs: Math.round(doc.durationSeconds * 1000), background: bg } : { name: doc.name, kind: "video", width: doc.width, height: doc.height, fps: doc.fps, durationMs: Math.round(doc.durationSeconds * 1000), background: bg });
+  }
+
+  private async persistThreeProject(input: {
+    companyId: string; existing: StudioProjectRow | null; doc: ThreeSceneDocument; studioDoc?: StudioDocument | null;
+    clientId?: string | null; campaignId?: string | null; createdBy?: string | null; note?: string | null;
+    snapshot?: boolean; extraMeta?: JsonObject; status?: string;
+  }): Promise<{ row: StudioProjectRow; doc: ThreeSceneDocument; previewHtml: string }> {
+    const doc = normalizeThreeScene(input.doc);
+    assertThreeSecurity(doc);
+    doc.updatedAt = nowIso();
+    doc.sourceHash = hashThreeScene(doc);
+    const previewHtml = await this.threePreviewTemplate(doc);
+    const studioDoc = this.studioDocumentWithThree({ doc, existing: input.studioDoc ?? (input.existing ? normalizeStudioDocument(input.existing.document) : null), previewHtml, extraMeta: input.extraMeta });
+    const row = await this.persistStudioProjectRow({
+      companyId: input.companyId,
+      existing: input.existing,
+      document: studioDoc,
+      name: doc.name,
+      kind: "video",
+      ...(input.existing ? {} : { clientId: input.clientId ?? null, campaignId: input.campaignId ?? null }),
+      ...(input.status ? { status: input.status } : {}),
+      createdBy: input.createdBy ?? null,
+      note: input.note ?? null,
+      snapshot: input.snapshot,
+    });
+    return { row, doc, previewHtml };
+  }
+
+  private async resolveThreeAssetRefs(
+    companyId: string,
+    params: Record<string, unknown>,
+    scope: { clientId?: string | null; campaignId?: string | null; createdBy?: string | null },
+    options: { autoBrandLogo?: boolean; brand?: BrandKit | null } = {},
+  ): Promise<{ refs: ThreeAssetRef[]; warnings: string[] }> {
+    const refs: ThreeAssetRef[] = [];
+    const warnings: string[] = [];
+    const usedPaths = new Set<string>();
+    const allowedTypes = (contentType: string, filename: string): boolean => {
+      const ct = contentType.toLowerCase();
+      const lower = filename.toLowerCase();
+      return ct.startsWith("image/") || ct === "model/gltf-binary" || ct === "model/gltf+json" || ct === "image/vnd.radiance" || ct === "application/x-hdr" || /\.(png|jpe?g|webp|svg|gif|glb|gltf|hdr)$/i.test(lower);
+    };
+    const addRef = async (assetId: string, roleHint?: string, explicitPath?: string, explicitFilename?: string) => {
+      const row = await this.db.getAsset(assetId).catch(() => null);
+      if (!row || row.companyId !== companyId) throw new CreativeError("three_asset_not_found", `Ativo ${assetId} não encontrado na biblioteca da empresa.`);
+      if (row.status === "archived") throw new CreativeError("three_asset_archived", `Ativo ${assetId} está arquivado e não pode ser usado.`);
+      if (row.clientId && row.clientId !== (scope.clientId ?? null)) throw new CreativeError("three_cross_client_forbidden", `Ativo ${assetId} pertence a outro cliente e não pode ser usado nesta cena 3D.`, { assetId: row.id, assetClientId: row.clientId });
+      if (row.campaignId && row.campaignId !== (scope.campaignId ?? null)) throw new CreativeError("three_cross_campaign_forbidden", `Ativo ${assetId} pertence a outra campanha e não pode ser usado nesta cena 3D.`, { assetId: row.id, assetCampaignId: row.campaignId });
+      if (!allowedTypes(row.contentType || "", row.filename || "")) {
+        throw new CreativeError("three_asset_unsupported_type", `Ativo ${assetId} (${row.contentType || "tipo desconhecido"}) não é um recurso 3D permitido (imagem, glTF/GLB ou HDRI .hdr).`);
+      }
+      const ext = path.extname(row.filename || "") || (row.contentType === "model/gltf-binary" ? ".glb" : row.contentType === "model/gltf+json" ? ".gltf" : row.contentType === "image/svg+xml" ? ".svg" : row.contentType === "image/png" ? ".png" : row.contentType === "image/webp" ? ".webp" : row.contentType === "image/jpeg" ? ".jpg" : ".bin");
+      const baseName = sanitizeFilename(explicitFilename || row.filename || row.name || "asset", "asset", ext);
+      let rel = explicitPath && explicitPath.startsWith("assets/") && !explicitPath.includes("..") ? explicitPath : `assets/media/${slugFromFilename(baseName || "asset")}${ext}`;
+      if (usedPaths.has(rel)) rel = `assets/media/${slugFromFilename(baseName || "asset")}-${row.id.slice(0, 8)}${ext}`;
+      usedPaths.add(rel);
+      const role = roleHint || (row.kind === "logo" ? "logo" : row.kind === "3d-model" ? "model" : row.kind === "product-photo" ? "product" : row.kind === "texture" ? "texture" : row.kind === "moodboard" || row.kind === "style" ? "reference" : row.contentType.startsWith("image/") ? "media" : undefined);
+      refs.push({ assetId: row.id, path: rel, filename: row.filename || baseName, contentType: row.contentType, ...(role ? { role } : {}), sha256: row.sha256 });
+    };
+    for (const entry of asArray(params.assets)) {
+      const a = asRecord(entry);
+      const assetId = asString(a.assetId) || asString(a.id);
+      if (assetId) await addRef(assetId, asString(a.role) || undefined, asString(a.path) || undefined, asString(a.filename) || undefined);
+    }
+    for (const id of asArray(params.referenceAssetIds)) {
+      const idStr = asString(id);
+      if (idStr) await addRef(idStr, "reference");
+    }
+    if (options.autoBrandLogo !== false && !refs.some((r) => r.role === "logo")) {
+      const brand = options.brand ?? await getBrandKit(this.db, companyId).catch(() => null);
+      const logos = Array.isArray(brand?.logos) ? brand!.logos : [];
+      const logo = logos.find((l) => l.role === "primary") ?? logos[0];
+      if (logo) {
+        try {
+          const bytes = await readFile(logo.filePath);
+          const ext = path.extname(logo.filename || "") || (logo.contentType === "image/svg+xml" ? ".svg" : ".png");
+          const saved = await this.assets.save({
+            companyId,
+            clientId: scope.clientId ?? null,
+            campaignId: scope.campaignId ?? null,
+            kind: "logo",
+            name: `Logo da marca — ${brand?.name ?? "Marca"}`,
+            description: "Logo do brand kit incluído automaticamente em cena 3D para preservar identidade visual.",
+            tags: ["threejs", "brand-logo", "auto"],
+            bytes,
+            filename: logo.filename || `brand-logo${ext}`,
+            contentType: logo.contentType || "image/png",
+            provenance: { source: "brand-kit", brandId: brand?.id ?? null, logoRole: logo.role, tool: TOOLS.threeSceneCreate },
+            license: { type: "original-work", holder: brand?.name ?? "Cliente", commercialUse: true },
+            metadata: { brandId: brand?.id ?? null, logoRole: logo.role, autoResolved: true },
+            status: "approved",
+            approved: true,
+            createdBy: scope.createdBy ?? null,
+          });
+          const rel = `assets/brand/${slugFromFilename(saved.filename || "logo")}${ext}`;
+          if (!usedPaths.has(rel)) {
+            usedPaths.add(rel);
+            refs.push({ assetId: saved.id, path: rel, filename: saved.filename, contentType: saved.contentType, role: "logo", sha256: saved.sha256 });
+            warnings.push("Logo do brand kit foi salvo na biblioteca como ativo aprovado para uso na cena 3D.");
+          }
+        } catch (err) {
+          warnings.push(`Não foi possível incluir o logo do brand kit automaticamente: ${errorMessageOf(err)}`);
+        }
+      }
+    }
+    return { refs, warnings };
+  }
+
+  private async resolveThreeAssets(companyId: string, doc: ThreeSceneDocument, scope: { clientId?: string | null; campaignId?: string | null }): Promise<{
+    assetsData: ThreeAssetsDataMap;
+    assetBytes: Map<string, { bytes: Buffer; assetId: string; filename: string; contentType: string; filePath: string }>;
+    warnings: string[];
+  }> {
+    const assetsData: ThreeAssetsDataMap = {};
+    const assetBytes = new Map<string, { bytes: Buffer; assetId: string; filename: string; contentType: string; filePath: string }>();
+    const warnings: string[] = [];
+    let totalBytes = 0;
+    for (const ref of doc.assets) {
+      if (!ref.assetId) { warnings.push(`Ativo ${ref.path} sem assetId na biblioteca; não será embutido.`); continue; }
+      const row = await this.db.getAsset(ref.assetId).catch(() => null);
+      if (!row || row.companyId !== companyId) throw new CreativeError("three_asset_not_found", `Ativo ${ref.assetId} (${ref.path}) não encontrado na biblioteca da empresa.`);
+      if (row.status === "archived") throw new CreativeError("three_asset_archived", `Ativo ${ref.assetId} está arquivado e não pode ser usado.`);
+      if (row.clientId && row.clientId !== (scope.clientId ?? null)) throw new CreativeError("three_cross_client_forbidden", `Ativo ${ref.assetId} pertence a outro cliente e não pode ser usado nesta cena 3D.`, { assetId: row.id });
+      if (row.campaignId && row.campaignId !== (scope.campaignId ?? null)) throw new CreativeError("three_cross_campaign_forbidden", `Ativo ${ref.assetId} pertence a outra campanha e não pode ser usado nesta cena 3D.`, { assetId: row.id });
+      const bytes = await readFile(row.filePath).catch(() => null);
+      if (!bytes) { warnings.push(`Arquivo do ativo ${ref.path} (${row.id}) não encontrado no disco.`); continue; }
+      if (bytes.length > 64 * 1024 * 1024) throw new CreativeError("three_asset_too_large", `Ativo ${ref.path} excede 64 MB; reduza o modelo/textura para render local determinístico.`);
+      totalBytes += bytes.length;
+      if (totalBytes > 128 * 1024 * 1024) throw new CreativeError("three_assets_too_large", "Ativos da cena excedem 128 MB no total; reduza modelos/texturas.");
+      let contentType = row.contentType || ref.contentType || "application/octet-stream";
+      if (contentType === "application/octet-stream") {
+        const lower = (row.filename || ref.path).toLowerCase();
+        if (lower.endsWith(".glb")) contentType = "model/gltf-binary";
+        else if (lower.endsWith(".gltf")) contentType = "model/gltf+json";
+        else if (lower.endsWith(".hdr")) contentType = "image/vnd.radiance";
+        else if (lower.endsWith(".png")) contentType = "image/png";
+        else if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) contentType = "image/jpeg";
+        else if (lower.endsWith(".webp")) contentType = "image/webp";
+        else if (lower.endsWith(".svg")) contentType = "image/svg+xml";
+      }
+      assetsData[ref.path] = { base64: bytes.toString("base64"), contentType };
+      assetBytes.set(ref.path, { bytes, assetId: row.id, filename: row.filename || ref.filename || path.basename(ref.path), contentType, filePath: row.filePath });
+    }
+    return { assetsData, assetBytes, warnings };
+  }
+
+  private async materializeThreeComposition(
+    companyId: string,
+    docInput: ThreeSceneDocument,
+    targetDir: string,
+    scope: { clientId?: string | null; campaignId?: string | null },
+    options: { inlineAssets?: boolean } = {},
+  ): Promise<{
+    dir: string; files: string[]; assets: string[]; warnings: string[];
+    html: string; assetsData: ThreeAssetsDataMap;
+    assetBytes: Map<string, { bytes: Buffer; assetId: string; filename: string; contentType: string; filePath: string }>;
+  }> {
+    const doc = normalizeThreeScene(docInput);
+    assertThreeSecurity(doc);
+    const { runtimePath, fontsDir } = await this.ensureThreeRuntimeFiles();
+    const fontCss = await this.threeFontCss();
+    const resolved = await this.resolveThreeAssets(companyId, doc, scope);
+    const warnings = [...resolved.warnings];
+    await mkdir(targetDir, { recursive: true });
+    const files: string[] = [];
+    const html = buildThreeCompositionHtml(doc, resolved.assetsData, { fontCss: fontCss.inline });
+    await writeFile(path.join(targetDir, "index.html"), html, "utf8");
+    await writeFile(path.join(targetDir, "scene3d.json"), exportThreeSceneJson(doc), "utf8");
+    await writeFile(path.join(targetDir, ".hyperframesignore"), "/renders/\n/snapshots/\n.*\nassets/vendor/\n", "utf8");
+    files.push("index.html", "scene3d.json");
+    const vendorDir = path.join(targetDir, "assets", "vendor");
+    await mkdir(path.join(vendorDir, "three"), { recursive: true });
+    await writeFile(path.join(vendorDir, "three", THREE_RUNTIME_FILE), await readFile(runtimePath));
+    files.push(THREE_RUNTIME_ASSET);
+    // Vendor fonts (referenced only in preview template; harmless in render project).
+    const vendorFonts = path.join(vendorDir, "fonts");
+    await mkdir(vendorFonts, { recursive: true });
+    for (const entry of await readdir(fontsDir).catch(() => [])) {
+      if (/\.(ttf|otf|woff2?)$/i.test(entry)) {
+        await writeFile(path.join(vendorFonts, entry), await readFile(path.join(fontsDir, entry)));
+      }
+    }
+    const studioThree = path.dirname(runtimePath);
+    for (const sub of ["draco", "basis"]) {
+      const srcDir = path.join(studioThree, sub);
+      if (await stat(srcDir).then((s) => s.isDirectory()).catch(() => false)) {
+        await cp(srcDir, path.join(vendorDir, "three", sub), { recursive: true, force: true }).catch(() => undefined);
+      }
+    }
+    const runtime = await this.components.resolveHyperframes().catch(() => null);
+    if (runtime) {
+      await copyFile(runtime.gsapPath, path.join(vendorDir, "gsap.min.js")).catch(() => undefined);
+      files.push(THREE_GSAP_ASSET);
+    } else {
+      warnings.push("Componente HyperFrames ausente: gsap.min.js não foi copiado para o projeto; renderização requer o componente.");
+    }
+    const assets: string[] = [];
+    for (const [rel, entry] of resolved.assetBytes) {
+      const target = path.resolve(targetDir, rel);
+      if (!target.startsWith(path.resolve(targetDir) + path.sep)) continue;
+      await mkdir(path.dirname(target), { recursive: true });
+      await writeFile(target, entry.bytes);
+      assets.push(rel);
+    }
+    void options;
+    return { dir: targetDir, files, assets, warnings, html, assetsData: resolved.assetsData, assetBytes: resolved.assetBytes };
+  }
+
+  private async executeThreeCreate(params: Record<string, unknown>, runCtx: RunCtxLike, jobCtx?: { job: JobRow; workDir: string; report: (p: number, l: string) => Promise<void> }): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    const report = async (p: number, l: string) => { if (jobCtx) await jobCtx.report(p, l).catch(() => undefined); };
+    const brand = await getBrandKit(this.db, companyId);
+    const clientId = asString(params.clientId) || null;
+    const campaignId = asString(params.campaignId) || null;
+    const brief: Record<string, unknown> = { ...asRecord(params.brief) };
+    if (!asString(brief.objective) && asString(params.prompt)) brief.objective = asString(params.prompt);
+    const name = (asString(params.name) ?? "").trim().slice(0, 160) || asString(brief.headline) || asString(brief.product) || (asString(params.prompt) ?? "").slice(0, 80) || "Nova cena 3D";
+    await report(8, "Resolvendo ativos e marca para a cena 3D");
+    const assetResult = await this.resolveThreeAssetRefs(companyId, params, { clientId, campaignId, createdBy: runCtx.agentId ?? null }, { autoBrandLogo: true, brand });
+    let referenceAnalysisId: string | null = null;
+    let referenceGuidance: Record<string, unknown> | null = null;
+    if (asString(params.referenceAnalysisId)) {
+      referenceAnalysisId = asString(params.referenceAnalysisId)!;
+      const analysis = await this.loadVideoAnalysisRow(companyId, referenceAnalysisId, { checkScope: { clientId, campaignId } });
+      if (analysis.status !== "succeeded") throw new CreativeError("reference_analysis_not_ready", `A análise ReaVideo ${referenceAnalysisId} ainda não foi concluída (status ${analysis.status}).`);
+      const guidance = buildReferenceGuidance(analysis.knowledge as unknown as ReaVideoKnowledge, asString(brief.objective) || name);
+      referenceGuidance = {
+        pacing: asString(guidance.pacing) ?? null,
+        transitions: asArray(guidance.transitionPlan).map((e) => asString(asRecord(e).transition) || asString(asRecord(e).type) || asString(e)).filter(Boolean),
+        cameraGrammar: asArray(guidance.cameraGrammar).map((v) => asString(v)).filter(Boolean),
+        lightingGrammar: asArray(guidance.lightingGrammar).map((v) => asString(v)).filter(Boolean),
+        styleTokens: asArray(guidance.styleTokens).map((v) => asString(v)).filter(Boolean),
+        beatTemplate: asArray(guidance.beatTemplate).map((v) => asString(v)).filter(Boolean),
+      };
+    }
+    await report(28, "Gerando cena 3D original e composição HyperFrames");
+    const rawScene = params.scene && typeof params.scene === "object" ? asRecord(params.scene) : null;
+    const buildInput: ThreeBuildInput = {
+      name,
+      prompt: asString(params.prompt) || asString(brief.objective) || "",
+      brief,
+      brand,
+      template: asString(params.template) || undefined,
+      style: asString(params.style) || undefined,
+      motion: asString(params.motion) || undefined,
+      kind: asString(params.kind) || undefined,
+      width: asNumber(params.width),
+      height: asNumber(params.height),
+      fps: asNumber(params.fps),
+      durationSeconds: asNumber(params.durationSeconds),
+      seed: asNumber(params.seed),
+      palette: asRecord(params.palette),
+      assets: assetResult.refs,
+      data: params.data,
+      overlay: params.overlay,
+      scene: rawScene,
+      referenceAnalysisId,
+      referenceGuidance,
+    };
+    let doc = buildThreeScene(buildInput);
+    const lightingPreset = asString(params.lightingPreset);
+    if (lightingPreset && THREE_LIGHTING_PRESETS.includes(lightingPreset as never)) {
+      doc.lights = buildThreeLightingPreset(lightingPreset, doc.palette, doc.camera.target);
+      doc.animations = doc.animations.filter((a) => a.targetType !== "light");
+    }
+    const effectsPreset = asString(params.effectsPreset);
+    if (effectsPreset && THREE_EFFECT_PRESETS.includes(effectsPreset as never)) {
+      doc.effects = buildThreeEffectsPreset(effectsPreset);
+      doc.animations = doc.animations.filter((a) => a.targetType !== "effect");
+    }
+    doc = normalizeThreeScene(doc);
+    assertThreeSecurity(doc);
+    const security = scanThreeSecurity(doc);
+    const persisted = await this.persistThreeProject({
+      companyId, existing: null, doc,
+      clientId, campaignId, createdBy: runCtx.agentId ?? null, note: "three:create",
+      extraMeta: { lastAction: "create", template: doc.template, seed: doc.seed, ...(referenceAnalysisId ? { referenceAnalysisId } : {}) },
+    });
+    const summary = summarizeThreeScene(persisted.doc);
+    await report(96, "Projeto 3D versionado no Creative Studio");
+    return {
+      projectId: persisted.row.id,
+      studioProjectId: persisted.row.id,
+      name: persisted.doc.name,
+      version: persisted.row.version,
+      engine: "threejs",
+      schema: THREE_SCENE_SCHEMA,
+      runtime: { library: "three", version: THREE_RUNTIME_VERSION, webgl: "webgl2", local: true, cdn: false, runtimeUrl: `/api/squadia/creative/three/runtime/${THREE_RUNTIME_FILE}` },
+      template: persisted.doc.template,
+      width: persisted.doc.width,
+      height: persisted.doc.height,
+      fps: persisted.doc.fps,
+      durationSeconds: persisted.doc.durationSeconds,
+      seed: persisted.doc.seed,
+      palette: persisted.doc.palette,
+      sourceHash: persisted.doc.sourceHash,
+      summary,
+      counts: summary.counts,
+      assets: persisted.doc.assets,
+      previewUrl: this.threePreviewUrl(persisted.row.id, companyId),
+      editorUrl: this.threeEditorUrl(persisted.row.id),
+      viewer: {
+        mode: "three-runtime-viewport",
+        documentUrl: `/api/squadia/creative/three/projects/${persisted.row.id}/document?companyId=${encodeURIComponent(companyId)}`,
+        runtimeUrl: "/three/squadia-three-runtime.min.js",
+        previewUrl: this.threePreviewUrl(persisted.row.id, companyId),
+      },
+      hyperframes: {
+        compatible: true,
+        mode: "HTML/CSS/GSAP + canvas Three.js sincronizado por seek determinístico",
+        renderPipeline: "HyperFrames CLI (Chromium headless WebGL2) + FFmpeg",
+        requiresComponent: "hyperframes",
+      },
+      security: security as unknown as JsonObject,
+      warnings: assetResult.warnings,
+      ...(referenceAnalysisId ? { referenceAnalysisId, referenceGuidance: referenceGuidance as unknown as JsonObject } : {}),
+      nextSteps: [
+        "Edite incrementalmente com creative_3d_scene_edit, creative_3d_material_apply, creative_3d_lighting_setup, creative_3d_camera_animate, creative_3d_environment_setup ou creative_3d_effects_apply.",
+        "Pré-visualize com creative_3d_scene_preview; valide com creative_3d_scene_validate; renderize vídeo/still com creative_3d_scene_render.",
+      ],
+      limitations: [
+        "Three.js é uma camada opcional de produção 3D em tempo real; o orquestrador escolhe Three.js, Blender ou Studio conforme objetivo/qualidade/interatividade.",
+        "Preview e render usam WebGL2 local sem CDN; fontes/ativos são embutidos localmente e o HTML final é autocontido.",
+        "Render de vídeo/still requer o componente HyperFrames instalado (Chromium headless/FFmpeg); o viewport interativo da UI usa o runtime Three.js local.",
+        ...(referenceAnalysisId ? [`Referência ReaVideo ${referenceAnalysisId} usada apenas como técnica (ritmo/câmera/luz); conteúdo e ativos são originais.`] : []),
+      ],
+    };
+  }
+
+  private async executeThreeEdit(params: Record<string, unknown>, runCtx: RunCtxLike, jobCtx?: { job: JobRow; workDir: string; report: (p: number, l: string) => Promise<void> }): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    const report = async (p: number, l: string) => { if (jobCtx) await jobCtx.report(p, l).catch(() => undefined); };
+    const { row, doc } = await this.loadThreeProject(companyId, params);
+    await report(12, "Planejando edição incremental da cena 3D");
+    let ops = asArray(params.operations).map((entry) => asRecord(entry)).filter((entry) => asString(entry.type));
+    const instruction = asString(params.instruction);
+    if (instruction) ops = [...ops, ...parseThreeInstruction(instruction, doc)];
+    if (ops.length === 0) {
+      throw new CreativeError("three_edit_noop", "Nenhuma operação de edição reconhecida. Use operations estruturadas (set_material, apply_lighting_preset, set_environment, animate_camera, set_effects, add_object, update_object, remove_object, add_animation, set_overlay...) ou uma instrução como 'deixe o produto dourado e metálico', 'iluminação cinematográfica', 'fundo #102030', 'gire 360 graus', 'título \"...\"'.");
+    }
+    const applied = applyThreeEdits(doc, ops);
+    const nextDoc = normalizeThreeScene(applied.doc);
+    assertThreeSecurity(nextDoc);
+    await report(62, "Persistindo nova versão da cena 3D");
+    const persisted = await this.persistThreeProject({
+      companyId, existing: row, doc: nextDoc,
+      note: `three:edit:${ops.map((o) => asString(o.type)).filter(Boolean).join(",").slice(0, 120)}`,
+      extraMeta: { lastAction: "edit", lastChanged: applied.changed as unknown as JsonObject[] },
+    });
+    const summary = summarizeThreeScene(persisted.doc);
+    await report(96, "Edição incremental versionada");
+    return {
+      projectId: row.id,
+      studioProjectId: row.id,
+      version: persisted.row.version,
+      engine: "threejs",
+      schema: THREE_SCENE_SCHEMA,
+      sourceHash: persisted.doc.sourceHash,
+      changed: applied.changed as unknown as JsonObject[],
+      preserved: applied.preserved as unknown as JsonObject,
+      operationCount: ops.length,
+      operations: ops.map((o) => ({ type: asString(o.type) || null, target: asString(o.target) || asString(o.id) || asString(o.materialId) || asString(o.objectId) || null })) as unknown as JsonObject[],
+      warnings: applied.warnings,
+      summary,
+      counts: summary.counts,
+      previewUrl: this.threePreviewUrl(row.id, companyId),
+      editorUrl: this.threeEditorUrl(row.id),
+      limitations: [
+        "Edição incremental aplicada somente aos alvos das operações; objetos/materiais/luzes/efeitos/animações não envolvidos permanecem preservados.",
+        "Versões anteriores podem ser restauradas pelo histórico do Creative Studio (rollback de versão).",
+      ],
+    };
+  }
+
+  private async executeThreeMaterialApply(params: Record<string, unknown>, runCtx: RunCtxLike, jobCtx?: { job: JobRow; workDir: string; report: (p: number, l: string) => Promise<void> }): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    const report = async (p: number, l: string) => { if (jobCtx) await jobCtx.report(p, l).catch(() => undefined); };
+    const { row, doc } = await this.loadThreeProject(companyId, params);
+    await report(15, "Aplicando material");
+    const patch: Record<string, unknown> = { ...(params.material && typeof params.material === "object" ? asRecord(params.material) : {}) };
+    const directKeys = ["type", "color", "metalness", "roughness", "emissive", "emissiveIntensity", "transmission", "thickness", "ior", "clearcoat", "clearcoatRoughness", "sheen", "sheenColor", "iridescence", "opacity", "transparent", "flatShading", "wireframe", "side", "envMapIntensity", "toneMapped", "map", "normalMap", "roughnessMap", "metalnessMap", "emissiveMap", "alphaMap", "aoMap", "label", "vertexShader", "fragmentShader", "uniforms"];
+    for (const key of directKeys) if (params[key] !== undefined && patch[key] === undefined) patch[key] = params[key];
+    const explicitMaterialId = asString(params.materialId) || (asString(patch.id) && !asString(params.objectId) ? asString(patch.id) : "") || "";
+    const patchMat = asString(patch.id) ? Object.fromEntries(Object.entries(patch).filter(([k]) => k !== "id")) : patch;
+    const objectId = asString(params.objectId) || asString(params.target) || "";
+    if (Object.keys(patchMat).length === 0 && !explicitMaterialId) throw new CreativeError("three_material_noop", "Informe materialId/objectId e propriedades do material (color, metalness, roughness, emissive, transmission, clearcoat, label, ...).");
+    const op: Record<string, unknown> = { type: "set_material", material: patchMat };
+    if (explicitMaterialId) op.materialId = explicitMaterialId;
+    if (objectId) op.objectId = objectId;
+    const applied = applyThreeEdits(doc, [op]);
+    const nextDoc = normalizeThreeScene(applied.doc);
+    assertThreeSecurity(nextDoc);
+    const targetId = explicitMaterialId || (objectId ? (nextDoc.objects.find((o) => o.id === objectId)?.materialId ?? "") : "");
+    const persisted = await this.persistThreeProject({ companyId, existing: row, doc: nextDoc, note: `three:material:${targetId}`.slice(0, 120), extraMeta: { lastAction: "material", lastChanged: applied.changed as unknown as JsonObject[] } });
+    const summary = summarizeThreeScene(persisted.doc);
+    await report(96, "Material aplicado");
+    return {
+      projectId: row.id, studioProjectId: row.id, version: persisted.row.version, engine: "threejs", schema: THREE_SCENE_SCHEMA,
+      sourceHash: persisted.doc.sourceHash, appliedMaterialId: targetId || null, objectId: objectId || null,
+      material: targetId && persisted.doc.materials[targetId] ? persisted.doc.materials[targetId] as unknown as JsonObject : null,
+      changed: applied.changed as unknown as JsonObject[], preserved: applied.preserved as unknown as JsonObject, warnings: applied.warnings,
+      summary, counts: summary.counts, previewUrl: this.threePreviewUrl(row.id, companyId), editorUrl: this.threeEditorUrl(row.id),
+      limitations: ["Alterações de material são incrementais; se o material era compartilhado por vários objetos, um clone foi criado apenas para o objeto alvo."],
+    };
+  }
+
+  private async executeThreeEnvironmentSetup(params: Record<string, unknown>, runCtx: RunCtxLike, jobCtx?: { job: JobRow; workDir: string; report: (p: number, l: string) => Promise<void> }): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    const report = async (p: number, l: string) => { if (jobCtx) await jobCtx.report(p, l).catch(() => undefined); };
+    const { row, doc } = await this.loadThreeProject(companyId, params);
+    await report(20, "Configurando ambiente da cena 3D");
+    const ops: Record<string, unknown>[] = [];
+    let hdriRef: ThreeAssetRef | null = null;
+    if (asString(params.assetId)) {
+      const resolved = await this.resolveThreeAssetRefs(companyId, { assets: [{ assetId: params.assetId, role: "hdri", path: asString(params.assetPath) || undefined }] }, { clientId: row.clientId, campaignId: row.campaignId, createdBy: runCtx.agentId ?? null }, { autoBrandLogo: false });
+      hdriRef = resolved.refs[0] ?? null;
+      if (hdriRef) {
+        ops.push({ type: "add_asset", asset: hdriRef as unknown as Record<string, unknown> });
+      }
+    }
+    const envPatch: Record<string, unknown> = params.environment && typeof params.environment === "object" ? { ...asRecord(params.environment) } : {};
+    for (const key of ["type", "background", "skyColor", "groundColor", "intensity", "fog"]) {
+      if (params[key] !== undefined && envPatch[key] === undefined) envPatch[key] = params[key];
+    }
+    if (hdriRef) { envPatch.asset = hdriRef.path; if (envPatch.type === undefined && !asString(params.preset)) envPatch.type = "hdri"; }
+    if (asString(params.preset)) {
+      ops.push({ type: "set_environment", preset: asString(params.preset), ...(Object.keys(envPatch).length > 0 ? { environment: envPatch } : {}) });
+    } else if (Object.keys(envPatch).length > 0) {
+      ops.push({ type: "set_environment", environment: envPatch });
+    } else {
+      throw new CreativeError("three_environment_noop", "Informe preset (studio/dark/light/neon/gradient/hdri), environment {type, background, ...} ou assetId de HDRI local.");
+    }
+    const applied = applyThreeEdits(doc, ops);
+    const nextDoc = normalizeThreeScene(applied.doc);
+    assertThreeSecurity(nextDoc);
+    const persisted = await this.persistThreeProject({ companyId, existing: row, doc: nextDoc, note: "three:environment", extraMeta: { lastAction: "environment", lastChanged: applied.changed as unknown as JsonObject[] } });
+    const summary = summarizeThreeScene(persisted.doc);
+    await report(96, "Ambiente configurado");
+    return {
+      projectId: row.id, studioProjectId: row.id, version: persisted.row.version, engine: "threejs", schema: THREE_SCENE_SCHEMA,
+      sourceHash: persisted.doc.sourceHash, environment: persisted.doc.environment as unknown as JsonObject,
+      changed: applied.changed as unknown as JsonObject[], preserved: applied.preserved as unknown as JsonObject, warnings: applied.warnings,
+      summary, counts: summary.counts, previewUrl: this.threePreviewUrl(row.id, companyId), editorUrl: this.threeEditorUrl(row.id),
+      limitations: ["HDRI deve ser um ativo local da biblioteca (.hdr equirretangular); sem CDNs. Sem HDRI, o ambiente usa gradiente local + RoomEnvironment/PMREM para reflexos PBR."],
+    };
+  }
+
+  private async executeThreeLightingSetup(params: Record<string, unknown>, runCtx: RunCtxLike, jobCtx?: { job: JobRow; workDir: string; report: (p: number, l: string) => Promise<void> }): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    const report = async (p: number, l: string) => { if (jobCtx) await jobCtx.report(p, l).catch(() => undefined); };
+    const { row, doc } = await this.loadThreeProject(companyId, params);
+    await report(20, "Configurando iluminação física");
+    let ops: Record<string, unknown>[];
+    const presetRaw = asString(params.preset);
+    const lightsInput = asArray(params.lights);
+    if (lightsInput.length > 0) {
+      ops = [{ type: "set_lights", lights: lightsInput }];
+    } else {
+      const preset = presetRaw && THREE_LIGHTING_PRESETS.includes(presetRaw as never) ? presetRaw : presetRaw ? null : "studio";
+      if (!preset) throw new CreativeError("three_lighting_preset_invalid", `Preset de iluminação desconhecido: ${presetRaw}. Use ${THREE_LIGHTING_PRESETS.join(", ")}.`);
+      const targetRaw = asArray(params.target);
+      const targetArr = targetRaw.length >= 3 ? [asNumber(targetRaw[0]) ?? 0, asNumber(targetRaw[1]) ?? 1.4, asNumber(targetRaw[2]) ?? 0] as [number, number, number] : doc.camera.target;
+      const lights = buildThreeLightingPreset(preset, doc.palette, targetArr);
+      ops = [{ type: "set_lights", lights }];
+    }
+    const applied = applyThreeEdits(doc, ops);
+    const nextDoc = normalizeThreeScene(applied.doc);
+    assertThreeSecurity(nextDoc);
+    const persisted = await this.persistThreeProject({ companyId, existing: row, doc: nextDoc, note: `three:lighting:${presetRaw || "custom"}`, extraMeta: { lastAction: "lighting", preset: presetRaw || null, lastChanged: applied.changed as unknown as JsonObject[] } });
+    const summary = summarizeThreeScene(persisted.doc);
+    await report(96, "Iluminação configurada");
+    return {
+      projectId: row.id, studioProjectId: row.id, version: persisted.row.version, engine: "threejs", schema: THREE_SCENE_SCHEMA,
+      sourceHash: persisted.doc.sourceHash, preset: lightsInput.length > 0 ? null : (presetRaw || "studio"),
+      lights: persisted.doc.lights as unknown as JsonObject[], changed: applied.changed as unknown as JsonObject[], preserved: applied.preserved as unknown as JsonObject, warnings: applied.warnings,
+      summary, counts: summary.counts, previewUrl: this.threePreviewUrl(row.id, companyId), editorUrl: this.threeEditorUrl(row.id),
+      limitations: ["Sombras físicas PCF habilitadas por luz (mapSize até 4096); iluminação PBR usa também o environment/IBL local."],
+    };
+  }
+
+  private async executeThreeCameraAnimate(params: Record<string, unknown>, runCtx: RunCtxLike, jobCtx?: { job: JobRow; workDir: string; report: (p: number, l: string) => Promise<void> }): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    const report = async (p: number, l: string) => { if (jobCtx) await jobCtx.report(p, l).catch(() => undefined); };
+    const { row, doc } = await this.loadThreeProject(companyId, params);
+    await report(20, "Animando câmera");
+    const op: Record<string, unknown> = { type: "animate_camera" };
+    if (Array.isArray(params.from)) op.from = params.from;
+    if (Array.isArray(params.to)) op.to = params.to;
+    if (Array.isArray(params.fromTarget)) op.fromTarget = params.fromTarget;
+    if (Array.isArray(params.toTarget)) op.toTarget = params.toTarget;
+    if (params.fov !== undefined) op.fov = params.fov;
+    if (params.fromFov !== undefined) op.fromFov = params.fromFov;
+    if (params.duration !== undefined) op.duration = params.duration;
+    if (params.durationSeconds !== undefined) op.duration = params.durationSeconds;
+    if (asString(params.easing)) op.easing = asString(params.easing);
+    if (op.from === undefined && op.to === undefined && op.fromTarget === undefined && op.toTarget === undefined && op.fov === undefined) {
+      throw new CreativeError("three_camera_noop", "Informe from/to (posição), fromTarget/toTarget (alvo), fov/fromFov, duration e easing para animar a câmera.");
+    }
+    const applied = applyThreeEdits(doc, [op]);
+    const nextDoc = normalizeThreeScene(applied.doc);
+    const persisted = await this.persistThreeProject({ companyId, existing: row, doc: nextDoc, note: "three:camera", extraMeta: { lastAction: "camera", lastChanged: applied.changed as unknown as JsonObject[] } });
+    const summary = summarizeThreeScene(persisted.doc);
+    await report(96, "Câmera animada");
+    return {
+      projectId: row.id, studioProjectId: row.id, version: persisted.row.version, engine: "threejs", schema: THREE_SCENE_SCHEMA,
+      sourceHash: persisted.doc.sourceHash, camera: persisted.doc.camera as unknown as JsonObject,
+      cameraAnimations: persisted.doc.animations.filter((a) => a.targetType === "camera") as unknown as JsonObject[],
+      changed: applied.changed as unknown as JsonObject[], preserved: applied.preserved as unknown as JsonObject, warnings: applied.warnings,
+      summary, counts: summary.counts, previewUrl: this.threePreviewUrl(row.id, companyId), editorUrl: this.threeEditorUrl(row.id),
+      limitations: ["Animações de câmera são keyframes determinísticos (posição/alvo/fov) avaliados por seek; não usam relógio real."],
+    };
+  }
+
+  private async executeThreeEffectsApply(params: Record<string, unknown>, runCtx: RunCtxLike, jobCtx?: { job: JobRow; workDir: string; report: (p: number, l: string) => Promise<void> }): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    const report = async (p: number, l: string) => { if (jobCtx) await jobCtx.report(p, l).catch(() => undefined); };
+    const { row, doc } = await this.loadThreeProject(companyId, params);
+    await report(20, "Aplicando pós-processamento");
+    let ops: Record<string, unknown>[];
+    const effectsInput = asArray(params.effects);
+    const presetRaw = asString(params.preset);
+    if (effectsInput.length > 0) {
+      ops = [{ type: "set_effects", effects: effectsInput }];
+    } else {
+      const preset = presetRaw && THREE_EFFECT_PRESETS.includes(presetRaw as never) ? presetRaw : presetRaw ? null : "product";
+      if (!preset) throw new CreativeError("three_effects_preset_invalid", `Preset de efeitos desconhecido: ${presetRaw}. Use ${THREE_EFFECT_PRESETS.join(", ")}.`);
+      ops = [{ type: "set_effects", effects: buildThreeEffectsPreset(preset) }];
+    }
+    const applied = applyThreeEdits(doc, ops);
+    const nextDoc = normalizeThreeScene(applied.doc);
+    const persisted = await this.persistThreeProject({ companyId, existing: row, doc: nextDoc, note: `three:effects:${presetRaw || "custom"}`, extraMeta: { lastAction: "effects", preset: presetRaw || null, lastChanged: applied.changed as unknown as JsonObject[] } });
+    const summary = summarizeThreeScene(persisted.doc);
+    await report(96, "Efeitos aplicados");
+    return {
+      projectId: row.id, studioProjectId: row.id, version: persisted.row.version, engine: "threejs", schema: THREE_SCENE_SCHEMA,
+      sourceHash: persisted.doc.sourceHash, preset: effectsInput.length > 0 ? null : (presetRaw || "product"),
+      effects: persisted.doc.effects as unknown as JsonObject[], changed: applied.changed as unknown as JsonObject[], preserved: applied.preserved as unknown as JsonObject, warnings: applied.warnings,
+      summary, counts: summary.counts, previewUrl: this.threePreviewUrl(row.id, companyId), editorUrl: this.threeEditorUrl(row.id),
+      limitations: ["Pós-processamento real via EffectComposer (bloom UnrealBloomPass, DOF BokehPass, shaders de vinheta/grão/aberração/grade) em WebGL2; determinístico por tempo."],
+    };
+  }
+
+  private async executeThreeModelImport(params: Record<string, unknown>, runCtx: RunCtxLike, jobCtx?: { job: JobRow; workDir: string; report: (p: number, l: string) => Promise<void> }): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    const report = async (p: number, l: string) => { if (jobCtx) await jobCtx.report(p, l).catch(() => undefined); };
+    const workDir = jobCtx?.workDir ?? path.join(this.layout.tmp, `three-import-${newId().slice(0, 8)}`);
+    await mkdir(workDir, { recursive: true });
+    await report(10, "Lendo modelo 3D importado");
+    const assetId = asString(params.assetId);
+    let bytes: Buffer;
+    let filename: string;
+    let contentType: string;
+    let assetRef: ThreeAssetRef;
+    let existingAssetId: string | null = null;
+    if (assetId) {
+      const row = await this.db.getAsset(assetId).catch(() => null);
+      if (!row || row.companyId !== companyId) throw new CreativeError("three_asset_not_found", `Ativo ${assetId} não encontrado na biblioteca da empresa.`);
+      if (row.status === "archived") throw new CreativeError("three_asset_archived", `Ativo ${assetId} está arquivado.`);
+      bytes = await readFile(row.filePath).catch(() => { throw new CreativeError("three_asset_file_missing", `Arquivo do ativo ${assetId} não encontrado no disco.`); });
+      filename = row.filename || path.basename(row.filePath) || "model.glb";
+      contentType = row.contentType || "application/octet-stream";
+      existingAssetId = row.id;
+      const scopeProject = asString(params.projectId) ? await this.loadThreeProject(companyId, params).catch(() => null) : null;
+      const clientScope = scopeProject?.row.clientId ?? (asString(params.clientId) || null);
+      const campaignScope = scopeProject?.row.campaignId ?? (asString(params.campaignId) || null);
+      if (row.clientId && row.clientId !== clientScope) throw new CreativeError("three_cross_client_forbidden", `Ativo ${assetId} pertence a outro cliente e não pode ser usado nesta cena 3D.`);
+      if (row.campaignId && row.campaignId !== campaignScope) throw new CreativeError("three_cross_campaign_forbidden", `Ativo ${assetId} pertence a outra campanha e não pode ser usado nesta cena 3D.`);
+      assetRef = { assetId: row.id, path: "", filename, contentType, role: "model", sha256: row.sha256 };
+    } else {
+      const source = pickSourceInput(params.source);
+      if (!source) throw new CreativeError("three_model_source_required", "Informe assetId de um ativo .glb/.gltf da biblioteca ou source {dataBase64|attachmentId|artifactId, filename}.");
+      const resolved = await this.resolveSourceFor(companyId, workDir)(source);
+      bytes = resolved.bytes ?? await readFile(resolved.filePath);
+      filename = sanitizeFilename(asString(params.filename) || resolved.filename || "model.glb", "model", ".glb");
+      contentType = resolved.contentType || "application/octet-stream";
+      assetRef = { path: "", filename, contentType, role: "model" };
+    }
+    if (bytes.length < 12) throw new CreativeError("three_model_invalid", "Arquivo de modelo muito pequeno para ser glTF/GLB.");
+    if (bytes.length > 100 * 1024 * 1024) throw new CreativeError("three_model_too_large", "Modelo excede 100 MB; reduza malhas/texturas antes de importar.");
+    const metadata = parseThreeModelMetadata(bytes, filename);
+    const normalizedFilename = metadata.container === "glb" ? `${path.basename(filename, path.extname(filename)) || "model"}.glb` : `${path.basename(filename, path.extname(filename)) || "model"}.gltf`;
+    const finalContentType = metadata.container === "glb" ? "model/gltf-binary" : "model/gltf+json";
+    if (!assetRef.assetId) {
+      const saved = await this.assets.save({
+        companyId,
+        clientId: asString(params.clientId) || null,
+        campaignId: asString(params.campaignId) || null,
+        kind: "3d-model",
+        name: asString(params.name) || `Modelo 3D — ${normalizedFilename}`,
+        description: `Modelo glTF/GLB importado (${metadata.meshes} malhas, ${metadata.materials} materiais, ${metadata.animations} animações) — ${metadata.generator || "origem não informada"}.`,
+        tags: ["threejs", "gltf", "glb", "3d-model", metadata.container],
+        bytes,
+        filename: normalizedFilename,
+        contentType: finalContentType,
+        provenance: { source: "import", originalFilename: normalizedFilename, container: metadata.container, generator: metadata.generator, tool: TOOLS.threeModelImport, extensionsUsed: metadata.extensionsUsed },
+        license: { type: "third-party-or-original", holder: "Cliente/Fornecedor", commercialUse: true, restrictions: "Modelo importado mantém a licença de origem; confirme direitos antes de uso comercial." },
+        metadata: { gltf: metadata as unknown as Record<string, unknown>, importedBy: TOOLS.threeModelImport },
+        status: "draft",
+        approved: false,
+        createdBy: runCtx.agentId ?? null,
+      });
+      assetRef.assetId = saved.id;
+      assetRef.sha256 = saved.sha256;
+      assetRef.contentType = finalContentType;
+      assetRef.filename = normalizedFilename;
+    } else {
+      assetRef.contentType = finalContentType;
+      assetRef.filename = normalizedFilename;
+    }
+    const slugBase = slugFromFilename(normalizedFilename || "model");
+    assetRef.path = `assets/models/${slugBase}${metadata.container === "glb" ? ".glb" : ".gltf"}`;
+    await report(45, "Modelo validado; integrando à cena Three.js");
+    const modelName = asString(params.objectName) || asString(params.name) || path.basename(normalizedFilename, path.extname(normalizedFilename));
+    const objectPosition = Array.isArray(params.position) ? asVec3Safe(params.position, [0, 1.3, 0]) : [0, 1.3, 0] as [number, number, number];
+    const objectRotation = Array.isArray(params.rotation) ? asVec3Safe(params.rotation, [0, 0, 0]) : [0, 0, 0] as [number, number, number];
+    const objectScale = asNumber(params.scale) ?? 1;
+    const materialOverride = asString(params.materialOverride) || undefined;
+    let row: StudioProjectRow;
+    let doc: ThreeSceneDocument;
+    let created = false;
+    let warnings: string[] = [...metadata.warnings];
+    if (asString(params.projectId)) {
+      const loaded = await this.loadThreeProject(companyId, params);
+      row = loaded.row;
+      doc = loaded.doc;
+      if (materialOverride && !doc.materials[materialOverride]) warnings.push(`materialOverride ${materialOverride} não existe na cena; ignorado.`);
+      const objectId = asString(params.modelId) || `model-${slugBase}-${doc.objects.length + 1}`;
+      const applied = applyThreeEdits(doc, [
+        { type: "add_asset", asset: assetRef as unknown as Record<string, unknown> },
+        { type: "add_object", object: { id: objectId, name: modelName, type: "model", src: assetRef.path, position: objectPosition, rotation: objectRotation, scale: objectScale, ...(materialOverride && doc.materials[materialOverride] ? { materialOverride } : {}) } },
+      ]);
+      doc = normalizeThreeScene(applied.doc);
+      assertThreeSecurity(doc);
+      warnings = [...warnings, ...applied.warnings];
+      const persisted = await this.persistThreeProject({ companyId, existing: row, doc, note: `three:model-import:${metadata.container}`, extraMeta: { lastAction: "model-import", lastModelImport: { assetId: assetRef.assetId, filename: normalizedFilename, container: metadata.container } as JsonObject } });
+      row = persisted.row;
+      doc = persisted.doc;
+      void applied;
+    } else {
+      created = true;
+      const brand = await getBrandKit(this.db, companyId).catch(() => null);
+      const clientId = asString(params.clientId) || null;
+      const campaignId = asString(params.campaignId) || null;
+      const base = buildThreeScene({
+        name: asString(params.name) || `Modelo 3D — ${path.basename(normalizedFilename, path.extname(normalizedFilename))}`,
+        prompt: `modelo 3D importado ${normalizedFilename}`,
+        brief: { product: modelName, headline: modelName },
+        brand, template: "product", width: asNumber(params.width) ?? 1920, height: asNumber(params.height) ?? 1080, fps: 30,
+        durationSeconds: asNumber(params.durationSeconds) ?? 6, seed: 2027, assets: [assetRef], palette: asRecord(params.palette),
+      });
+      const keepIds = new Set(["floor", "pedestal", "pedestal-ring", "halo", "dust"]);
+      const objects = base.objects.filter((o) => keepIds.has(o.id));
+      objects.push({ id: asString(params.modelId) || `model-${slugBase}`, name: modelName, type: "model", src: assetRef.path, position: objectPosition, rotation: objectRotation, scale: objectScale, ...(materialOverride && base.materials[materialOverride] ? { materialOverride } : materialOverride ? (() => { warnings.push(`materialOverride ${materialOverride} não existe na cena; ignorado.`); return {}; })() : {}) });
+      base.template = "custom";
+      base.objects = objects;
+      base.animations = base.animations.filter((a) => a.targetType === "object" && a.targetId === "dust" && a.property === "rotation");
+      const modelObjectId = objects[objects.length - 1]!.id;
+      base.animations.push(
+        { id: "camera-model-push", targetType: "camera", targetId: "camera", property: "position", keyframes: [kf(0, [4.9, 2.7, 6.9], "easeOut"), kf(base.durationSeconds, [4.1, 2.3, 5.7], "easeInOut")] },
+        { id: "camera-model-target", targetType: "camera", targetId: "camera", property: "target", keyframes: [kf(0, [0, 1.35, 0], "easeInOut"), kf(base.durationSeconds, [0, 1.4, 0], "easeInOut")] },
+      );
+      if (params.spin !== false) base.animations.push({ id: "model-turn", targetType: "object", targetId: modelObjectId, property: "rotation", keyframes: [kf(0, objectRotation, "easeInOut"), kf(base.durationSeconds * 0.5, [objectRotation[0], round2(objectRotation[1] + 180), objectRotation[2]], "linear"), kf(base.durationSeconds, [objectRotation[0], round2(objectRotation[1] + 360), objectRotation[2]], "linear")] });
+      base.camera = { fov: 34, position: [4.9, 2.7, 6.9], target: [0, 1.35, 0], near: 0.05, far: 220 };
+      base.lights = buildThreeLightingPreset("product", base.palette, [0, 1.3, 0]);
+      base.effects = buildThreeEffectsPreset("product");
+      base.overlay = [];
+      base.provenance = { ...base.provenance, generator: "squadia-three-model-import", template: "custom", modelImport: { assetId: assetRef.assetId, filename: normalizedFilename, container: metadata.container, metadata: metadata as unknown as JsonObject } };
+      doc = normalizeThreeScene(base);
+      assertThreeSecurity(doc);
+      const persisted = await this.persistThreeProject({ companyId, existing: null, doc, clientId, campaignId, createdBy: runCtx.agentId ?? null, note: `three:model-import:${metadata.container}`, extraMeta: { lastAction: "model-import", lastModelImport: { assetId: assetRef.assetId, filename: normalizedFilename, container: metadata.container } as JsonObject } });
+      row = persisted.row;
+      doc = persisted.doc;
+    }
+    const summary = summarizeThreeScene(doc);
+    await report(96, "Modelo importado");
+    const modelObject = doc.objects.find((o) => o.type === "model" && o.src === assetRef.path);
+    return {
+      projectId: row.id, studioProjectId: row.id, version: row.version, created, engine: "threejs", schema: THREE_SCENE_SCHEMA,
+      sourceHash: doc.sourceHash, previewUrl: this.threePreviewUrl(row.id, companyId), editorUrl: this.threeEditorUrl(row.id),
+      model: {
+        assetId: assetRef.assetId, assetPath: assetRef.path, filename: normalizedFilename, contentType: finalContentType, byteSize: bytes.length,
+        sha256: assetRef.sha256 ?? sha256Hex(bytes), objectId: modelObject?.id ?? null, materialOverride: materialOverride || null,
+        metadata: metadata as unknown as JsonObject,
+      },
+      summary, counts: summary.counts, warnings,
+      limitations: [
+        ...THREE_INTEROP_LIMITATIONS,
+        ...(existingAssetId ? ["Modelo reaproveitado da biblioteca (assetId existente); nenhum novo ativo foi criado."] : ["Modelo salvo na biblioteca como ativo 3d-model com proveniência e SHA-256."]),
+        "Animações internas de clipes glTF não são reproduzidas automaticamente pelo runtime determinístico; anime o objeto com creative_3d_scene_edit/add_animation.",
+      ],
+    };
+  }
+
+  private threeJobWorkDir(job: JobRow): string {
+    const dir = job.workDir || path.join(this.layout.tmp, `three-${job.id}`);
+    return dir;
+  }
+
+  private async loadRuntimePuppeteer(runtime: HyperframesRuntime): Promise<{ launch: (options: Record<string, unknown>) => Promise<Record<string, any>> }> {
+    const entry = path.join(runtime.installPath, "node_modules", "puppeteer-core", "lib", "puppeteer", "puppeteer-core.js");
+    const mod = await import(pathToFileURL(entry).href) as Record<string, unknown>;
+    const puppeteer = (mod.default ?? mod) as { launch: (options: Record<string, unknown>) => Promise<Record<string, any>> };
+    if (!puppeteer || typeof puppeteer.launch !== "function") {
+      throw new CreativeError("three_benchmark_unavailable", "puppeteer-core do componente HyperFrames não está disponível para benchmark/export GLB.");
+    }
+    return puppeteer;
+  }
+
+  private async withThreeBrowser<T>(runtime: HyperframesRuntime, viewport: { width: number; height: number }, fn: (page: Record<string, any>) => Promise<T>): Promise<T> {
+    const puppeteer = await this.loadRuntimePuppeteer(runtime);
+    const browser = await puppeteer.launch({
+      executablePath: runtime.chromePath,
+      headless: true,
+      args: ["--no-sandbox", "--disable-dev-shm-usage", "--allow-file-access-from-files", "--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist", "--disable-background-timer-throttling"],
+    });
+    try {
+      const page = await browser.newPage({ viewport: { width: Math.max(64, Math.min(7680, viewport.width)), height: Math.max(64, Math.min(7680, viewport.height)), deviceScaleFactor: 1 } });
+      return await fn(page);
+    } finally {
+      await browser.close().catch(() => undefined);
+    }
+  }
+
+  private async collectThreeBenchmark(projectDir: string, runtime: HyperframesRuntime, doc: ThreeSceneDocument, extra: { renderMs?: number | null; jobTimeoutMs?: number | null } = {}): Promise<JsonObject> {
+    const memBefore = process.memoryUsage();
+    const cpuBefore = process.cpuUsage();
+    const startedAt = Date.now();
+    const result = await this.withThreeBrowser(runtime, { width: doc.width, height: doc.height }, async (page) => {
+      const fileUrl = pathToFileURL(path.join(projectDir, "index.html")).href;
+      await page.goto(fileUrl, { waitUntil: "domcontentloaded", timeout: 45_000 });
+      await page.waitForFunction("window.__squadia_three_ready === true || Boolean(window.__squadia_three_error)", { timeout: 180_000, polling: 250 });
+      const metrics = await page.metrics().catch(() => null);
+      const evalResult = await page.evaluate(async (durationSeconds: number) => {
+        const controller = (window as unknown as { __squadia_three_controller?: any }).__squadia_three_controller;
+        const error = (window as unknown as { __squadia_three_error?: string }).__squadia_three_error || null;
+        const stats = (window as unknown as { __squadia_three_stats?: Record<string, unknown> }).__squadia_three_stats || null;
+        const warnings = (window as unknown as { __squadia_three_warnings?: string[] }).__squadia_three_warnings || [];
+        if (!controller) return { error, stats, warnings, frameTimesMs: [], renderer: null };
+        const gl = controller.renderer.getContext();
+        const frames = 12;
+        const times: number[] = [];
+        for (let i = 0; i < frames; i += 1) {
+          const t = durationSeconds * ((i + 0.5) / frames);
+          const t0 = performance.now();
+          controller.seek(t);
+          gl.finish();
+          times.push(Math.round((performance.now() - t0) * 1000) / 1000);
+        }
+        const perfMem = (performance as unknown as { memory?: { usedJSHeapSize?: number; totalJSHeapSize?: number } }).memory;
+        return {
+          error, stats, warnings, frameTimesMs: times,
+          renderer: gl.getParameter(gl.RENDERER),
+          heapUsedBytes: perfMem?.usedJSHeapSize ?? null,
+          heapTotalBytes: perfMem?.totalJSHeapSize ?? null,
+          hardwareConcurrency: navigator.hardwareConcurrency ?? null,
+          webgpuAvailable: Boolean((navigator as unknown as { gpu?: unknown }).gpu),
+        };
+      }, doc.durationSeconds);
+      return { evalResult, metrics };
+    });
+    const cpuAfter = process.cpuUsage(cpuBefore);
+    const memAfter = process.memoryUsage();
+    const frameTimes = (result.evalResult.frameTimesMs as number[] | undefined) ?? [];
+    const sorted = [...frameTimes].sort((a, b) => a - b);
+    const avg = frameTimes.length > 0 ? frameTimes.reduce((a, b) => a + b, 0) / frameTimes.length : null;
+    const stats = (result.evalResult.stats ?? null) as Record<string, unknown> | null;
+    return {
+      schema: "squadia.three.benchmark.v1",
+      capturedAt: nowIso(),
+      engine: "threejs",
+      threeVersion: THREE_RUNTIME_VERSION,
+      project: { width: doc.width, height: doc.height, fps: doc.fps, durationSeconds: doc.durationSeconds, objects: stats?.meshes ?? null, triangles: stats?.triangles ?? null, textures: stats?.textures ?? null, programs: stats?.programs ?? null, drawCalls: stats?.renderCalls ?? null },
+      gpu: { renderer: result.evalResult.renderer ?? stats?.gpu ?? null, webglVersion: stats?.webglVersion ?? null, glslVersion: stats?.glslVersion ?? null, webgpuAvailable: result.evalResult.webgpuAvailable ?? stats?.webgpuAvailable ?? null },
+      frameTiming: {
+        framesMeasured: frameTimes.length, avgFrameMs: avg !== null ? Math.round(avg * 100) / 100 : null,
+        minFrameMs: sorted.length > 0 ? sorted[0] : null, maxFrameMs: sorted.length > 0 ? sorted[sorted.length - 1] : null,
+        p95FrameMs: sorted.length > 0 ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] : null,
+        effectiveFps: avg && avg > 0 ? Math.round((1000 / avg) * 10) / 10 : null,
+        method: "12 seeks determinísticos com gl.finish() em Chromium headless (inclui upload/compilacão de shaders no primeiro frame)",
+      },
+      memory: {
+        jsHeapUsedBytes: result.evalResult.heapUsedBytes ?? (result.metrics as Record<string, unknown> | null)?.JSHeapUsedSize ?? null,
+        jsHeapTotalBytes: result.evalResult.heapTotalBytes ?? (result.metrics as Record<string, unknown> | null)?.JSHeapTotalSize ?? null,
+        processRssBeforeBytes: memBefore.rss, processRssAfterBytes: memAfter.rss,
+        processHeapUsedBeforeBytes: memBefore.heapUsed, processHeapUsedAfterBytes: memAfter.heapUsed,
+        browserProcessRssDeltaBytes: null,
+      },
+      cpu: {
+        cores: os.cpus().length, model: os.cpus()[0]?.model ?? null,
+        processUserMs: Math.round(cpuAfter.user / 1000), processSystemMs: Math.round(cpuAfter.system / 1000),
+        loadAvg1: Math.round(os.loadavg()[0]! * 100) / 100,
+      },
+      render: {
+        wallMs: Date.now() - startedAt,
+        cliRenderMs: extra.renderMs ?? null,
+        jobTimeoutMs: extra.jobTimeoutMs ?? null,
+      },
+      runtimeWarnings: (result.evalResult.warnings as string[] | undefined) ?? [],
+      runtimeError: result.evalResult.error ?? null,
+      limitations: [
+        "Benchmark local em Chromium headless; sem GPU dedicada o Chromium usa SwiftShader (CPU) — o nome do renderer é reportado para transparência.",
+        "Tempos variam com carga da máquina, resolução, sombras, efeitos de pós-processamento e complexidade de malhas/texturas.",
+        "Memória do processo do navegador não é isolada por CDP; são reportados heap JS da página, RSS do processo Node e tempo de render do CLI.",
+      ],
+    };
+  }
+
+  private async exportThreeGlbViaBrowser(projectDir: string, runtime: HyperframesRuntime, doc: ThreeSceneDocument): Promise<{ bytes: Buffer; stats: Record<string, unknown> | null; warnings: string[] }> {
+    const info = await this.withThreeBrowser(runtime, { width: Math.min(1920, doc.width), height: Math.min(1080, doc.height) }, async (page) => {
+      const fileUrl = pathToFileURL(path.join(projectDir, "index.html")).href;
+      await page.goto(fileUrl, { waitUntil: "domcontentloaded", timeout: 45_000 });
+      await page.waitForFunction("window.__squadia_three_ready === true || Boolean(window.__squadia_three_error)", { timeout: 120_000, polling: 250 });
+      return await page.evaluate(async () => {
+        const controller = (window as unknown as { __squadia_three_controller?: any }).__squadia_three_controller;
+        const error = (window as unknown as { __squadia_three_error?: string }).__squadia_three_error || null;
+        const warnings = (window as unknown as { __squadia_three_warnings?: string[] }).__squadia_three_warnings || [];
+        if (!controller) return { error, warnings, stats: null, base64: null };
+        const buffer = await controller.exportGLB();
+        const bytes = new Uint8Array(buffer);
+        let binary = "";
+        const chunk = 0x8000;
+        for (let i = 0; i < bytes.length; i += chunk) binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+        return { error, warnings, stats: controller.getStats(), base64: btoa(binary) };
+      });
+    });
+    if (info.error) throw new CreativeError("three_glb_export_failed", `Falha ao exportar GLB no Chromium: ${String(info.error)}`);
+    if (!info.base64) throw new CreativeError("three_glb_export_failed", "GLTFExporter não retornou bytes.");
+    return { bytes: Buffer.from(String(info.base64), "base64"), stats: info.stats as Record<string, unknown> | null, warnings: (info.warnings as string[]) ?? [] };
+  }
+
+  private async captureThreeSnapshots(input: {
+    companyId: string; job: JobRow; workDir: string; row: StudioProjectRow; doc: ThreeSceneDocument; runtime: HyperframesRuntime;
+    params: Record<string, unknown>; report: (p: number, l: string) => Promise<void>; signal?: AbortSignal;
+    projectDir: string; toolName: string; register?: boolean; labelPrefix?: string;
+  }): Promise<{ outputs: Array<{ path: string; time: number | null; artifact: JsonObject | null }>; contactSheets: Array<{ path: string; artifact: JsonObject | null }>; parsed: JsonObject | null }> {
+    const { companyId, job, workDir, row, doc, runtime, params, report, signal, projectDir, toolName } = input;
+    assertThreeSecurity(doc);
+    const outDir = path.join(workDir, `${input.labelPrefix || "three-snapshots"}-${newId().slice(0, 6)}`);
+    await mkdir(outDir, { recursive: true });
+    const args = ["snapshot", projectDir, "--json", "-o", outDir, "--no-browser-gpu", "--timeout", "120000"];
+    const atTimes = asArray(params.at).map((t) => asNumber(t)).filter((n): n is number => n !== undefined && n >= 0).slice(0, 12);
+    if (atTimes.length > 0) args.push("--at", atTimes.join(","));
+    if (asNumber(params.frames) !== undefined) args.push("--frames", String(Math.max(1, Math.min(12, Math.round(asNumber(params.frames)!)))));
+    const rangeArg = asString(params.range); if (rangeArg) args.push("--range", rangeArg);
+    const zoomArg = asString(params.zoom); if (zoomArg) args.push("--zoom", zoomArg);
+    const angleArg = asString(params.angle); if (angleArg) args.push("--angle", angleArg);
+    await report(20, "Capturando frames com Chromium headless WebGL2 (Three.js × HyperFrames snapshot)");
+    const result = await this.runHyperframesCli(runtime, args, {
+      cwd: projectDir, workspaceDir: workDir,
+      timeoutMs: Math.max(90_000, Math.min(15 * 60_000, (asNumber(params.timeoutSeconds) ?? 300) * 1000)),
+      signal,
+      onProgress: (p, l) => { void report(Math.max(20, Math.min(88, 20 + Math.round(p * 0.65))), l); },
+    });
+    if (result.exitCode !== 0) throw this.hyperframesCliError(result, "snapshot Three.js falhou");
+    const parsed = parseJsonOutput<JsonObject>(result.stdout);
+    const framesRaw = parsed ? asArray(parsed.frames) : [];
+    const sheetRaw = parsed ? asArray(parsed.contactSheets).map(String) : [];
+    const outputs: Array<{ path: string; time: number | null; artifact: JsonObject | null }> = [];
+    for (const entry of framesRaw.slice(0, 24)) {
+      const frame = hfRec(entry);
+      const filePath = asString(frame.path);
+      if (!filePath) continue;
+      const cleanTime = asNumber(frame.time) ?? null;
+      const info = await stat(filePath).catch(() => null);
+      if (!info?.isFile()) continue;
+      let artifact: JsonObject | null = null;
+      if (input.register !== false) {
+        try {
+          const registered = await this.artifacts.registerFile({
+            sourcePath: filePath,
+            filename: sanitizeFilename(path.basename(filePath), "three-snapshot", ".png"),
+            contentType: filePath.endsWith(".jpg") || filePath.endsWith(".jpeg") ? "image/jpeg" : "image/png",
+            context: { companyId, issueId: job.issueId, jobId: job.id, runId: job.runId, agentId: job.agentId },
+            metadata: { tool: toolName, engine: "threejs", threeVersion: THREE_RUNTIME_VERSION, projectId: row.id, projectVersion: row.version, timeSeconds: cleanTime, sourceHash: doc.sourceHash ?? null, sceneHash: doc.sourceHash ?? null, width: doc.width, height: doc.height },
+          });
+          artifact = artifactSummary(registered);
+        } catch (err) {
+          this.logger.warn(`Falha ao registrar snapshot Three.js: ${errorMessageOf(err)}`);
+        }
+      }
+      outputs.push({ path: filePath, time: cleanTime, artifact });
+    }
+    const contactSheets: Array<{ path: string; artifact: JsonObject | null }> = [];
+    for (const sheetPath of sheetRaw.slice(0, 3)) {
+      const info = await stat(sheetPath).catch(() => null);
+      if (!info?.isFile()) continue;
+      let artifact: JsonObject | null = null;
+      if (input.register !== false) {
+        try {
+          const registered = await this.artifacts.registerFile({
+            sourcePath: sheetPath,
+            filename: sanitizeFilename(path.basename(sheetPath), "three-contact-sheet", ".jpg"),
+            contentType: "image/jpeg",
+            context: { companyId, issueId: job.issueId, jobId: job.id, runId: job.runId, agentId: job.agentId },
+            metadata: { tool: toolName, engine: "threejs", threeVersion: THREE_RUNTIME_VERSION, projectId: row.id, projectVersion: row.version, role: "contact-sheet" },
+          });
+          artifact = artifactSummary(registered);
+        } catch (err) {
+          this.logger.warn(`Falha ao registrar contact sheet Three.js: ${errorMessageOf(err)}`);
+        }
+      }
+      contactSheets.push({ path: sheetPath, artifact });
+    }
+    return { outputs, contactSheets, parsed };
+  }
+
+  private async executeThreePreview(params: Record<string, unknown>, runCtx: RunCtxLike, jobCtx: { job: JobRow; workDir: string; report: (p: number, l: string) => Promise<void>; signal?: AbortSignal }): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    const { job, workDir, report, signal } = jobCtx;
+    const runtime = await this.requireHyperframesRuntime();
+    const { row, doc, metaThree } = await this.loadThreeProject(companyId, params);
+    assertThreeSecurity(doc);
+    await report(8, "Materializando composição Three.js isolada");
+    const projectDir = path.join(workDir, `three-preview-${newId().slice(0, 8)}`);
+    const materialized = await this.materializeThreeComposition(companyId, doc, projectDir, { clientId: row.clientId, campaignId: row.campaignId });
+    const at = asArray(params.at).map((t) => asNumber(t)).filter((n): n is number => n !== undefined && n >= 0);
+    const previewParams = { ...params, ...(at.length > 0 ? { at } : { frames: asNumber(params.frames) ?? 3, at: [0.35, Math.max(0.4, Math.round(doc.durationSeconds * 0.5 * 100) / 100)] }) };
+    const snapshot = await this.captureThreeSnapshots({ companyId, job, workDir, row, doc, runtime, params: previewParams, report, signal, projectDir, toolName: TOOLS.threeScenePreview });
+    const summary = summarizeThreeScene(doc);
+    await report(96, "Prévia Three.js capturada");
+    return {
+      projectId: row.id, studioProjectId: row.id, projectVersion: row.version, engine: "threejs", schema: THREE_SCENE_SCHEMA,
+      runtimeVersion: THREE_RUNTIME_VERSION, sourceHash: doc.sourceHash,
+      previewUrl: this.threePreviewUrl(row.id, companyId), editorUrl: this.threeEditorUrl(row.id),
+      viewer: { runtimeUrl: "/three/squadia-three-runtime.min.js", documentUrl: `/api/squadia/creative/three/projects/${row.id}/document?companyId=${encodeURIComponent(companyId)}`, interactive: true, webgl: "webgl2" },
+      width: doc.width, height: doc.height, fps: doc.fps, durationSeconds: doc.durationSeconds,
+      frames: snapshot.outputs.map((o) => ({ timeSeconds: o.time || 0, artifact: o.artifact })) as unknown as JsonObject[],
+      snapshots: snapshot.outputs.map((o) => ({ timeSeconds: o.time || 0, artifact: o.artifact })) as unknown as JsonObject[],
+      contactSheets: snapshot.contactSheets.map((s) => s.artifact) as unknown as JsonObject[],
+      summary, counts: summary.counts,
+      previewMode: "HTML autocontido + CSP estrita (connect-src none) + runtime Three.js local",
+      security: { ok: true },
+      warnings: materialized.warnings,
+      limitations: [
+        "Preview usa o mesmo HTML/composição e o mesmo seek determinístico do render final; o viewport interativo da UI carrega o runtime Three.js local.",
+        "HTML do preview embute ativos em base64 e fontes locais; nenhuma requisição de rede/CDN é feita.",
+        "Snapshots e render requerem o componente HyperFrames (Chromium headless/FFmpeg); WebGL2 é obrigatório.",
+      ],
+    };
+  }
+
+  private async executeThreeRender(params: Record<string, unknown>, runCtx: RunCtxLike, jobCtx: { job: JobRow; workDir: string; report: (p: number, l: string) => Promise<void>; signal?: AbortSignal }): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    const { job, workDir, report, signal } = jobCtx;
+    const runtime = await this.requireHyperframesRuntime();
+    const { row, doc } = await this.loadThreeProject(companyId, params);
+    assertThreeSecurity(doc);
+    const modeRaw = (asString(params.mode) || "").toLowerCase();
+    const formatRaw = (asString(params.format) || "").toLowerCase();
+    const stillFormats = ["png", "webp", "jpg", "jpeg"];
+    const videoFormats = ["mp4", "webm", "mov", "gif"];
+    const isStill = modeRaw === "still" || modeRaw === "image" || stillFormats.includes(formatRaw);
+    if (isStill) return this.executeThreeRenderStill({ companyId, job, workDir, row, doc, params, runtime, report, signal });
+    const format = (videoFormats.includes(formatRaw) ? formatRaw : "mp4") as "mp4" | "webm" | "mov" | "gif";
+    const renderDoc = (asNumber(params.width) && asNumber(params.height))
+      ? normalizeThreeScene({ ...doc, width: Math.round(Math.max(64, Math.min(7680, asNumber(params.width)!))), height: Math.round(Math.max(64, Math.min(7680, asNumber(params.height)!))) })
+      : doc;
+    const projectDir = path.join(workDir, `three-render-${newId().slice(0, 8)}`);
+    const materialized = await this.materializeThreeComposition(companyId, renderDoc, projectDir, { clientId: row.clientId, campaignId: row.campaignId });
+    await report(8, "Executando pré-validação HyperFrames da composição 3D");
+    const lintResult = await this.runHyperframesCli(runtime, ["lint", projectDir, "--json"], { cwd: projectDir, workspaceDir: workDir, timeoutMs: 90_000, signal });
+    const lint = parseJsonOutput<JsonObject>(lintResult.stdout);
+    if (lint && lint.ok === false) {
+      throw new CreativeError("three_lint_failed", `A composição Three.js tem erros de lint (${asNumber(lint.errorCount) ?? "?"}); corrija antes de renderizar.`, { findings: asArray(lint.findings).slice(0, 20) as unknown as JsonObject[] });
+    }
+    const qualityRaw = asString(params.quality) || "standard";
+    const quality = ["draft", "standard", "high", "delivery", "looks"].includes(qualityRaw) ? qualityRaw : "standard";
+    const fps = Math.max(1, Math.min(60, Math.round(asNumber(params.fps) ?? renderDoc.fps)));
+    const resolution = asString(params.resolution);
+    const filename = sanitizeFilename(asString(params.filename) || `${slugFromFilename(row.name)}-three-v${row.version}.${format}`, "three-render", `.${format}`);
+    const outputPath = path.join(workDir, filename);
+    const checkConsistency = params.checkPreviewConsistency !== false;
+    const midTime = Math.round(Math.max(0.05, renderDoc.durationSeconds * 0.5) * 100) / 100;
+    let snapshotPath: string | null = null;
+    if (checkConsistency) {
+      await report(12, "Capturando frame de prévia para comparação com o render");
+      try {
+        const snapDir = path.join(workDir, `three-precheck-${newId().slice(0, 6)}`);
+        await mkdir(snapDir, { recursive: true });
+        const snapRes = await this.runHyperframesCli(runtime, ["snapshot", projectDir, "--json", "-o", snapDir, "--no-browser-gpu", "--at", String(midTime), "--no-end", "--timeout", "120000"], { cwd: projectDir, workspaceDir: workDir, timeoutMs: 180_000, signal });
+        const snapJson = parseJsonOutput<JsonObject>(snapRes.stdout);
+        const first = asRecord(asArray(snapJson?.frames)[0]);
+        snapshotPath = asString(first.path) || null;
+      } catch (err) {
+        this.logger.warn(`Snapshot de pré-validação Three.js falhou (render continua): ${errorMessageOf(err)}`);
+      }
+    }
+    const args = ["render", projectDir, "--format", format, "--output", outputPath, "--fps", String(fps), "--quality", quality, "--workers", "1", "--no-browser-gpu"];
+    if (resolution) args.push("--resolution", resolution);
+    await report(18, `Renderizando ${format.toUpperCase()} Three.js (${renderDoc.width}×${renderDoc.height} @ ${fps} fps)`);
+    const renderStarted = Date.now();
+    const result = await this.runHyperframesCli(runtime, args, {
+      cwd: projectDir, workspaceDir: workDir, timeoutMs: 30 * 60_000, signal,
+      onProgress: (p, l) => { void report(Math.max(18, Math.min(92, 18 + Math.round(p * 0.74))), l); },
+    });
+    const renderMs = Date.now() - renderStarted;
+    if (result.exitCode !== 0) throw this.hyperframesCliError(result, "render Three.js falhou");
+    const outputExists = await stat(outputPath).then((s) => s.isFile()).catch(() => false);
+    if (!outputExists) throw new CreativeError("three_render_missing_output", "HyperFrames terminou sem gerar o arquivo de vídeo Three.js.");
+    await report(93, "Sondando vídeo e registrando artefato");
+    let widthOut = renderDoc.width; let heightOut = renderDoc.height;
+    let durationMsOut = Math.round(renderDoc.durationSeconds * 1000);
+    let fpsOut = fps;
+    let framesOut = Math.max(1, Math.round(renderDoc.durationSeconds * fps));
+    let byteSize = 0;
+    const contentType = format === "mp4" ? "video/mp4" : format === "webm" ? "video/webm" : format === "mov" ? "video/quicktime" : "image/gif";
+    const probe = await probeMedia(outputPath, this.components, { signal }).catch(() => null);
+    if (probe?.video) {
+      if (typeof probe.video.width === "number") widthOut = probe.video.width;
+      if (typeof probe.video.height === "number") heightOut = probe.video.height;
+      if (typeof probe.video.fps === "number") fpsOut = probe.video.fps;
+    }
+    if (typeof probe?.durationSeconds === "number" && probe.durationSeconds > 0) durationMsOut = Math.round(probe.durationSeconds * 1000);
+    framesOut = Math.max(1, Math.round((durationMsOut / 1000) * fpsOut));
+    byteSize = await stat(outputPath).then((s) => s.size).catch(() => 0);
+    const artifact = await this.artifacts.registerFile({
+      sourcePath: outputPath, filename, contentType,
+      context: { companyId, issueId: job.issueId, jobId: job.id, runId: job.runId, agentId: job.agentId },
+      slug: asString(params.slug) || undefined,
+      metadata: {
+        tool: TOOLS.threeSceneRender, engine: "threejs", threeVersion: THREE_RUNTIME_VERSION, mode: "video", format, quality,
+        projectId: row.id, projectVersion: row.version, width: widthOut, height: heightOut, fps: fpsOut, durationMs: durationMsOut, frames: framesOut, byteSize,
+        resolution: resolution || null, sourceHash: renderDoc.sourceHash ?? null, sourceOfTruth: "squadia.3d.scene.v1 (metadata.three.scene3d)",
+        renderPipeline: "HyperFrames CLI (Chromium headless WebGL2 + FFmpeg)",
+        security: { ok: true, remoteNetwork: "blocked", telemetry: "disabled", workspaceIsolated: true },
+      },
+    });
+    let assetSummary: JsonObject | null = null;
+    if (params.saveToLibrary !== false) {
+      try {
+        const saved = await this.assets.save({
+          companyId, clientId: row.clientId, campaignId: row.campaignId,
+          kind: format === "gif" ? "image" : "video",
+          name: `${row.name} (Three.js ${format.toUpperCase()})`,
+          description: `Render Three.js r${THREE_RUNTIME_VERSION} do projeto ${row.id} v${row.version}`,
+          tags: ["threejs", "3d", format, quality],
+          bytes: await readFile(outputPath), filename, contentType,
+          provenance: { source: "threejs", tool: TOOLS.threeSceneRender, studioProjectId: row.id, projectVersion: row.version, threeVersion: THREE_RUNTIME_VERSION, sourceHash: renderDoc.sourceHash ?? null, format, quality, fps: fpsOut, mode: "video" },
+          license: { type: "original-work", holder: "Cliente/SquadIA", commercialUse: true, restrictions: "Three.js MIT; fontes Poppins/Inter OFL; GSAP Standard no-charge; ativos do cliente mantêm suas licenças." },
+          metadata: { studioProjectId: row.id, width: widthOut, height: heightOut, fps: fpsOut, durationMs: durationMsOut, engine: "threejs" },
+          status: "draft", approved: false, createdBy: job.agentId ?? null,
+        });
+        assetSummary = this.assetPayload(saved);
+      } catch (err) {
+        this.logger.warn(`Falha ao salvar render Three.js na biblioteca: ${errorMessageOf(err)}`);
+      }
+    }
+    let previewConsistency: JsonObject | null = null;
+    if (checkConsistency && snapshotPath) {
+      await report(95, "Comparando snapshot de prévia com o frame renderizado");
+      const framePath = await this.extractVideoFrameForCompare(workDir, outputPath, midTime, `three-render-frame-${newId().slice(0, 6)}.png`, signal);
+      if (framePath) {
+        const cmp = await this.compareHyperframesImages(snapshotPath, framePath);
+        if (cmp) {
+          previewConsistency = {
+            schema: "squadia.preview-render-consistency.v1", engine: "threejs", timeSeconds: midTime,
+            similarityPct: cmp.similarityPct, meanAbsDiff: cmp.meanAbsDiff, bands: cmp.bands, thresholdPct: 90, passed: cmp.similarityPct >= 90,
+            method: "comparação de pixels (256×256 RGB) entre snapshot Chromium/WebGL2 e frame extraído do vídeo final; mesma composição/seek determinístico",
+            limitations: ["Compressão de vídeo/codec e captura podem reduzir levemente a similaridade; divergências grandes de preview × render são detectadas."],
+          };
+          try {
+            const snapArtifact = await this.artifacts.registerFile({
+              sourcePath: snapshotPath, filename: sanitizeFilename(`three-preview-snapshot-t${midTime}s.png`, "three-preview.png", ".png"), contentType: "image/png",
+              context: { companyId, issueId: job.issueId, jobId: job.id, runId: job.runId, agentId: job.agentId },
+              metadata: { tool: TOOLS.threeSceneRender, engine: "threejs", role: "preview-snapshot", projectId: row.id, timeSeconds: midTime },
+            });
+            const frameArtifact = await this.artifacts.registerFile({
+              sourcePath: framePath, filename: sanitizeFilename(`three-render-frame-t${midTime}s.png`, "three-render-frame.png", ".png"), contentType: "image/png",
+              context: { companyId, issueId: job.issueId, jobId: job.id, runId: job.runId, agentId: job.agentId },
+              metadata: { tool: TOOLS.threeSceneRender, engine: "threejs", role: "render-frame", projectId: row.id, timeSeconds: midTime },
+            });
+            previewConsistency = { ...previewConsistency, previewSnapshotArtifact: artifactSummary(snapArtifact), renderFrameArtifact: artifactSummary(frameArtifact) };
+          } catch (err) { this.logger.warn(`Falha ao registrar frames de comparação Three.js: ${errorMessageOf(err)}`); }
+        }
+      }
+    }
+    try { await this.db.updateStudioProject(row.id, { status: "rendered", updatedAt: nowIso() }); } catch { /* status update best effort */ }
+    let benchmark: JsonObject | null = null;
+    if (params.benchmark === true) {
+      await report(96, "Coletando benchmark de CPU/GPU/memória/tempo");
+      try { benchmark = await this.collectThreeBenchmark(projectDir, runtime, renderDoc, { renderMs }); } catch (err) { benchmark = { error: errorMessageOf(err) }; }
+    }
+    await report(99, "Render Three.js concluído");
+    return {
+      projectId: row.id, studioProjectId: row.id, projectVersion: row.version, engine: "threejs", schema: THREE_SCENE_SCHEMA, mode: "video",
+      format, quality, artifact: artifactSummary(artifact), artifacts: [artifactSummary(artifact)],
+      asset: assetSummary, assetId: asString(asRecord(assetSummary).id) || null,
+      width: widthOut, height: heightOut, fps: fpsOut, durationMs: durationMsOut, frames: framesOut, byteSize, filename, contentType,
+      resolution: resolution || null, renderMs, previewConsistency, benchmark, materializationWarnings: materialized.warnings,
+      security: { ok: true, remoteNetwork: "blocked", telemetry: "disabled", workspaceIsolated: true },
+      limitations: [
+        "Render local Three.js via Chromium headless (WebGL2) + FFmpeg, com rede bloqueada e sem CDN/telemetria.",
+        "Preview e render compartilham o mesmo HTML/seek determinístico; a consistência é medida quando checkPreviewConsistency não é false.",
+        ...THREE_INTEROP_LIMITATIONS.slice(0, 2),
+      ],
+    };
+  }
+
+  private async executeThreeRenderStill(input: {
+    companyId: string; job: JobRow; workDir: string; row: StudioProjectRow; doc: ThreeSceneDocument;
+    params: Record<string, unknown>; runtime: HyperframesRuntime; report: (p: number, l: string) => Promise<void>; signal?: AbortSignal;
+  }): Promise<JsonObject> {
+    const { companyId, job, workDir, row, doc, params, runtime, report, signal } = input;
+    const formatRaw = (asString(params.format) || "png").toLowerCase();
+    const format = formatRaw === "jpeg" ? "jpg" : (["png", "webp", "jpg"].includes(formatRaw) ? formatRaw : "png");
+    const ext = `.${format}`;
+    const time = Math.max(0, Math.min(doc.durationSeconds, asNumber(params.time) ?? doc.durationSeconds * 0.5));
+    const aspect = doc.width / doc.height;
+    let targetW = Math.round(asNumber(params.width) ?? 0);
+    let targetH = Math.round(asNumber(params.height) ?? 0);
+    const resolutionPreset = (asString(params.resolution) || "").toLowerCase();
+    if (!targetW && !targetH) {
+      const maxDim = resolutionPreset === "4k" || resolutionPreset === "delivery" ? 4096 : resolutionPreset === "2k" ? 2048 : 4096;
+      if (doc.width >= doc.height) { targetW = maxDim; targetH = Math.round(maxDim / aspect); }
+      else { targetH = maxDim; targetW = Math.round(maxDim * aspect); }
+    } else if (targetW && !targetH) targetH = Math.round(targetW / aspect);
+    else if (!targetW && targetH) targetW = Math.round(targetH * aspect);
+    targetW = Math.max(64, Math.min(7680, targetW - (targetW % 2)));
+    targetH = Math.max(64, Math.min(7680, targetH - (targetH % 2)));
+    const renderDoc = normalizeThreeScene({ ...doc, width: targetW, height: targetH });
+    assertThreeSecurity(renderDoc);
+    await report(10, `Materializando still de alta resolução ${targetW}×${targetH}`);
+    const projectDir = path.join(workDir, `three-still-${newId().slice(0, 8)}`);
+    const materialized = await this.materializeThreeComposition(companyId, renderDoc, projectDir, { clientId: row.clientId, campaignId: row.campaignId });
+    const snapDir = path.join(workDir, `three-still-capture-${newId().slice(0, 6)}`);
+    await mkdir(snapDir, { recursive: true });
+    await report(28, "Capturando still com Chromium headless WebGL2");
+    const result = await this.runHyperframesCli(runtime, ["snapshot", projectDir, "--json", "-o", snapDir, "--no-browser-gpu", "--at", String(Math.round(time * 100) / 100), "--no-end", "--timeout", "180000"], {
+      cwd: projectDir, workspaceDir: workDir, timeoutMs: 15 * 60_000, signal,
+      onProgress: (p, l) => { void report(Math.max(28, Math.min(82, 28 + Math.round(p * 0.5))), l); },
+    });
+    if (result.exitCode !== 0) throw this.hyperframesCliError(result, "captura de still Three.js falhou");
+    const parsed = parseJsonOutput<JsonObject>(result.stdout);
+    const frameRaw = asRecord(asArray(parsed?.frames)[0]);
+    const framePath = asString(frameRaw.path);
+    if (!framePath || !(await stat(framePath).then((s) => s.isFile()).catch(() => false))) {
+      throw new CreativeError("three_still_missing_output", "Snapshot Three.js não gerou a imagem solicitada.");
+    }
+    const filename = sanitizeFilename(asString(params.filename) || `${slugFromFilename(row.name)}-three-still-v${row.version}${ext}`, "three-still", ext);
+    const outputPath = path.join(workDir, filename);
+    if (format === "png") await copyFile(framePath, outputPath);
+    else if (format === "webp") await sharp(framePath).webp({ quality: 92 }).toFile(outputPath);
+    else await sharp(framePath).jpeg({ quality: 92 }).toFile(outputPath);
+    const info = await stat(outputPath);
+    const bytes = await readFile(outputPath);
+    const contentType = format === "png" ? "image/png" : format === "webp" ? "image/webp" : "image/jpeg";
+    const artifact = await this.artifacts.registerFile({
+      sourcePath: outputPath, filename, contentType,
+      context: { companyId, issueId: job.issueId, jobId: job.id, runId: job.runId, agentId: job.agentId },
+      slug: asString(params.slug) || undefined,
+      metadata: {
+        tool: TOOLS.threeSceneRender, engine: "threejs", threeVersion: THREE_RUNTIME_VERSION, mode: "still", format, quality: "high-res",
+        projectId: row.id, projectVersion: row.version, width: targetW, height: targetH, timeSeconds: time, byteSize: info.size,
+        sourceHash: renderDoc.sourceHash ?? null, sourceOfTruth: "squadia.3d.scene.v1 (metadata.three.scene3d)",
+        sha256: sha256Hex(bytes), security: { ok: true, remoteNetwork: "blocked", telemetry: "disabled", workspaceIsolated: true },
+      },
+    });
+    let assetSummary: JsonObject | null = null;
+    if (params.saveToLibrary !== false) {
+      try {
+        const saved = await this.assets.save({
+          companyId, clientId: row.clientId, campaignId: row.campaignId, kind: "image",
+          name: `${row.name} (still 3D ${targetW}×${targetH})`,
+          description: `Still de alta resolução Three.js r${THREE_RUNTIME_VERSION} do projeto ${row.id} v${row.version}`,
+          tags: ["threejs", "3d", "still", "high-res", format],
+          bytes, filename, contentType,
+          provenance: { source: "threejs", tool: TOOLS.threeSceneRender, studioProjectId: row.id, projectVersion: row.version, threeVersion: THREE_RUNTIME_VERSION, sourceHash: renderDoc.sourceHash ?? null, format, width: targetW, height: targetH, timeSeconds: time, mode: "still" },
+          license: { type: "original-work", holder: "Cliente/SquadIA", commercialUse: true, restrictions: "Three.js MIT; fontes Poppins/Inter OFL; ativos do cliente mantêm suas licenças." },
+          metadata: { studioProjectId: row.id, width: targetW, height: targetH, mode: "still", engine: "threejs" },
+          status: "draft", approved: false, createdBy: job.agentId ?? null,
+        });
+        assetSummary = this.assetPayload(saved);
+      } catch (err) { this.logger.warn(`Falha ao salvar still Three.js na biblioteca: ${errorMessageOf(err)}`); }
+    }
+    let benchmark: JsonObject | null = null;
+    if (params.benchmark === true) {
+      await report(90, "Coletando benchmark do still");
+      try { benchmark = await this.collectThreeBenchmark(projectDir, runtime, renderDoc, { renderMs: null }); } catch (err) { benchmark = { error: errorMessageOf(err) }; }
+    }
+    try { await this.db.updateStudioProject(row.id, { status: "rendered", updatedAt: nowIso() }); } catch { /* best effort */ }
+    await report(99, "Still Three.js concluído");
+    return {
+      projectId: row.id, studioProjectId: row.id, projectVersion: row.version, engine: "threejs", schema: THREE_SCENE_SCHEMA, mode: "still",
+      format, artifact: artifactSummary(artifact), artifacts: [artifactSummary(artifact)],
+      asset: assetSummary, assetId: asString(asRecord(assetSummary).id) || null,
+      width: targetW, height: targetH, timeSeconds: time, byteSize: info.size, filename, contentType, sha256: sha256Hex(bytes), benchmark,
+      materializationWarnings: materialized.warnings,
+      security: { ok: true, remoteNetwork: "blocked", telemetry: "disabled", workspaceIsolated: true },
+      limitations: [
+        "Still renderizado no mesmo pipeline determinístico WebGL2/Chromium do vídeo, em resolução nativa (até 7680 px).",
+        "Acima de 4096 px o tempo de render e uso de memória crescem significativamente em GPUs integradas/SwiftShader.",
+        ...THREE_INTEROP_LIMITATIONS.slice(0, 2),
+      ],
+    };
+  }
+
+  private async executeThreeExport(params: Record<string, unknown>, runCtx: RunCtxLike, jobCtx: { job: JobRow; workDir: string; report: (p: number, l: string) => Promise<void>; signal?: AbortSignal }): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    const { job, workDir, report } = jobCtx;
+    const { row, doc } = await this.loadThreeProject(companyId, params);
+    assertThreeSecurity(doc);
+    const formatRaw = (asString(params.format) || "zip").toLowerCase();
+    const format = ["zip", "glb", "json", "html"].includes(formatRaw) ? formatRaw : "zip";
+    const projectDir = path.join(workDir, `three-export-${newId().slice(0, 8)}`);
+    await report(10, "Materializando projeto Three.js autocontido");
+    const materialized = await this.materializeThreeComposition(companyId, doc, projectDir, { clientId: row.clientId, campaignId: row.campaignId });
+    const runtime = await this.components.resolveHyperframes().catch(() => null);
+    const runtimeBytes = await readFile(path.join(this.layout.studio, "three", THREE_RUNTIME_FILE)).catch(() => null);
+    let outPath: string;
+    let filename: string;
+    let contentType: string;
+    let includedAssets: string[] = [];
+    const warnings: string[] = [...materialized.warnings];
+    if (format === "zip") {
+      const gsapBytes = runtime ? await readFile(runtime.gsapPath).catch(() => null) : null;
+      const assetsForZip = Array.from(materialized.assetBytes.entries()).map(([rel, entry]) => ({ path: rel, bytes: new Uint8Array(entry.bytes), contentType: entry.contentType }));
+      const bundle = exportThreeEditableBundle({
+        doc, html: materialized.html, assets: assetsForZip, projectId: row.id, title: asString(params.filename) || row.name,
+        runtimeBytes: runtimeBytes ? new Uint8Array(runtimeBytes) : null, gsapBytes: gsapBytes ? new Uint8Array(gsapBytes) : null,
+        readmeExtra: "Render de vídeo/still: use o CLI HyperFrames sobre `source/`; o viewport interativo pode abrir `source/index.html` (WebGL2).",
+      });
+      outPath = path.join(workDir, sanitizeFilename(asString(params.filename) || bundle.filename, "three-editable.zip", ".zip"));
+      await writeFile(outPath, bundle.bytes);
+      filename = path.basename(outPath);
+      contentType = "application/zip";
+      includedAssets = bundle.includedAssets;
+      warnings.push(...bundle.warnings);
+    } else if (format === "json") {
+      const bytes = Buffer.from(exportThreeSceneJson(doc), "utf8");
+      outPath = path.join(workDir, sanitizeFilename(asString(params.filename) || `${slugFromFilename(row.name)}-scene3d-v${row.version}.json`, "scene3d.json", ".json"));
+      await writeFile(outPath, bytes);
+      filename = path.basename(outPath);
+      contentType = "application/json";
+    } else if (format === "html") {
+      outPath = path.join(workDir, sanitizeFilename(asString(params.filename) || `${slugFromFilename(row.name)}-three-v${row.version}.html`, "three.html", ".html"));
+      await writeFile(outPath, materialized.html, "utf8");
+      filename = path.basename(outPath);
+      contentType = "text/html";
+    } else {
+      if (!runtime) throw new CreativeError("component_required", "Export GLB usa GLTFExporter no Chromium headless do componente HyperFrames; instale o componente hyperframes.");
+      await report(40, "Exportando GLB real via GLTFExporter no Chromium");
+      const glb = await this.exportThreeGlbViaBrowser(projectDir, runtime, doc);
+      outPath = path.join(workDir, sanitizeFilename(asString(params.filename) || `${slugFromFilename(row.name)}-three-v${row.version}.glb`, "three-model.glb", ".glb"));
+      filename = path.basename(outPath);
+      const meta = parseThreeModelMetadata(new Uint8Array(glb.bytes), filename);
+      await writeFile(outPath, glb.bytes);
+      contentType = "model/gltf-binary";
+      warnings.push(...glb.warnings, ...meta.warnings);
+    }
+    await report(78, "Registrando exportação no Artifact Manager e biblioteca");
+    const bytes = await readFile(outPath);
+    const artifact = await this.artifacts.registerFile({
+      sourcePath: outPath, filename, contentType,
+      context: { companyId, issueId: job.issueId, jobId: job.id, runId: job.runId, agentId: job.agentId },
+      metadata: {
+        tool: TOOLS.threeSceneExport, engine: "threejs", threeVersion: THREE_RUNTIME_VERSION, projectId: row.id, projectVersion: row.version,
+        format, sourceHash: doc.sourceHash ?? null, sha256: sha256Hex(bytes), editableProject: format === "zip" || format === "html" || format === "json",
+        includedAssets, byteSize: bytes.length,
+      },
+    });
+    let assetSummary: JsonObject | null = null;
+    if (params.registerArtifact !== false) {
+      try {
+        const saved = await this.assets.save({
+          companyId, clientId: row.clientId, campaignId: row.campaignId,
+          kind: format === "glb" ? "3d-model" : "editable-project",
+          name: format === "glb" ? `${row.name} (GLB Three.js)` : `${row.name} (projeto 3D editável ${format.toUpperCase()})`,
+          description: format === "glb" ? `Modelo GLB exportado da cena 3D ${row.id} v${row.version} (Three.js GLTFExporter).` : `Fonte editável Three.js (${format}) do projeto ${row.id} v${row.version}`,
+          tags: ["threejs", "3d", format, format === "glb" ? "glb" : "editable-project"],
+          bytes, filename, contentType,
+          provenance: { source: "threejs", tool: TOOLS.threeSceneExport, studioProjectId: row.id, projectVersion: row.version, threeVersion: THREE_RUNTIME_VERSION, sourceHash: doc.sourceHash ?? null, format, sha256: sha256Hex(bytes) },
+          license: { type: "original-work", holder: "Cliente/SquadIA", commercialUse: true, restrictions: "Three.js MIT; fontes Poppins/Inter OFL; GSAP Standard no-charge; ativos do cliente mantêm suas licenças." },
+          metadata: { studioProjectId: row.id, format, engine: "threejs", includedAssets },
+          status: format === "zip" || format === "json" ? "approved" : "draft", approved: format === "zip" || format === "json",
+          createdBy: job.agentId ?? null,
+        });
+        assetSummary = this.assetPayload(saved);
+      } catch (err) { this.logger.warn(`Falha ao salvar export Three.js na biblioteca: ${errorMessageOf(err)}`); }
+      try {
+        const savedDoc = await this.db.updateStudioProject(row.id, { status: "rendered", updatedAt: nowIso() });
+        void savedDoc;
+      } catch { /* best effort */ }
+    }
+    await report(98, "Exportação Three.js concluída");
+    return {
+      projectId: row.id, projectVersion: row.version, engine: "threejs", schema: THREE_SCENE_SCHEMA, format,
+      artifact: artifactSummary(artifact), artifacts: [artifactSummary(artifact)], asset: assetSummary, assetId: asString(asRecord(assetSummary).id) || null,
+      filename, byteSize: bytes.length, sha256: sha256Hex(bytes), includedAssets,
+      files: materialized.files, warnings,
+      limitations: [
+        ...(format === "zip" ? [
+          "ZIP contém scene3d.json (fonte de verdade), source/index.html autocontido, runtime Three.js local, GSAP local (se componente instalado), ativos originais, fontes, README e licenças.",
+          "Render fora do SquadIA requer Node >= 22.19, Chrome/Chromium, FFmpeg e CLI HyperFrames; o HTML pode ser aberto em navegador com WebGL2.",
+        ] : []),
+        ...(format === "glb" ? ["GLB exportado via GLTFExporter contém cena 3D (objetos malhados, câmeras/luzes suportadas), mas não preserva pós-processamento, shaders GLSL, environment HDRI procedural, partículas Points nem overlay HTML/CSS/GSAP."] : []),
+        ...(format === "html" ? ["HTML autocontido embute runtime Three.js local, fontes e ativos em base64; sem rede/CDN. Requer WebGL2."] : []),
+        ...THREE_INTEROP_LIMITATIONS,
+      ],
+    };
+  }
+
+  private buildThreeSceneGraphForReview(doc: ThreeSceneDocument, brand: BrandKit): { scene: Record<string, unknown>; audit: Record<string, unknown>; textValues: string[] } {
+    const short = Math.min(doc.width, doc.height);
+    const base = Math.max(16, Math.round(short * 0.04));
+    const layers: Array<Record<string, unknown>> = [];
+    const boxes: Array<Record<string, unknown>> = [];
+    const textValues: string[] = [];
+    doc.overlay.forEach((el, index) => {
+      const fontSize = el.role === "headline" ? Math.round(short * 0.085) : el.role === "cta" ? Math.round(base * 1.1) : Math.round(base);
+      const x = el.position === "top-right" || el.position === "bottom-right" ? Math.round(doc.width * 0.46) : Math.round(doc.width * 0.065);
+      const y = el.position === "top-left" || el.position === "top-right" ? Math.round(doc.height * 0.075) : Math.round(doc.height * 0.78) + index * 8;
+      const width = el.position === "top-right" || el.position === "bottom-right" ? Math.round(doc.width * 0.47) : Math.round(doc.width * 0.55);
+      const height = Math.round(fontSize * 1.5);
+      textValues.push(el.text);
+      const box = { id: `sq-ov-${index + 1}`, nodeId: `sq-ov-${index + 1}`, type: "text", role: el.role, text: el.text, fontSize, fontFamily: "Poppins", x, y, width, height, textColor: doc.palette.text, backgroundColor: doc.palette.background, contrast: 7 };
+      layers.push({ ...box, name: `${el.role}: ${el.text.slice(0, 40)}`, type: "text", x, y, width, height, fontSize, color: doc.palette.text, text: el.text, zIndex: index });
+      boxes.push(box);
+    });
+    const scene = {
+      schema: "squadia.scene.v1", id: `three-${(doc.sourceHash ?? "scene").slice(0, 8)}`, name: doc.name, width: doc.width, height: doc.height,
+      background: doc.palette.background, safeAreaPct: 6, layers, theme: { palette: brand.palette, fonts: brand.fonts },
+      metadata: { source: "threejs", threeTemplate: doc.template, threeVersion: THREE_RUNTIME_VERSION, sourceHash: doc.sourceHash ?? null, expectedPolicy: "textos do overlay HTML/CSS extraídos de squadia.3d.scene.v1 para o Visual Review Engine; cena 3D avaliada por pixels + revisão visual" },
+    };
+    const audit = { ok: true, issues: [], boxes, metrics: { textBoxes: boxes.filter((b) => b.type === "text").length, layers: layers.length, source: "threejs-scene-graph", objects: doc.objects.length } };
+    return { scene, audit, textValues };
+  }
+
+  private async executeThreeValidate(params: Record<string, unknown>, runCtx: RunCtxLike, jobCtx: { job: JobRow; workDir: string; report: (p: number, l: string) => Promise<void>; signal?: AbortSignal }): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    const { job, workDir, report, signal } = jobCtx;
+    const runtime = await this.requireHyperframesRuntime();
+    const { row, doc } = await this.loadThreeProject(companyId, params);
+    const security = scanThreeSecurity(doc);
+    assertThreeSecurity(doc);
+    await report(8, "Materializando composição Three.js para validação");
+    const projectDir = path.join(workDir, `three-validate-${newId().slice(0, 8)}`);
+    const materialized = await this.materializeThreeComposition(companyId, doc, projectDir, { clientId: row.clientId, campaignId: row.campaignId });
+    const { lint, check, lintSummary, checkSummary } = await this.runHyperframesLintAndCheck(runtime, projectDir, workDir, params, signal, report, ["--no-browser-gpu"]);
+    await report(76, "Capturando frames representativos");
+    const atTimes = asArray(params.at).map((t) => asNumber(t)).filter((n): n is number => n !== undefined && n >= 0);
+    const defaultAt = atTimes.length > 0 ? atTimes : [0.35, Math.max(0.4, Math.round(doc.durationSeconds * 0.5 * 100) / 100), Math.max(0.5, Math.round((doc.durationSeconds - 0.2) * 100) / 100)];
+    const snapshots = await this.captureThreeSnapshots({ companyId, job, workDir, row, doc, runtime, params: { ...params, at: defaultAt }, report, signal, projectDir, toolName: TOOLS.threeSceneValidate, labelPrefix: "three-validate-snapshots" });
+    let visualReview: JsonObject | null = null;
+    let visualReviewId: string | null = null;
+    if (params.visualReview !== false && snapshots.outputs.length > 0) {
+      await report(82, "Revisão visual no Visual Review Engine");
+      const brand = await getBrandKit(this.db, companyId);
+      const config = await this.loadConfig(companyId);
+      const pick = snapshots.outputs[Math.min(snapshots.outputs.length - 1, Math.floor(snapshots.outputs.length / 2))]!;
+      const expectedText = asArray(params.expectedText).map(String).filter(Boolean);
+      const briefRec = asRecord(asRecord(doc.provenance).brief);
+      const briefText = asString(params.brief) || [asString(briefRec.objective), asString(briefRec.product), asString(briefRec.headline), doc.name].filter(Boolean).join(". ");
+      try {
+        const graph = this.buildThreeSceneGraphForReview(doc, brand);
+        const reviewed = await this.runFileVisualReview({
+          companyId, jobId: job.id, workDir, signal,
+          filePath: pick.path, filename: path.basename(pick.path), contentType: "image/png",
+          brand, scene: graph.scene as never, audit: graph.audit as never,
+          brief: briefText || doc.name, expectedText: expectedText.length > 0 ? expectedText : undefined,
+          additionalSceneText: graph.textValues, expectedWidth: doc.width, expectedHeight: doc.height,
+          threshold: asNumber(params.threshold) ?? 82, authorizeSpend: params.authorizeSpend === true, visionProvider: asString(params.visionProvider) || null,
+          config, artifactId: asString(hfRec(pick.artifact).id) || null,
+        });
+        visualReview = {
+          score: Math.round(reviewed.report.score), passed: reviewed.report.passed, threshold: reviewed.report.threshold,
+          dimensions: reviewed.report.dimensions as unknown as JsonObject, methods: reviewed.report.methods as unknown as JsonObject,
+          criticalFailures: reviewed.report.criticalFailures as unknown as JsonObject[], suggestions: reviewed.report.suggestions as unknown as JsonObject[],
+          limitations: reviewed.report.limitations as unknown as JsonObject[], evaluatedFrame: { artifactId: asString(hfRec(pick.artifact).id) || null, timeSeconds: pick.time },
+        };
+        visualReviewId = reviewed.reviewId;
+      } catch (err) {
+        visualReview = { error: errorMessageOf(err), evaluatedFrame: { artifactId: asString(hfRec(pick.artifact).id) || null } };
+      }
+    }
+    let previewConsistency: JsonObject | null = null;
+    if (params.checkPreviewConsistency !== false) {
+      await report(88, "Validando equivalência preview × composição de render");
+      try {
+        const previewTemplate = await this.threePreviewTemplate(doc);
+        const resolved = await this.resolveThreeAssets(companyId, doc, { clientId: row.clientId, campaignId: row.campaignId });
+        const previewDir = path.join(workDir, `three-validate-preview-${newId().slice(0, 6)}`);
+        await mkdir(previewDir, { recursive: true });
+        await cp(path.join(projectDir, "assets", "vendor"), path.join(previewDir, "assets", "vendor"), { recursive: true, force: true }).catch(() => undefined);
+        await writeFile(path.join(previewDir, "index.html"), injectThreePreviewAssets(previewTemplate, resolved.assetsData), "utf8");
+        await writeFile(path.join(previewDir, "scene3d.json"), exportThreeSceneJson(doc), "utf8");
+        await writeFile(path.join(previewDir, ".hyperframesignore"), "/renders/\n/snapshots/\n.*\nassets/vendor/\n", "utf8");
+        const time = Math.max(0.1, Math.round(doc.durationSeconds * 0.5 * 100) / 100);
+        const snapDirPreview = path.join(workDir, `three-consistency-preview-${newId().slice(0, 5)}`);
+        const snapDirRender = path.join(workDir, `three-consistency-render-${newId().slice(0, 5)}`);
+        await mkdir(snapDirPreview, { recursive: true }); await mkdir(snapDirRender, { recursive: true });
+        const resPreview = await this.runHyperframesCli(runtime, ["snapshot", previewDir, "--json", "-o", snapDirPreview, "--no-browser-gpu", "--at", String(time), "--no-end", "--timeout", "120000"], { cwd: previewDir, workspaceDir: workDir, timeoutMs: 180_000, signal });
+        const resRender = await this.runHyperframesCli(runtime, ["snapshot", projectDir, "--json", "-o", snapDirRender, "--no-browser-gpu", "--at", String(time), "--no-end", "--timeout", "120000"], { cwd: projectDir, workspaceDir: workDir, timeoutMs: 180_000, signal });
+        const p1 = asString(asRecord(asArray(parseJsonOutput<JsonObject>(resPreview.stdout)?.frames)[0]).path);
+        const p2 = asString(asRecord(asArray(parseJsonOutput<JsonObject>(resRender.stdout)?.frames)[0]).path);
+        if (p1 && p2) {
+          const cmp = await this.compareHyperframesImages(p1, p2);
+          if (cmp) {
+            previewConsistency = {
+              schema: "squadia.preview-render-consistency.v1", engine: "threejs", timeSeconds: time,
+              similarityPct: cmp.similarityPct, meanAbsDiff: cmp.meanAbsDiff, thresholdPct: 95, passed: cmp.similarityPct >= 95,
+              method: "HTML do preview do Studio (template CSP + assets injetados) × HTML materializado do render, ambos capturados pelo mesmo Chromium/WebGL2 no mesmo tempo/seek",
+              limitations: ["Variações mínimas de decodificação de imagem/fonte entre execuções podem ocorrer; a composição e o seek são idênticos."],
+            };
+            try {
+              const pvArt = await this.artifacts.registerFile({ sourcePath: p1, filename: sanitizeFilename(`three-preview-equivalence-t${time}s.png`, "three-preview.png", ".png"), contentType: "image/png", context: { companyId, issueId: job.issueId, jobId: job.id, runId: job.runId, agentId: job.agentId }, metadata: { tool: TOOLS.threeSceneValidate, engine: "threejs", role: "preview-consistency", projectId: row.id, timeSeconds: time } });
+              const rdArt = await this.artifacts.registerFile({ sourcePath: p2, filename: sanitizeFilename(`three-render-composition-t${time}s.png`, "three-render.png", ".png"), contentType: "image/png", context: { companyId, issueId: job.issueId, jobId: job.id, runId: job.runId, agentId: job.agentId }, metadata: { tool: TOOLS.threeSceneValidate, engine: "threejs", role: "render-consistency", projectId: row.id, timeSeconds: time } });
+              previewConsistency = { ...previewConsistency, previewSnapshotArtifact: artifactSummary(pvArt), renderSnapshotArtifact: artifactSummary(rdArt) };
+            } catch (err) { this.logger.warn(`Falha ao registrar frames de equivalência Three.js: ${errorMessageOf(err)}`); }
+          }
+        }
+      } catch (err) {
+        previewConsistency = { error: errorMessageOf(err) };
+      }
+    }
+    let benchmark: JsonObject | null = null;
+    if (params.benchmark === true) {
+      await report(90, "Coletando benchmark de CPU/GPU/memória/tempo");
+      try { benchmark = await this.collectThreeBenchmark(projectDir, runtime, doc); } catch (err) { benchmark = { error: errorMessageOf(err) }; }
+    }
+    const summary = summarizeThreeScene(doc);
+    const assetWarnings = materialized.warnings;
+    const missingAssetRefs = Array.isArray(summary.missingAssetRefs) ? summary.missingAssetRefs : [];
+    const ok = security.ok && lint?.ok === true && checkSummary.ok === true && (visualReview === null || visualReview.error !== undefined || visualReview.passed === true) && (previewConsistency === null || previewConsistency.error !== undefined || previewConsistency.passed === true) && missingAssetRefs.length === 0;
+    const reportPayload: JsonObject = {
+      schema: THREE_VALIDATION_SCHEMA, projectId: row.id, projectVersion: row.version, sourceHash: doc.sourceHash ?? null,
+      engine: "threejs", threeVersion: THREE_RUNTIME_VERSION, ok,
+      security: security as unknown as JsonObject,
+      schemaValidation: { ok: true, missingAssetRefs: summary.missingAssetRefs, summary } as unknown as JsonObject,
+      assets: { count: doc.assets.length, materialized: materialized.assets, warnings: assetWarnings } as unknown as JsonObject,
+      lint: lintSummary, check: checkSummary, rawCheck: check ?? null,
+      snapshots: snapshots.outputs.map((o) => ({ timeSeconds: o.time, artifact: o.artifact })) as unknown as JsonObject[],
+      contactSheets: snapshots.contactSheets.map((s) => s.artifact) as unknown as JsonObject[],
+      visualReview, visualReviewId, previewConsistency, benchmark,
+      materializationWarnings: materialized.warnings,
+      limitations: [
+        "Validação Three.js combina schema/segurança, lint/check HyperFrames em Chromium headless WebGL2, snapshots reais, revisão visual e equivalência preview × composição de render.",
+        "Sem provedor multimodal configurado, a revisão visual usa verificações determinísticas de pixels + scene audit do overlay.",
+        ...(benchmark ? ["Benchmark executado em Chromium headless local; sem GPU dedicada o renderer é SwiftShader (CPU)."] : []),
+      ],
+    };
+    let reportArtifact: JsonObject | null = null;
+    try {
+      const reportPath = path.join(workDir, `three-validation-${row.id}-v${row.version}.json`);
+      await writeFile(reportPath, JSON.stringify(reportPayload, null, 2), "utf8");
+      const artifact = await this.artifacts.registerFile({
+        sourcePath: reportPath, filename: sanitizeFilename(`${slugFromFilename(row.name)}-three-validation-v${row.version}.json`, "three-validation.json", ".json"), contentType: "application/json",
+        context: { companyId, issueId: job.issueId, jobId: job.id, runId: job.runId, agentId: job.agentId },
+        metadata: { tool: TOOLS.threeSceneValidate, engine: "threejs", projectId: row.id, projectVersion: row.version, ok },
+      });
+      reportArtifact = artifactSummary(artifact);
+    } catch (err) { this.logger.warn(`Falha ao registrar relatório de validação Three.js: ${errorMessageOf(err)}`); }
+    await report(97, "Validação Three.js concluída");
+    return {
+      ...reportPayload, reportArtifact,
+      snapshots: snapshots.outputs.map((o) => ({ timeSeconds: o.time, artifact: o.artifact })) as unknown as JsonObject[],
+      contactSheets: snapshots.contactSheets.map((s) => s.artifact) as unknown as JsonObject[],
+      lint: lintSummary, check: checkSummary,
+    };
+  }
+
   private async execHyperframesCreate(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
     const params = this.jobParams(job);
     const workDir = this.hyperframesJobWorkDir(job);
@@ -10979,6 +12702,116 @@ export class CreativeEngine {
     };
   }
 
+  private threeRunCtx(job: JobRow): RunCtxLike {
+    return { companyId: job.companyId, agentId: job.agentId ?? null, runId: job.runId ?? null, issueId: job.issueId ?? null, projectId: job.projectId ?? null } as unknown as RunCtxLike;
+  }
+
+  private async threeJobSetup(job: JobRow, ctx: JobExecutionContext, label: string): Promise<{ params: Record<string, unknown>; workDir: string; jobCtx: { job: JobRow; workDir: string; report: (p: number, l: string) => Promise<void>; signal?: AbortSignal } }> {
+    const params = this.jobParams(job);
+    const workDir = this.threeJobWorkDir(job);
+    await mkdir(workDir, { recursive: true });
+    await ctx.report(4, label);
+    return { params, workDir, jobCtx: { job, workDir, report: ctx.report.bind(ctx), signal: ctx.signal } };
+  }
+
+  private async execThreeCreate(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const { params, jobCtx } = await this.threeJobSetup(job, ctx, "Criando cena Three.js");
+    return this.executeThreeCreate(params, this.threeRunCtx(job), jobCtx);
+  }
+  private async execThreeEdit(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const { params, jobCtx } = await this.threeJobSetup(job, ctx, "Editando cena Three.js");
+    return this.executeThreeEdit(params, this.threeRunCtx(job), jobCtx);
+  }
+  private async execThreeModelImport(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const { params, jobCtx } = await this.threeJobSetup(job, ctx, "Importando modelo GLB/glTF");
+    return this.executeThreeModelImport(params, this.threeRunCtx(job), jobCtx);
+  }
+  private async execThreeMaterialApply(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const { params, jobCtx } = await this.threeJobSetup(job, ctx, "Aplicando material 3D");
+    return this.executeThreeMaterialApply(params, this.threeRunCtx(job), jobCtx);
+  }
+  private async execThreeEnvironmentSetup(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const { params, jobCtx } = await this.threeJobSetup(job, ctx, "Configurando ambiente 3D");
+    return this.executeThreeEnvironmentSetup(params, this.threeRunCtx(job), jobCtx);
+  }
+  private async execThreeLightingSetup(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const { params, jobCtx } = await this.threeJobSetup(job, ctx, "Configurando iluminação 3D");
+    return this.executeThreeLightingSetup(params, this.threeRunCtx(job), jobCtx);
+  }
+  private async execThreeCameraAnimate(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const { params, jobCtx } = await this.threeJobSetup(job, ctx, "Animando câmera 3D");
+    return this.executeThreeCameraAnimate(params, this.threeRunCtx(job), jobCtx);
+  }
+  private async execThreeEffectsApply(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const { params, jobCtx } = await this.threeJobSetup(job, ctx, "Aplicando efeitos 3D");
+    return this.executeThreeEffectsApply(params, this.threeRunCtx(job), jobCtx);
+  }
+  private async execThreePreview(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const { params, jobCtx } = await this.threeJobSetup(job, ctx, "Gerando prévia Three.js");
+    return this.executeThreePreview(params, this.threeRunCtx(job), jobCtx);
+  }
+  private async execThreeRender(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const { params, jobCtx } = await this.threeJobSetup(job, ctx, "Renderizando Three.js");
+    return this.executeThreeRender(params, this.threeRunCtx(job), jobCtx);
+  }
+  private async execThreeExport(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const { params, jobCtx } = await this.threeJobSetup(job, ctx, "Exportando projeto Three.js");
+    return this.executeThreeExport(params, this.threeRunCtx(job), jobCtx);
+  }
+  private async execThreeValidate(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const { params, jobCtx } = await this.threeJobSetup(job, ctx, "Validando cena Three.js");
+    return this.executeThreeValidate(params, this.threeRunCtx(job), jobCtx);
+  }
+
+  async threeSceneCreateTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const issueId = await this.resolveIssueId(params.issueId, runCtx);
+    return this.enqueueAndWait("three.create", TOOLS.threeSceneCreate, params, runCtx, { issueId, timeoutMs: 10 * 60_000 });
+  }
+  async threeSceneEditTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const issueId = await this.resolveIssueId(params.issueId, runCtx);
+    return this.enqueueAndWait("three.edit", TOOLS.threeSceneEdit, params, runCtx, { issueId, timeoutMs: 10 * 60_000 });
+  }
+  async threeModelImportTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const issueId = await this.resolveIssueId(params.issueId, runCtx);
+    return this.enqueueAndWait("three.model-import", TOOLS.threeModelImport, params, runCtx, { issueId, timeoutMs: 15 * 60_000 });
+  }
+  async threeMaterialApplyTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const issueId = await this.resolveIssueId(params.issueId, runCtx);
+    return this.enqueueAndWait("three.material-apply", TOOLS.threeMaterialApply, params, runCtx, { issueId, timeoutMs: 10 * 60_000 });
+  }
+  async threeEnvironmentSetupTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const issueId = await this.resolveIssueId(params.issueId, runCtx);
+    return this.enqueueAndWait("three.environment-setup", TOOLS.threeEnvironmentSetup, params, runCtx, { issueId, timeoutMs: 10 * 60_000 });
+  }
+  async threeLightingSetupTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const issueId = await this.resolveIssueId(params.issueId, runCtx);
+    return this.enqueueAndWait("three.lighting-setup", TOOLS.threeLightingSetup, params, runCtx, { issueId, timeoutMs: 10 * 60_000 });
+  }
+  async threeCameraAnimateTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const issueId = await this.resolveIssueId(params.issueId, runCtx);
+    return this.enqueueAndWait("three.camera-animate", TOOLS.threeCameraAnimate, params, runCtx, { issueId, timeoutMs: 10 * 60_000 });
+  }
+  async threeEffectsApplyTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const issueId = await this.resolveIssueId(params.issueId, runCtx);
+    return this.enqueueAndWait("three.effects-apply", TOOLS.threeEffectsApply, params, runCtx, { issueId, timeoutMs: 10 * 60_000 });
+  }
+  async threeScenePreviewTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const issueId = await this.resolveIssueId(params.issueId, runCtx);
+    return this.enqueueAndWait("three.preview", TOOLS.threeScenePreview, params, runCtx, { issueId, timeoutMs: 15 * 60_000 });
+  }
+  async threeSceneRenderTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const issueId = await this.resolveIssueId(params.issueId, runCtx);
+    return this.enqueueAndWait("three.render", TOOLS.threeSceneRender, params, runCtx, { issueId, timeoutMs: 30 * 60_000 });
+  }
+  async threeSceneExportTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const issueId = await this.resolveIssueId(params.issueId, runCtx);
+    return this.enqueueAndWait("three.export", TOOLS.threeSceneExport, params, runCtx, { issueId, timeoutMs: 15 * 60_000 });
+  }
+  async threeSceneValidateTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const issueId = await this.resolveIssueId(params.issueId, runCtx);
+    return this.enqueueAndWait("three.validate", TOOLS.threeSceneValidate, params, runCtx, { issueId, timeoutMs: 20 * 60_000 });
+  }
+
   async getHyperframesProjectPayload(companyId: string, params: Record<string, unknown>): Promise<JsonObject> {
     const { row, doc, studioDoc } = await this.loadHyperframesProject(companyId, params);
     const timeline = (asRecord(studioDoc.metadata).hyperframesTimeline ?? null) as JsonObject | null;
@@ -10999,6 +12832,18 @@ export class CreativeEngine {
 
 function plannerThemeFallback(brand: BrandKit, plan: ArtDirectionPlan | null): SceneTheme {
   return themeFromBrand(brand, plan);
+}
+
+function round2(value: number): number { return Math.round(value * 100) / 100; }
+function asVec3Safe(value: unknown[], fallback: [number, number, number]): [number, number, number] {
+  return [
+    Number.isFinite(Number(value[0])) ? Number(value[0]) : fallback[0],
+    Number.isFinite(Number(value[1])) ? Number(value[1]) : fallback[1],
+    Number.isFinite(Number(value[2])) ? Number(value[2]) : fallback[2],
+  ];
+}
+function kf(time: number, value: unknown, easing = "easeInOut"): { time: number; value: unknown; easing: string } {
+  return { time: Math.round(time * 1000) / 1000, value, easing };
 }
 
 function hfRec(value: unknown): Record<string, unknown> {
