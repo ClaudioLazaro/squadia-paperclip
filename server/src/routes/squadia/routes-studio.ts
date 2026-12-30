@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import sharp from "sharp";
@@ -565,6 +565,33 @@ async function sendStoredFile(res: Response, filePath: string, contentType: stri
   });
 }
 
+async function enqueueCreativeJob(
+  database: Db,
+  input: { companyId: string; projectId?: string | null; toolName: string; kind: string; params: Record<string, unknown>; timeoutMs: number; label: string },
+): Promise<string> {
+  const jobId = randomUUID();
+  const now = nowIso();
+  await database.execute(sql`
+    insert into ${sql.raw(T.jobs)}
+      (id, company_id, issue_id, project_id, run_id, agent_id, tool_name, kind, status, progress, progress_label, params, result, error, error_code, attempts, max_attempts, timeout_ms, cancel_requested, work_dir, created_at, started_at, finished_at, updated_at)
+    values
+      (${jobId}, ${input.companyId}, null, ${input.projectId ?? null}, null, null, ${input.toolName}, ${input.kind}, ${"queued"}, 0, ${input.label}, ${JSON.stringify(input.params)}::jsonb,
+       null, null, null, 0, 1, ${input.timeoutMs}, false, null, ${now}, null, null, ${now})
+  `);
+  return jobId;
+}
+
+async function resolveHyperframesGsapPath(): Promise<string | null> {
+  const base = path.join(resolveCreativeDataDir(), "components", "hyperframes");
+  const dirs = await readdir(base, { withFileTypes: true }).catch(() => []);
+  for (const dir of dirs.filter((d) => d.isDirectory()).sort((a, b) => b.name.localeCompare(a.name))) {
+    const candidate = path.join(base, dir.name, "node_modules", "gsap", "dist", "gsap.min.js");
+    const info = await stat(candidate).catch(() => null);
+    if (info?.isFile()) return candidate;
+  }
+  return null;
+}
+
 export function registerStudioRoutes(router: Router, db?: Db): void {
   const withDb = async (handler: (database: Db) => Promise<void>, res: Response): Promise<void> => {
     if (!db) {
@@ -676,6 +703,8 @@ export function registerStudioRoutes(router: Router, db?: Db): void {
       }
       const videoModeRaw = asString(body.videoMode) || asString(priorSpec.videoMode);
       const videoMode = ["auto", "generative", "programmatic", "hybrid"].includes(videoModeRaw) ? videoModeRaw : undefined;
+      const renderEngineRaw = asString(body.renderEngine) || asString(priorSpec.renderEngine);
+      const renderEngine = ["auto", "studio", "hyperframes"].includes(renderEngineRaw) ? renderEngineRaw : undefined;
       const spec: Record<string, unknown> = {
         kind,
         width: dims.width,
@@ -691,6 +720,7 @@ export function registerStudioRoutes(router: Router, db?: Db): void {
         allowLocalFallback: body.allowLocalFallback === false ? false : true,
         requireVisionReview: quality === "premium",
         ...(videoMode ? { videoMode } : {}),
+        ...(renderEngine ? { renderEngine } : {}),
         ...(body.requireGenerative === true || priorSpec.requireGenerative === true ? { requireGenerative: true } : {}),
         ...(referenceAssetIds.length > 0 ? { referenceAssetIds: referenceAssetIds.slice(0, 20) } : {}),
         ...(memoryIds.length > 0 ? { memoryIds: memoryIds.slice(0, 20) } : {}),
@@ -1769,5 +1799,247 @@ export function registerStudioRoutes(router: Router, db?: Db): void {
         })),
       });
     }, res);
+  });
+
+  // -------------------------------------------------------------------------
+  // HyperFrames programmatic audiovisual composition (fb28)
+  // -------------------------------------------------------------------------
+
+  router.post("/creative/hyperframes/create", async (req: Request, res: Response) => {
+    await withDb(async (database) => {
+      const body = asRecord(req.body);
+      const companyId = requireCompany(body.companyId ?? req.query.companyId);
+      const clientId = asString(body.clientId).trim() || null;
+      const campaignId = asString(body.campaignId).trim() || null;
+      const prompt = (asString(body.prompt) || asString(body.objective) || asString(asRecord(body.brief).objective)).trim();
+      const name = asString(body.name).trim().slice(0, 160);
+      if (!prompt && !name && !body.brief && !body.scenes && !body.html && !body.files) {
+        throw new SquadiaError(400, "Descreva o que você quer criar (prompt/brief) ou envie scenes/html autorais.");
+      }
+      const referenceAnalysisIdRaw = asString(body.referenceAnalysisId).trim();
+      let referenceAnalysisId: string | null = null;
+      if (referenceAnalysisIdRaw) {
+        referenceAnalysisId = requireUuid(referenceAnalysisIdRaw, "referenceAnalysisId");
+        const refRows = await rowsOf(database, sql`
+          select id, company_id, client_id, campaign_id, status from ${sql.raw(T.videoAnalyses)}
+          where id = ${referenceAnalysisId} and company_id = ${companyId} limit 1
+        `);
+        const ref = refRows[0];
+        if (!ref) throw new SquadiaError(404, "Análise audiovisual de referência não encontrada.");
+        if (ref.status !== "succeeded") throw new SquadiaError(409, "A análise audiovisual de referência ainda não foi concluída.");
+        if (ref.client_id && String(ref.client_id) !== (clientId ?? "")) throw new SquadiaError(403, "A análise de referência pertence a outro cliente e não pode orientar esta composição.");
+        if (ref.campaign_id && String(ref.campaign_id) !== (campaignId ?? "")) throw new SquadiaError(403, "A análise de referência pertence a outra campanha e não pode orientar esta composição.");
+      }
+      const params: Record<string, unknown> = {
+        companyId,
+        clientId,
+        campaignId,
+        name: name || undefined,
+        prompt: prompt || undefined,
+        brief: body.brief && typeof body.brief === "object" ? body.brief : undefined,
+        scenes: Array.isArray(body.scenes) ? body.scenes : undefined,
+        template: asString(body.template) || undefined,
+        style: asString(body.style) || undefined,
+        motion: asString(body.motion) || undefined,
+        kind: asString(body.kind) || undefined,
+        width: asNumber(body.width), height: asNumber(body.height), fps: asNumber(body.fps), durationSeconds: asNumber(body.durationSeconds),
+        palette: body.palette && typeof body.palette === "object" ? body.palette : undefined,
+        fonts: body.fonts && typeof body.fonts === "object" ? body.fonts : undefined,
+        referenceAssetIds: Array.isArray(body.referenceAssetIds) ? body.referenceAssetIds : undefined,
+        assets: Array.isArray(body.assets) ? body.assets : undefined,
+        components: Array.isArray(body.components) ? body.components : undefined,
+        files: body.files && typeof body.files === "object" ? body.files : undefined,
+        html: asString(body.html) || undefined,
+        variables: body.variables && typeof body.variables === "object" ? body.variables : undefined,
+        referenceAnalysisId,
+      };
+      const jobId = await enqueueCreativeJob(database, {
+        companyId, toolName: "creative_hyperframes_create", kind: "hyperframes.create", params,
+        timeoutMs: 10 * 60_000, label: "Criando composição HyperFrames na fila",
+      });
+      res.status(202).json({ jobId, status: "queued", kind: "hyperframes.create" });
+    }, res);
+  });
+
+  router.post("/creative/hyperframes/projects/:id/edit", async (req: Request, res: Response) => {
+    await withDb(async (database) => {
+      const body = asRecord(req.body);
+      const companyId = requireCompany(body.companyId ?? req.query.companyId);
+      const id = requireUuid(req.params.id, "projectId");
+      if (!asString(body.instruction).trim() && !Array.isArray(body.operations)) {
+        throw new SquadiaError(400, "Informe instruction ou operations para editar.");
+      }
+      const rows = await rowsOf(database, sql`select id, document from ${sql.raw(T.projects)} where id = ${id} and company_id = ${companyId} limit 1`);
+      if (!rows[0]) throw new SquadiaError(404, "Projeto do Creative Studio não encontrado.");
+      const hf = asRecord(asRecord(rows[0].document).metadata).hyperframes;
+      if (asRecord(hf).schema !== "squadia.hyperframes.v1") throw new SquadiaError(400, "Projeto não é HyperFrames.");
+      const jobId = await enqueueCreativeJob(database, {
+        companyId, projectId: id, toolName: "creative_hyperframes_edit", kind: "hyperframes.edit",
+        params: { companyId, projectId: id, instruction: asString(body.instruction) || undefined, operations: Array.isArray(body.operations) ? body.operations : undefined, note: asString(body.note) || undefined },
+        timeoutMs: 10 * 60_000, label: "Editando composição HyperFrames na fila",
+      });
+      res.status(202).json({ jobId, projectId: id, status: "queued", kind: "hyperframes.edit" });
+    }, res);
+  });
+
+  const hyperframesJobRoute = (
+    path: string,
+    kind: string,
+    toolName: string,
+    timeoutMs: number,
+    label: string,
+    pickParams: (body: Record<string, unknown>, companyId: string, projectId: string) => Record<string, unknown>,
+  ) => {
+    router.post(path, async (req: Request, res: Response) => {
+      await withDb(async (database) => {
+        const body = asRecord(req.body);
+        const companyId = requireCompany(body.companyId ?? req.query.companyId);
+        const id = requireUuid(req.params.id, "projectId");
+        const rows = await rowsOf(database, sql`select id, document from ${sql.raw(T.projects)} where id = ${id} and company_id = ${companyId} limit 1`);
+        if (!rows[0]) throw new SquadiaError(404, "Projeto do Creative Studio não encontrado.");
+        const hf = asRecord(asRecord(rows[0].document).metadata).hyperframes;
+        if (asRecord(hf).schema !== "squadia.hyperframes.v1") throw new SquadiaError(400, "Projeto não é HyperFrames.");
+        const params = { companyId, projectId: id, ...pickParams(body, companyId, id) };
+        const jobId = await enqueueCreativeJob(database, { companyId, projectId: id, toolName, kind, params, timeoutMs, label });
+        res.status(202).json({ jobId, projectId: id, status: "queued", kind });
+      }, res);
+    });
+  };
+
+  hyperframesJobRoute("/creative/hyperframes/projects/:id/render", "hyperframes.render", "creative_hyperframes_render", 30 * 60_000, "Renderizando HyperFrames na fila", (body) => ({
+    format: asString(body.format) || "mp4",
+    fps: asNumber(body.fps),
+    quality: asString(body.quality) || undefined,
+    resolution: asString(body.resolution) || undefined,
+    width: asNumber(body.width), height: asNumber(body.height),
+    variables: body.variables && typeof body.variables === "object" ? body.variables : undefined,
+    filename: asString(body.filename) || undefined,
+    slug: asString(body.slug) || undefined,
+    checkPreviewConsistency: body.checkPreviewConsistency !== false,
+    saveToLibrary: body.saveToLibrary !== false,
+    timeoutSeconds: asNumber(body.timeoutSeconds),
+  }));
+  hyperframesJobRoute("/creative/hyperframes/projects/:id/validate", "hyperframes.validate", "creative_hyperframes_validate", 20 * 60_000, "Validando HyperFrames na fila", (body) => ({
+    threshold: asNumber(body.threshold), visualReview: body.visualReview !== false,
+    brief: asString(body.brief) || undefined,
+    expectedText: Array.isArray(body.expectedText) ? body.expectedText : undefined,
+    at: Array.isArray(body.at) ? body.at : undefined,
+    frames: asNumber(body.frames), samples: asNumber(body.samples),
+    authorizeSpend: body.authorizeSpend === true,
+    visionProvider: asString(body.visionProvider) || undefined,
+    timeoutSeconds: asNumber(body.timeoutSeconds),
+  }));
+  hyperframesJobRoute("/creative/hyperframes/projects/:id/snapshot", "hyperframes.snapshot", "creative_hyperframes_snapshot", 15 * 60_000, "Capturando frames HyperFrames na fila", (body) => ({
+    at: Array.isArray(body.at) ? body.at : undefined,
+    frames: asNumber(body.frames), range: asString(body.range) || undefined,
+    zoom: asString(body.zoom) || undefined, angle: asString(body.angle) || undefined,
+    output: asString(body.output) || undefined,
+    timeoutSeconds: asNumber(body.timeoutSeconds),
+  }));
+  hyperframesJobRoute("/creative/hyperframes/projects/:id/preview", "hyperframes.preview", "creative_hyperframes_preview", 10 * 60_000, "Gerando preview HyperFrames na fila", (body) => ({
+    at: Array.isArray(body.at) ? body.at : undefined,
+    frames: asNumber(body.frames),
+    timeoutSeconds: asNumber(body.timeoutSeconds),
+  }));
+  hyperframesJobRoute("/creative/hyperframes/projects/:id/export", "hyperframes.export", "creative_hyperframes_export", 15 * 60_000, "Exportando projeto HyperFrames na fila", (body) => ({
+    filename: asString(body.filename) || undefined,
+    includeAssets: body.includeAssets !== false,
+  }));
+
+  router.get("/creative/hyperframes/projects/:id/timeline", async (req: Request, res: Response) => {
+    await withDb(async (database) => {
+      const companyId = requireCompany(req.query.companyId);
+      const id = requireUuid(req.params.id, "projectId");
+      const rows = await rowsOf(database, sql`select id, name, document, version from ${sql.raw(T.projects)} where id = ${id} and company_id = ${companyId} limit 1`);
+      const row = rows[0];
+      if (!row) throw new SquadiaError(404, "Projeto do Creative Studio não encontrado.");
+      const doc = asRecord(row.document);
+      const meta = asRecord(doc.metadata);
+      const hf = asRecord(meta.hyperframes);
+      if (hf.schema !== "squadia.hyperframes.v1") throw new SquadiaError(400, "Projeto não é HyperFrames.");
+      res.json({
+        projectId: id,
+        version: Number(row.version ?? 1),
+        sourceOfTruth: "HyperFrames HTML/CSS/JS/GSAP (metadata.hyperframes)",
+        timeline: meta.hyperframesTimeline ?? null,
+        notes: [
+          "Timeline derivada do HTML/GSAP (fonte de verdade); edite via creative_hyperframes_edit para alterar o HTML.",
+          "OTIO é gerado sob demanda por creative_hyperframes_timeline (janelas de clipes + metadados; tweens GSAP não são convertidos).",
+        ],
+      });
+    }, res);
+  });
+
+  // Serve the versioned HyperFrames project source (preview/player) inside an isolated CSP sandbox.
+  router.get(/^\/creative\/hyperframes\/projects\/([0-9a-f-]{36})\/view\/([0-9a-f-]{36})\/(.+)$/i, async (req: Request, res: Response) => {
+    try {
+      if (!db) throw new SquadiaError(503, "Banco de dados indisponível.");
+      const params = req.params as unknown as Record<string, string>;
+      const projectId = params["0"] ?? "";
+      const companyId = params["1"] ?? "";
+      let rel = params["2"] ?? "";
+      try { rel = decodeURIComponent(rel); } catch { /* keep raw */ }
+      rel = rel.replace(/^\/+/, "");
+      if (!rel) rel = "index.html";
+      if (rel.includes("..") || rel.includes("\0")) throw new SquadiaError(400, "Caminho inválido.");
+      const rows = await rowsOf(db, sql`select id, company_id, client_id, campaign_id, document from ${sql.raw(T.projects)} where id = ${projectId} and company_id = ${companyId} limit 1`);
+      const project = rows[0];
+      if (!project) throw new SquadiaError(404, "Projeto HyperFrames não encontrado.");
+      const hf = asRecord(asRecord(asRecord(project.document).metadata).hyperframes);
+      if (hf.schema !== "squadia.hyperframes.v1") throw new SquadiaError(400, "Projeto não é HyperFrames.");
+      const files = asRecord(hf.files);
+      const securityHeaders = {
+        "Content-Security-Policy": "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "Cache-Control": "private, no-store",
+      };
+      if (rel === "assets/vendor/gsap.min.js") {
+        const gsapPath = await resolveHyperframesGsapPath();
+        if (!gsapPath) throw new SquadiaError(404, "GSAP local do componente HyperFrames não encontrado.");
+        const content = await readFile(gsapPath, "utf8");
+        for (const [k, v] of Object.entries(securityHeaders)) res.setHeader(k, v);
+        res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+        res.send(content);
+        return;
+      }
+      if (typeof files[rel] === "string") {
+        const content = files[rel]!;
+        const ext = path.extname(rel).toLowerCase();
+        const contentType = ext === ".html" || ext === ".htm" ? "text/html; charset=utf-8" : ext === ".css" ? "text/css; charset=utf-8" : ext === ".js" || ext === ".mjs" ? "application/javascript; charset=utf-8" : ext === ".json" ? "application/json; charset=utf-8" : ext === ".svg" ? "image/svg+xml" : "text/plain; charset=utf-8";
+        for (const [k, v] of Object.entries(securityHeaders)) res.setHeader(k, v);
+        res.setHeader("Content-Type", contentType);
+        if ((ext === ".html" || ext === ".htm") && typeof req.query.token === "string" && req.query.token.trim()) {
+          res.setHeader("Set-Cookie", `squadia_hf_preview=${encodeURIComponent(req.query.token.trim())}; Path=/api/squadia/creative/hyperframes; HttpOnly; SameSite=Strict`);
+        }
+        res.send(content);
+        return;
+      }
+      const assets = Array.isArray(hf.assets) ? hf.assets as Array<Record<string, unknown>> : [];
+      const assetRef = assets.find((a) => asString(a.path) === rel);
+      if (assetRef && asString(assetRef.assetId)) {
+        const assetId = requireUuid(asString(assetRef.assetId), "assetId");
+        const assetRows = await rowsOf(db, sql`
+          select id, company_id, client_id, campaign_id, content_type, file_path, status from ${sql.raw(T.assets)}
+          where id = ${assetId} and company_id = ${companyId} limit 1
+        `);
+        const asset = assetRows[0];
+        if (!asset) throw new SquadiaError(404, "Ativo do projeto não encontrado.");
+        if (asset.status === "archived") throw new SquadiaError(410, "Ativo arquivado.");
+        if (asset.client_id && String(asset.client_id) !== String(project.client_id ?? "")) throw new SquadiaError(403, "Ativo pertence a outro cliente.");
+        if (asset.campaign_id && String(asset.campaign_id) !== String(project.campaign_id ?? "")) throw new SquadiaError(403, "Ativo pertence a outra campanha.");
+        const info = await stat(String(asset.file_path)).catch(() => null);
+        if (!info?.isFile()) throw new SquadiaError(404, "Arquivo do ativo não encontrado.");
+        for (const [k, v] of Object.entries(securityHeaders)) res.setHeader(k, v);
+        res.setHeader("Content-Type", String(asset.content_type || "application/octet-stream"));
+        await new Promise<void>((resolve, reject) => {
+          res.sendFile(path.resolve(String(asset.file_path)), { dotfiles: "allow" }, (err) => err ? reject(err) : resolve());
+        });
+        return;
+      }
+      throw new SquadiaError(404, "Arquivo não encontrado no projeto HyperFrames.");
+    } catch (err) {
+      sendError(res, err);
+    }
   });
 }

@@ -1,0 +1,3 @@
+hyperframes-player.js — @hyperframes/player 0.10.82
+Copyright HyperFrames contributors (https://github.com/heygen-com/hyperframes)
+Licensed under the Apache License, Version 2.0 (see https://github.com/heygen-com/hyperframes/blob/main/LICENSE).

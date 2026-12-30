@@ -837,7 +837,16 @@ export class MultimodalProviderGateway {
       throw err;
     }
     const adapter = adapterFor(provider.type);
-    if (adapter.requiresSecret && !secret) {
+    const keylessLocalOpenAi = provider.type === "openai" && !secret
+      && (provider.extra?.allowNoSecret === true || (() => {
+        try {
+          const host = new URL(provider.baseUrl).hostname.replace(/^\[|\]$/g, "");
+          return host === "localhost" || host === "127.0.0.1" || host === "::1";
+        } catch {
+          return false;
+        }
+      })());
+    if (adapter.requiresSecret && !secret && !keylessLocalOpenAi) {
       const err = new CreativeError("provider_secret_required", `O provedor ${provider.id} requer secretRef configurado.`, { providerId: provider.id, type: provider.type });
       await this.recordUsage(provider, callCtx, "text_generation", "failed", { error: err.message });
       throw err;

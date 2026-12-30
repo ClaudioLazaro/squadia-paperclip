@@ -943,6 +943,49 @@ export const creativeStudioApi = {
       `/creative/video/analyses/${encodeURIComponent(analysisId)}/compare`,
       { companyId, ...payload },
     ),
+  hyperframesCreate: (companyId: string, payload: Record<string, unknown>) =>
+    squadiaRequest<{ jobId: string; status: string; kind: string }>("POST", "/creative/hyperframes/create", { companyId, ...payload }),
+  hyperframesEdit: (companyId: string, projectId: string, payload: { instruction?: string; operations?: Array<Record<string, unknown>>; note?: string }) =>
+    squadiaRequest<{ jobId: string; projectId: string; status: string; kind: string }>(
+      "POST",
+      `/creative/hyperframes/projects/${encodeURIComponent(projectId)}/edit`,
+      { companyId, ...payload },
+    ),
+  hyperframesRender: (companyId: string, projectId: string, payload: Record<string, unknown> = {}) =>
+    squadiaRequest<{ jobId: string; projectId: string; status: string; kind: string }>(
+      "POST",
+      `/creative/hyperframes/projects/${encodeURIComponent(projectId)}/render`,
+      { companyId, ...payload },
+    ),
+  hyperframesValidate: (companyId: string, projectId: string, payload: Record<string, unknown> = {}) =>
+    squadiaRequest<{ jobId: string; projectId: string; status: string; kind: string }>(
+      "POST",
+      `/creative/hyperframes/projects/${encodeURIComponent(projectId)}/validate`,
+      { companyId, ...payload },
+    ),
+  hyperframesSnapshot: (companyId: string, projectId: string, payload: Record<string, unknown> = {}) =>
+    squadiaRequest<{ jobId: string; projectId: string; status: string; kind: string }>(
+      "POST",
+      `/creative/hyperframes/projects/${encodeURIComponent(projectId)}/snapshot`,
+      { companyId, ...payload },
+    ),
+  hyperframesPreview: (companyId: string, projectId: string, payload: Record<string, unknown> = {}) =>
+    squadiaRequest<{ jobId: string; projectId: string; status: string; kind: string }>(
+      "POST",
+      `/creative/hyperframes/projects/${encodeURIComponent(projectId)}/preview`,
+      { companyId, ...payload },
+    ),
+  hyperframesExport: (companyId: string, projectId: string, payload: Record<string, unknown> = {}) =>
+    squadiaRequest<{ jobId: string; projectId: string; status: string; kind: string }>(
+      "POST",
+      `/creative/hyperframes/projects/${encodeURIComponent(projectId)}/export`,
+      { companyId, ...payload },
+    ),
+  hyperframesTimeline: (companyId: string, projectId: string) =>
+    squadiaRequest<{ projectId: string; version: number; timeline: Record<string, unknown> | null; notes: string[] }>(
+      "GET",
+      `/creative/hyperframes/projects/${encodeURIComponent(projectId)}/timeline${queryString({ companyId })}`,
+    ),
   fetchAssetBlob: (companyId: string, assetId: string) =>
     squadiaFetchBlob(`/creative/assets/${encodeURIComponent(assetId)}/content${queryString({ companyId })}`),
   fetchArtifactBlob: (companyId: string, artifactId: string) =>

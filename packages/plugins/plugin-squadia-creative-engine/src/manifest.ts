@@ -1436,6 +1436,158 @@ const manifest: PaperclipPluginManifestV1 = {
         },
       },
     },
+    {
+      name: TOOLS.hyperframesCreate,
+      displayName: "HyperFrames: criar composição audiovisual programática",
+      description:
+        "Cria uma composição audiovisual original em HTML/CSS/JS/GSAP com HyperFrames a partir de briefing/scenes estruturados ou HTML autoral, preservando fonte editável versionada no Creative Studio (schema squadia.hyperframes.v1). Suporta motion graphics, anúncio, institucional, produto, explicativo, animação tipográfica, legendas dinâmicas, gráficos/dados, 3D via CSS/WebGL e composições multicenas com transições; injeta componentes do Registry instalados; usa marca/ativos aprovados e orientação de técnicas do ReaVideo (referenceAnalysisId) sem copiar conteúdo protegido. Requer componente hyperframes autorizado.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          name: { type: "string" },
+          prompt: { type: "string", description: "Pedido em linguagem natural (opcional; usado como objective do briefing)." },
+          brief: { type: "object", description: "Briefing criativo: objective, product, offer, audience, headline, body, callToAction, mandatoryText, captions, steps, data, metrics, brandName...", additionalProperties: true },
+          scenes: { type: "array", items: { type: "object" }, description: "Cenas estruturadas (type title/statement/feature/product/metric/chart/captions/cta/outro/quote, title, body, bullets, captions, data, metrics, duration, transition, motion, html/css/js autorais)." },
+          template: { type: "string", description: "Estilo guia: ad, institutional, product, explainer, data, kinetic, vertical, motion." },
+          style: { type: "string" }, motion: { type: "string", enum: ["calm", "dynamic", "cinematic", "playful", "corporate"] },
+          kind: { type: "string", enum: ["video", "story", "ad", "banner", "thumbnail"] },
+          width: { type: "number" }, height: { type: "number" }, fps: { type: "number" }, durationSeconds: { type: "number" },
+          palette: { type: "object" }, fonts: { type: "object" },
+          referenceAssetIds: { type: "array", items: { type: "string" } },
+          assets: { type: "array", items: { type: "object" }, description: "Ativos da biblioteca com assetId, path (assets/...), role (product|logo|hero|media)." },
+          components: { type: "array", items: { type: "string" }, description: "Componentes do Registry instalados (ex.: grain-overlay) ou blocos a montar." },
+          files: { type: "object", additionalProperties: { type: "string" }, description: "Fontes autorais adicionais (caminho relativo → texto)." },
+          html: { type: "string", description: "index.html autoral completo (substitui o gerador; sujeito ao sandbox de segurança)." },
+          variables: { type: "object" },
+          referenceAnalysisId: { type: "string", description: "Análise ReaVideo autorizada para orientar ritmo/câmera/luz/transições como técnica." },
+          clientId: { type: "string" }, campaignId: { type: "string" }, nameProject: { type: "string" },
+          issueId: { type: "string" }, waitMs: commonOutputProps.waitMs,
+        },
+      },
+    },
+    {
+      name: TOOLS.hyperframesEdit,
+      displayName: "HyperFrames: editar composição incrementalmente",
+      description:
+        "Edita uma composição HyperFrames existente (projeto squadia.hyperframes.v1) por instrução em linguagem natural ou operações estruturadas (set_text, set_style, set_timing, set_attribute, set_variable, set_background, set_transition, replace_asset, add_scene, remove_scene). Usa @hyperframes/sdk para alterar o HTML-fonte preservando elementos não envolvidos, cria nova versão no Creative Studio (histórico/rollback) e retorna changed/preserved/version/timeline. Nunca cria pipeline paralelo: o HTML/CSS/JS continua fonte de verdade.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string", description: "Projeto do Creative Studio com documento HyperFrames." },
+          instruction: { type: "string", description: "Instrução natural: ex. 'troque o título para ...', 'deixe o fundo #0b1220', 'adicione uma cena ...'." },
+          operations: { type: "array", items: { type: "object" }, description: "Operações estruturadas (type, target, text, style, start, duration, value, scene, sceneId, transition, assetId...)." },
+          note: { type: "string" }, clientId: { type: "string" }, campaignId: { type: "string" },
+          issueId: { type: "string" }, waitMs: commonOutputProps.waitMs,
+        },
+        required: ["projectId"],
+      },
+    },
+    {
+      name: TOOLS.hyperframesPreview,
+      displayName: "HyperFrames: preview embarcado e frames de prévia",
+      description:
+        "Gera prévia verificável de um projeto HyperFrames: valida sandbox, materializa o projeto isolado, captura frames representativos (snapshot) e retorna embed para <hyperframes-player> (player público @hyperframes/player), URL de preview da UI e artefatos de imagem. Útil antes de renderizar para conferir composição, texto e movimento sem exportar o vídeo final.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" }, at: { type: "array", items: { type: "number" }, description: "Tempos em segundos para frames de prévia." },
+          frames: { type: "number" }, width: { type: "number" }, height: { type: "number" },
+          issueId: { type: "string" }, waitMs: commonOutputProps.waitMs, timeoutSeconds: { type: "number" },
+        },
+        required: ["projectId"],
+      },
+    },
+    {
+      name: TOOLS.hyperframesRender,
+      displayName: "HyperFrames: renderizar vídeo/sequência",
+      description:
+        "Renderiza a composição HyperFrames em MP4/WebM/MOV/GIF/PNG-sequence com Chromium headless + FFmpeg gerenciados, em ambiente isolado, sem rede por padrão, timeout/cancelamento/progresso na fila existente. Suporta fps, qualidade (draft/standard/high), resolução (1080p/4K/vertical/square), variáveis e salvamento como artefato no Artifact Manager + ativo na biblioteca. Opcionalmente valida e compara preview × render.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" }, format: { type: "string", enum: ["mp4", "webm", "mov", "gif", "png-sequence"] },
+          fps: { type: "number" }, quality: { type: "string", enum: ["draft", "standard", "high", "delivery", "looks"] },
+          resolution: { type: "string", description: "1080p, 4k, portrait, square, landscape, portrait-4k..." },
+          width: { type: "number" }, height: { type: "number" },
+          variables: { type: "object" }, filename: { type: "string" }, slug: { type: "string" },
+          checkPreviewConsistency: { type: "boolean", description: "Captura snapshot e frame do MP4 final para medir consistência preview × render." },
+          saveToLibrary: { type: "boolean" }, issueId: { type: "string" }, waitMs: commonOutputProps.waitMs, timeoutSeconds: { type: "number" },
+        },
+        required: ["projectId"],
+      },
+    },
+    {
+      name: TOOLS.hyperframesValidate,
+      displayName: "HyperFrames: validar composição (lint/check/sandbox/visual review)",
+      description:
+        "Executa o gate de qualidade HyperFrames: varredura de segurança (sem rede/APIs privilegiadas/Tauri/eval), hyperframes lint, hyperframes check (runtime/layout/contraste/motion em Chrome headless), snapshots representativos e revisão visual no Visual Review Engine (determinística + multimodal via Provider Gateway quando configurado), devolvendo findings com correções, score/dimensões e limitações explícitas. Também compara consistência entre snapshot e render quando solicitado.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" }, threshold: { type: "number" }, visualReview: { type: "boolean" },
+          brief: { type: "string" }, expectedText: { type: "array", items: { type: "string" } },
+          at: { type: "array", items: { type: "number" } }, frames: { type: "number" }, samples: { type: "number" },
+          authorizeSpend: { type: "boolean" }, visionProvider: { type: "string" },
+          issueId: { type: "string" }, waitMs: commonOutputProps.waitMs, timeoutSeconds: { type: "number" },
+        },
+        required: ["projectId"],
+      },
+    },
+    {
+      name: TOOLS.hyperframesSnapshot,
+      displayName: "HyperFrames: capturar frames/keyframes",
+      description:
+        "Captura snapshots PNG em tempos específicos (ou amostragem uniforme) da composição HyperFrames via Chromium headless, incluindo contact sheet para revisão, e registra os arquivos como artefatos/ativos de imagem. Usa o mesmo motor de seek determinístico do render final.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" }, at: { type: "array", items: { type: "number" } }, frames: { type: "number" },
+          range: { type: "string" }, output: { type: "string" }, zoom: { type: "string" }, angle: { type: "string" },
+          issueId: { type: "string" }, waitMs: commonOutputProps.waitMs, timeoutSeconds: { type: "number" },
+        },
+        required: ["projectId"],
+      },
+    },
+    {
+      name: TOOLS.hyperframesTimeline,
+      displayName: "HyperFrames: timeline estruturada e OTIO derivado",
+      description:
+        "Lê a timeline real do projeto HyperFrames (hyperframes timeline --json), normaliza para squadia.hyperframes-timeline.v1 (trilhas/clipes, tempos absolutos, arquivo/fonte), atualiza a visualização no documento do Studio e exporta OpenTimelineIO Timeline.1 derivado quando solicitado. Documenta limitações: HTML/GSAP é a única fonte de verdade; OTIO representa janelas de clipes, não tweens internos; não há round-trip destrutivo.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" }, exportOtio: { type: "boolean" }, registerArtifact: { type: "boolean" }, filename: { type: "string" },
+          issueId: { type: "string" }, waitMs: commonOutputProps.waitMs,
+        },
+        required: ["projectId"],
+      },
+    },
+    {
+      name: TOOLS.hyperframesCatalogSearch,
+      displayName: "HyperFrames: buscar catálogo/Registry de componentes",
+      description:
+        "Pesquisa o catálogo HyperFrames Registry (blocos e componentes reutilizáveis: transições, títulos, lower thirds, gráficos, texturas) de forma local/offline via CLI/cache do componente, filtrando por query/tipo/tag e indicando quais itens curados estão instalados para uso offline (ex.: grain-overlay, bar-chart-race, cinematic-zoom, lt-clean-bar, whip-pan). Não acessa serviços comerciais nem HeyGen; telemetria desabilitada.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          query: { type: "string" }, type: { type: "string", enum: ["block", "component"] }, tag: { type: "string" }, limit: { type: "number" },
+        },
+      },
+    },
+    {
+      name: TOOLS.hyperframesExport,
+      displayName: "HyperFrames: exportar projeto editável e fonte HTML",
+      description:
+        "Exporta o projeto-fonte HyperFrames versionado como ZIP editável autocontido: HTML, CSS, JS, GSAP local, ativos (da biblioteca, com escopo validado), hyperframes.json, meta.json, README e avisos de licença. Registra o ZIP como artefato no Artifact Manager e ativo editable-project na biblioteca, preservando proveniência/hash para edição externa ou arquivamento.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" }, filename: { type: "string" }, includeAssets: { type: "boolean" }, registerArtifact: { type: "boolean" },
+          issueId: { type: "string" }, waitMs: commonOutputProps.waitMs, timeoutSeconds: { type: "number" },
+        },
+        required: ["projectId"],
+      },
+    },
   ],
 };
 

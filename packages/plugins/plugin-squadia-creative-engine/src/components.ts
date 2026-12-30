@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream } from "node:fs";
 import { chmod, mkdir, open, readdir, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -9,6 +9,15 @@ import { CreativeError } from "./errors.js";
 import { nowIso, type DataLayout } from "./paths.js";
 import { runProcess } from "./process-runner.js";
 import type { ComponentStateRow, CreativeDb } from "./types.js";
+import {
+  HYPERFRAMES_CHROME_VERSION,
+  HYPERFRAMES_CURATED_REGISTRY,
+  HYPERFRAMES_GSAP_VERSION,
+  HYPERFRAMES_NODE_VERSION,
+  HYPERFRAMES_REGISTRY_COMMIT,
+  HYPERFRAMES_VERSION,
+  type HyperframesRuntime,
+} from "./hyperframes.js";
 
 export type PlatformKey =
   | "linux-x64"
@@ -44,7 +53,17 @@ export interface ComponentReaVideoRuntime {
   models?: ComponentFileAsset[];
 }
 
-export type ComponentRuntimeDownload = ComponentComfyRuntime | ComponentReaVideoRuntime;
+export interface ComponentHyperframesRuntime {
+  kind: "hyperframes";
+  node: { name: string; url: string; sha256: string; size: number; archive: "tar.gz" | "zip" };
+  packages: Array<{ name: string; version: string }>;
+  gsapVersion: string;
+  chromeVersion: string;
+  registryCommit: string;
+  registryItems: Array<{ namespace: "blocks" | "components"; name: string }>;
+}
+
+export type ComponentRuntimeDownload = ComponentComfyRuntime | ComponentReaVideoRuntime | ComponentHyperframesRuntime;
 
 export interface ComponentPlatformDownload {
   url: string;
@@ -61,7 +80,7 @@ export interface ComponentPlatformDownload {
 
 export interface ComponentCatalogEntry {
   id: string;
-  installer?: "comfyui" | "reavideo";
+  installer?: "comfyui" | "reavideo" | "hyperframes";
   title: string;
   description: string;
   kind: "tool" | "model" | "voice" | "runtime";
@@ -110,6 +129,25 @@ const REA_MODELS: ComponentFileAsset[] = [
   { name: "face_detection_yunet_2023mar.onnx", url: "https://github.com/opencv/opencv_zoo/raw/f12e12798e8314f7c074a6656816c048dcc95b7a/models/face_detection_yunet/face_detection_yunet_2023mar.onnx", sha256: "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4", size: 232589 },
   { name: "face_landmarker.task", url: "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task", sha256: "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff", size: 3758596 },
   { name: "en_PP-OCRv4_rec_mobile.onnx", url: "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv4/rec/en_PP-OCRv4_rec_mobile.onnx", sha256: "e8770c967605983d1570cdf5352041dfb68fa0c21664f49f47b155abd3e0e318", size: 7653044 },
+];
+
+const HYPERFRAMES_NODE_BASE = `https://nodejs.org/dist/v${HYPERFRAMES_NODE_VERSION}`;
+const HYPERFRAMES_NODE_ARCHIVES: Record<PlatformKey, { name: string; url: string; sha256: string; size: number; archive: "tar.gz" | "zip" }> = {
+  "linux-x64": { name: `node-v${HYPERFRAMES_NODE_VERSION}-linux-x64.tar.gz`, url: `${HYPERFRAMES_NODE_BASE}/node-v${HYPERFRAMES_NODE_VERSION}-linux-x64.tar.gz`, sha256: "d36e56998220085782c0ca965f9d51b7726335aed2f5fc7321c6c0ad233aa96d", size: 54907188, archive: "tar.gz" },
+  "linux-arm64": { name: `node-v${HYPERFRAMES_NODE_VERSION}-linux-arm64.tar.gz`, url: `${HYPERFRAMES_NODE_BASE}/node-v${HYPERFRAMES_NODE_VERSION}-linux-arm64.tar.gz`, sha256: "d32817b937219b8f131a28546035183d79e7fd17a86e38ccb8772901a7cd9009", size: 54279408, archive: "tar.gz" },
+  "win32-x64": { name: `node-v${HYPERFRAMES_NODE_VERSION}-win-x64.zip`, url: `${HYPERFRAMES_NODE_BASE}/node-v${HYPERFRAMES_NODE_VERSION}-win-x64.zip`, sha256: "ea3fad0e67a991d8477d8c01344b56e69c676ccb733f065b22436994b1253f86", size: 35424607, archive: "zip" },
+  "win32-arm64": { name: `node-v${HYPERFRAMES_NODE_VERSION}-win-arm64.zip`, url: `${HYPERFRAMES_NODE_BASE}/node-v${HYPERFRAMES_NODE_VERSION}-win-arm64.zip`, sha256: "e4a7336010d58ff35b53d9dd5869095c56089c70913cf22508cf8183593e56b2", size: 31297287, archive: "zip" },
+  "darwin-x64": { name: `node-v${HYPERFRAMES_NODE_VERSION}-darwin-x64.tar.gz`, url: `${HYPERFRAMES_NODE_BASE}/node-v${HYPERFRAMES_NODE_VERSION}-darwin-x64.tar.gz`, sha256: "3cfed4795cd97277559763c5f56e711852d2cc2420bda1cea30c8aa9ac77ce0c", size: 49444015, archive: "tar.gz" },
+  "darwin-arm64": { name: `node-v${HYPERFRAMES_NODE_VERSION}-darwin-arm64.tar.gz`, url: `${HYPERFRAMES_NODE_BASE}/node-v${HYPERFRAMES_NODE_VERSION}-darwin-arm64.tar.gz`, sha256: "c59006db713c770d6ec63ae16cb3edc11f49ee093b5c415d667bb4f436c6526d", size: 47739366, archive: "tar.gz" },
+};
+/** Exact npm packages installed into the managed HyperFrames runtime (pinned public interfaces). */
+export const HYPERFRAMES_PACKAGES: Array<{ name: string; version: string }> = [
+  { name: "hyperframes", version: HYPERFRAMES_VERSION },
+  { name: "@hyperframes/sdk", version: HYPERFRAMES_VERSION },
+  { name: "@hyperframes/player", version: HYPERFRAMES_VERSION },
+  { name: "@hyperframes/producer", version: HYPERFRAMES_VERSION },
+  { name: "@hyperframes/engine", version: HYPERFRAMES_VERSION },
+  { name: "gsap", version: HYPERFRAMES_GSAP_VERSION },
 ];
 
 const BTBN_TAG = "autobuild-2026-12-28-13-27";
@@ -558,6 +596,38 @@ export const COMPONENT_CATALOG: readonly ComponentCatalogEntry[] = [
         uv: REA_UV[platform],
         source: REA_SOURCE,
         models: REA_MODELS,
+      },
+    }])) as Partial<Record<PlatformKey, ComponentPlatformDownload>>,
+  },
+  {
+    id: "hyperframes",
+    title: "HyperFrames (motion design e composição HTML/GSAP)",
+    description:
+      "Componente opcional gerenciado: Node.js 22.19.0 fixo, CLI/pacotes HyperFrames 0.10.82 (@hyperframes/sdk, player, producer, engine), GSAP 3.15.0 local e Chromium headless-shell 158.0.8127.107. Renderiza composições HTML/CSS/JS/GSAP originais com Chromium headless + FFmpeg existente; execução isolada, offline (rede bloqueada por padrão) e telemetria desabilitada.",
+    kind: "runtime",
+    installer: "hyperframes",
+    license: "Apache-2.0 (HyperFrames); Node.js MIT; Chromium BSD-style; GSAP Standard no-charge license; dependências npm mantêm suas licenças",
+    licenseUrl: "https://github.com/heygen-com/hyperframes/blob/main/LICENSE",
+    homepage: "https://github.com/heygen-com/hyperframes",
+    autoInstall: false,
+    requiresAuthorization: true,
+    heavy: true,
+    approxBytes: 650_000_000,
+    provides: ["hyperframes", "node-hyperframes", "chromium-headless-shell", "gsap"],
+    platforms: Object.fromEntries((Object.keys(HYPERFRAMES_NODE_ARCHIVES) as PlatformKey[]).filter((platform) => (["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64", "win32-x64"] as string[]).includes(platform)).map((platform) => [platform, {
+      url: HYPERFRAMES_NODE_ARCHIVES[platform].url,
+      sha256: HYPERFRAMES_NODE_ARCHIVES[platform].sha256,
+      size: HYPERFRAMES_NODE_ARCHIVES[platform].size,
+      archive: HYPERFRAMES_NODE_ARCHIVES[platform].archive,
+      binaries: ["node"],
+      runtime: {
+        kind: "hyperframes" as const,
+        node: HYPERFRAMES_NODE_ARCHIVES[platform],
+        packages: HYPERFRAMES_PACKAGES,
+        gsapVersion: HYPERFRAMES_GSAP_VERSION,
+        chromeVersion: HYPERFRAMES_CHROME_VERSION,
+        registryCommit: HYPERFRAMES_REGISTRY_COMMIT,
+        registryItems: HYPERFRAMES_CURATED_REGISTRY,
       },
     }])) as Partial<Record<PlatformKey, ComponentPlatformDownload>>,
   },
@@ -1046,6 +1116,11 @@ export class ComponentManager {
         binaries = runtimeResult.binaries;
         Object.assign(metadata, runtimeResult.metadata);
         primarySha = download.sha256 ?? null;
+      } else if (download.runtime?.kind === "hyperframes") {
+        const runtimeResult = await this.installHyperframesRuntime(entry, download.runtime, stagingDir, tmpDir, fetchImpl, options.signal, options.onProgress);
+        binaries = runtimeResult.binaries;
+        Object.assign(metadata, runtimeResult.metadata);
+        primarySha = download.sha256 ?? null;
       } else if (download.archive === "files") {
         const files = download.files ?? [];
         if (files.length === 0) throw new CreativeError("component_catalog_invalid", "Componente sem arquivos definidos");
@@ -1134,7 +1209,7 @@ export class ComponentManager {
         }
         binaries = rebased;
         metadata.binaries = binaries;
-        for (const key of ["launcher", "pythonPath", "modelsDir", "homeDir"] as const) {
+        for (const key of ["launcher", "pythonPath", "modelsDir", "homeDir", "nodePath", "npmPath", "cliPath", "sdkEntry", "playerEntry", "gsapPath", "chromePath", "registryDir"] as const) {
           const value = metadata[key];
           if (typeof value === "string" && (value === stagingDir || value.startsWith(`${stagingDir}${path.sep}`))) {
             metadata[key] = path.join(finalDir, path.relative(stagingDir, value));
@@ -1389,6 +1464,271 @@ export class ComponentManager {
         license: entry.license,
         licenseUrl: entry.licenseUrl ?? null,
       },
+    };
+  }
+
+  private async installHyperframesRuntime(
+    entry: ComponentCatalogEntry,
+    runtime: ComponentHyperframesRuntime,
+    stagingDir: string,
+    tmpDir: string,
+    fetchImpl: typeof fetch,
+    signal?: AbortSignal,
+    onProgress?: (progress: InstallProgress) => void,
+  ): Promise<{ binaries: Record<string, string>; metadata: Record<string, unknown> }> {
+    const fs = await import("node:fs/promises");
+    const progress = (phase: InstallProgress["phase"], percent: number, message: string) => onProgress?.({ phase, percent, message });
+    const nodeDir = path.join(stagingDir, "node");
+    await fs.mkdir(nodeDir, { recursive: true });
+
+    progress("download", 3, `Baixando Node.js ${HYPERFRAMES_NODE_VERSION} gerenciado`);
+    const archivePath = path.join(tmpDir, runtime.node.name);
+    await this.downloadUrl(fetchImpl, runtime.node.url, archivePath, {
+      expectedSha256: runtime.node.sha256,
+      expectedSize: runtime.node.size,
+      signal,
+      onProgress: (bytes) => progress("download", Math.min(18, 3 + Math.round((bytes / Math.max(1, runtime.node.size)) * 15)), `Baixando Node.js ${HYPERFRAMES_NODE_VERSION}`),
+    });
+    progress("extract", 20, "Extraindo Node.js gerenciado");
+    if (runtime.node.archive === "tar.gz") {
+      const tarResult = await runProcess("tar", ["-xzf", archivePath, "-C", nodeDir], {
+        cwd: nodeDir,
+        timeoutMs: 5 * 60_000,
+        signal,
+        maxOutputBytes: 128 * 1024,
+      });
+      if (tarResult.exitCode !== 0) {
+        throw new CreativeError("component_install_failed", `Falha ao extrair Node.js (tar): ${(tarResult.stderr || tarResult.stdout).slice(-400)}`);
+      }
+    } else {
+      await extractArchiveBuffer(await fs.readFile(archivePath), runtime.node.name, nodeDir);
+    }
+    await fs.rm(archivePath, { force: true }).catch(() => undefined);
+    const nodeLocated = (await walkForBinaries(nodeDir, ["node"])).node;
+    if (!nodeLocated) throw new CreativeError("component_archive_invalid", "Binário node não encontrado no pacote Node.js baixado.");
+    if (process.platform !== "win32") await chmod(nodeLocated, 0o755).catch(() => undefined);
+    const nodeRoot = path.dirname(nodeLocated);
+    const findNpmCli = async (dir: string, depth = 0): Promise<string | null> => {
+      if (depth > 7) return null;
+      const direct = await fs.stat(path.join(dir, "npm-cli.js")).then((s) => s.isFile()).catch(() => false);
+      if (direct) return path.join(dir, "npm-cli.js");
+      for (const sub of ["lib", "node_modules", "npm", "bin"]) {
+        const found = await findNpmCli(path.join(dir, sub), depth + 1).catch(() => null);
+        if (found) return found;
+      }
+      const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+      for (const child of entries) {
+        if (!child.isDirectory()) continue;
+        if (["include", "share", "doc", "man"].includes(child.name)) continue;
+        const found = await findNpmCli(path.join(dir, child.name), depth + 1).catch(() => null);
+        if (found) return found;
+      }
+      return null;
+    };
+    const npmCli = await findNpmCli(nodeDir);
+    if (!npmCli) throw new CreativeError("component_archive_invalid", "npm-cli.js não encontrado no pacote Node.js gerenciado.");
+    const npmCommand = path.join(nodeRoot, process.platform === "win32" ? "npm.cmd" : "npm");
+
+    const runtimeDir = stagingDir;
+    const packageJson = {
+      name: "squadia-hyperframes-runtime",
+      private: true,
+      version: "1.0.0",
+      description: "Managed HyperFrames runtime pinned by SquadIA Creative Engine",
+      dependencies: Object.fromEntries(runtime.packages.map((p) => [p.name, p.version])),
+    };
+    await fs.writeFile(path.join(runtimeDir, "package.json"), JSON.stringify(packageJson, null, 2), "utf8");
+    const npmEnv = {
+      PATH: `${path.dirname(nodeLocated)}${path.delimiter}${process.env.PATH ?? ""}`,
+      HOME: path.join(stagingDir, "home"),
+      npm_config_cache: path.join(tmpDir, "npm-cache"),
+      npm_config_update_notifier: "false",
+      npm_config_fund: "false",
+      npm_config_audit: "false",
+      PUPPETEER_SKIP_DOWNLOAD: "true",
+      PUPPETEER_SKIP_CHROMIUM_DOWNLOAD: "true",
+      HYPERFRAMES_NO_TELEMETRY: "1",
+      HYPERFRAMES_NO_UPDATE_CHECK: "1",
+      DO_NOT_TRACK: "1",
+    };
+    await fs.mkdir(npmEnv.HOME, { recursive: true }).catch(() => undefined);
+    progress("extract", 28, `Instalando pacotes HyperFrames ${HYPERFRAMES_VERSION} pinados (npm)`);
+    const npmInstall = await runProcess(nodeLocated, [npmCli, "install", "--no-audit", "--no-fund", "--ignore-scripts", "--loglevel=error"], {
+      cwd: runtimeDir,
+      env: npmEnv,
+      timeoutMs: 15 * 60_000,
+      signal,
+      maxOutputBytes: 512 * 1024,
+      onStderr: () => undefined,
+    });
+    if (npmInstall.exitCode !== 0) {
+      throw new CreativeError("component_install_failed", `Falha ao instalar pacotes HyperFrames: ${(npmInstall.stderr || npmInstall.stdout).slice(-500)}`);
+    }
+    const nodeModules = path.join(runtimeDir, "node_modules");
+    const packageVersions: Record<string, string> = {};
+    for (const pkg of runtime.packages) {
+      const installedPath = path.join(nodeModules, ...pkg.name.split("/"), "package.json");
+      const info = await fs.readFile(installedPath, "utf8").then((t) => JSON.parse(t) as { version?: string }).catch(() => null);
+      if (!info || info.version !== pkg.version) {
+        throw new CreativeError("component_install_failed", `Pacote ${pkg.name}@${pkg.version} não foi instalado na versão esperada (encontrado: ${info?.version ?? "ausente"}).`);
+      }
+      packageVersions[pkg.name] = pkg.version;
+    }
+    const cliPath = path.join(nodeModules, "hyperframes", "bin", "hyperframes.mjs");
+    const sdkEntry = path.join(nodeModules, "@hyperframes", "sdk", "dist", "index.js");
+    const playerEntry = path.join(nodeModules, "@hyperframes", "player", "dist", "hyperframes-player.js");
+    const gsapPath = path.join(nodeModules, "gsap", "dist", "gsap.min.js");
+    for (const required of [cliPath, sdkEntry, playerEntry, gsapPath]) {
+      if (!(await fs.stat(required).then((st) => st.isFile()).catch(() => false))) {
+        throw new CreativeError("component_install_failed", `Arquivo obrigatório do runtime HyperFrames ausente: ${path.relative(runtimeDir, required)}`);
+      }
+    }
+    const lockPath = path.join(runtimeDir, "package-lock.json");
+    const lockSha256 = await fs.readFile(lockPath).then((b) => createHash("sha256").update(b).digest("hex")).catch(() => null);
+
+    progress("download", 55, `Baixando Chromium headless-shell ${HYPERFRAMES_CHROME_VERSION}`);
+    const browserRoot = path.join(stagingDir, "browser");
+    await fs.mkdir(browserRoot, { recursive: true });
+    const browsersCli = path.join(nodeModules, "@puppeteer", "browsers", "lib", "main-cli.js");
+    if (!(await fs.stat(browsersCli).then((st) => st.isFile()).catch(() => false))) {
+      throw new CreativeError("component_install_failed", "CLI @puppeteer/browsers não encontrado no runtime HyperFrames.");
+    }
+    const browserInstall = await runProcess(nodeLocated, [browsersCli, "install", `chrome-headless-shell@${runtime.chromeVersion}`, "--path", browserRoot], {
+      cwd: runtimeDir,
+      env: { ...npmEnv, PUPPETEER_SKIP_DOWNLOAD: "false" },
+      timeoutMs: 15 * 60_000,
+      signal,
+      maxOutputBytes: 256 * 1024,
+      onStderr: (chunk) => {
+        const m = chunk.match(/(\d{1,3})%/);
+        if (m) progress("download", Math.min(82, 55 + Math.round(Number(m[1]) * 0.27)), `Baixando Chromium headless-shell ${HYPERFRAMES_CHROME_VERSION}`);
+      },
+    });
+    if (browserInstall.exitCode !== 0) {
+      throw new CreativeError("component_install_failed", `Falha ao baixar Chromium headless-shell: ${(browserInstall.stderr || browserInstall.stdout).slice(-500)}`);
+    }
+    const chromeLocated = await (async () => {
+      const wanted = new Set(["chrome-headless-shell", "headless_shell"]);
+      const walk = async (dir: string, depth = 0): Promise<string | null> => {
+        if (depth > 6) return null;
+        const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+        for (const entry of entries) {
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) {
+            const found = await walk(full, depth + 1);
+            if (found) return found;
+          } else if (entry.isFile()) {
+            const lower = entry.name.toLowerCase();
+            const normalized = lower.endsWith(".exe") ? lower.slice(0, -4) : lower;
+            if (wanted.has(normalized)) return full;
+          }
+        }
+        return null;
+      };
+      return walk(browserRoot);
+    })();
+    if (!chromeLocated) throw new CreativeError("component_install_failed", "Binário chrome-headless-shell não encontrado após download.");
+    if (process.platform !== "win32") await chmod(chromeLocated, 0o755).catch(() => undefined);
+    const chromeVersionCheck = await runProcess(chromeLocated, ["--version"], { cwd: runtimeDir, env: npmEnv, timeoutMs: 30_000, signal }).catch(() => null);
+    const chromeBinarySha256 = await new Promise<string | null>((resolve) => {
+      const hash = createHash("sha256");
+      const stream = createReadStream(chromeLocated);
+      stream.on("data", (chunk: string | Buffer) => { hash.update(typeof chunk === "string" ? Buffer.from(chunk) : chunk); });
+      stream.on("end", () => resolve(hash.digest("hex")));
+      stream.on("error", () => resolve(null));
+    });
+
+    progress("extract", 86, "Baixando itens selecionados do HyperFrames Registry (commit fixo)");
+    const registryDir = path.join(stagingDir, "registry");
+    await fs.mkdir(registryDir, { recursive: true });
+    const registryFetched: Array<{ name: string; namespace: string; type: string; files: string[] }> = [];
+    for (const item of runtime.registryItems ?? []) {
+      const base = `https://raw.githubusercontent.com/heygen-com/hyperframes/${runtime.registryCommit}/registry/${item.namespace}/${item.name}`;
+      const targetDir = path.join(registryDir, item.namespace, item.name);
+      try {
+        const metaRes = await fetchImpl(`${base}/registry-item.json`, { signal });
+        if (!metaRes.ok) throw new Error(`HTTP ${metaRes.status}`);
+        const metaText = await metaRes.text();
+        if (metaText.length > 512 * 1024) throw new Error("registry-item.json muito grande");
+        const meta = JSON.parse(metaText) as { type?: string; files?: Array<{ path?: string }> };
+        const files = (meta.files ?? []).map((f) => String(f.path ?? "")).filter((rel) => rel && !rel.includes("..") && !rel.startsWith("/"));
+        await fs.mkdir(targetDir, { recursive: true });
+        await fs.writeFile(path.join(targetDir, "registry-item.json"), metaText, "utf8");
+        for (const rel of files) {
+          const res = await fetchImpl(`${base}/${rel}`, { signal });
+          if (!res.ok) throw new Error(`HTTP ${res.status} em ${rel}`);
+          const text = await res.text();
+          if (text.length > 2_500_000) throw new Error(`${rel} muito grande`);
+          const outPath = path.join(targetDir, rel);
+          await fs.mkdir(path.dirname(outPath), { recursive: true });
+          await fs.writeFile(outPath, text, "utf8");
+        }
+        registryFetched.push({ name: item.name, namespace: item.namespace, type: meta.type ?? "unknown", files });
+      } catch (err) {
+        this.logger?.warn?.(`Item do HyperFrames Registry ${item.name} não pôde ser baixado: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+
+    progress("finalize", 96, "Finalizando componente HyperFrames");
+    return {
+      binaries: { node: nodeLocated },
+      metadata: {
+        runtime: "hyperframes",
+        hyperframesVersion: HYPERFRAMES_VERSION,
+        nodeVersion: HYPERFRAMES_NODE_VERSION,
+        nodePath: nodeLocated,
+        npmPath: npmCommand,
+        cliPath,
+        sdkEntry,
+        playerEntry,
+        gsapPath,
+        gsapVersion: runtime.gsapVersion,
+        chromePath: chromeLocated,
+        chromeVersion: runtime.chromeVersion,
+        chromeBinarySha256,
+        chromeReportedVersion: chromeVersionCheck?.stdout?.trim().slice(0, 120) ?? null,
+        registryDir,
+        registryCommit: runtime.registryCommit,
+        registryItems: registryFetched,
+        packageVersions,
+        packageLockSha256: lockSha256,
+        packages: runtime.packages,
+        note: "Runtime HyperFrames isolado (Node.js/Chromium/FFmpeg gerenciados). Render local com rede restrita por padrão, telemetria desabilitada e credenciais fora do ambiente de execução.",
+        license: entry.license,
+        licenseUrl: entry.licenseUrl ?? null,
+      },
+    };
+  }
+
+  async resolveHyperframes(): Promise<HyperframesRuntime | null> {
+    const state = await this.getState("hyperframes");
+    if (!state || state.status !== "installed") return null;
+    const m = (state.metadata ?? {}) as Record<string, unknown>;
+    const nodePath = typeof m.nodePath === "string" ? m.nodePath : "";
+    const npmPath = typeof m.npmPath === "string" ? m.npmPath : "";
+    const cliPath = typeof m.cliPath === "string" ? m.cliPath : "";
+    const sdkEntry = typeof m.sdkEntry === "string" ? m.sdkEntry : "";
+    const playerEntry = typeof m.playerEntry === "string" ? m.playerEntry : "";
+    const gsapPath = typeof m.gsapPath === "string" ? m.gsapPath : "";
+    const chromePath = typeof m.chromePath === "string" ? m.chromePath : "";
+    const registryDir = typeof m.registryDir === "string" ? m.registryDir : "";
+    for (const file of [nodePath, cliPath, sdkEntry, gsapPath, chromePath]) {
+      if (!file || !(await isExecutableFile(file))) return null;
+    }
+    if (!(await isExecutableFile(playerEntry))) return null;
+    return {
+      nodePath,
+      npmPath,
+      cliPath,
+      sdkEntry,
+      playerEntry,
+      gsapPath,
+      chromePath,
+      registryDir,
+      installPath: state.installPath,
+      version: state.version,
+      sourceCommit: typeof m.registryCommit === "string" ? m.registryCommit : HYPERFRAMES_REGISTRY_COMMIT,
+      packageVersions: (m.packageVersions && typeof m.packageVersions === "object" ? m.packageVersions : {}) as Record<string, string>,
     };
   }
 

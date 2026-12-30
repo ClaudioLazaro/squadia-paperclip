@@ -24,7 +24,15 @@ function sessionTokenGuard(req: Request, res: Response, next: NextFunction): voi
     next();
     return;
   }
-  const provided = String(req.get("x-squadia-token") ?? req.query.token ?? "").trim();
+  let cookieToken = "";
+  if (req.path.includes("/creative/hyperframes/")) {
+    const cookieHeader = String(req.headers.cookie ?? "");
+    const match = /(?:^|;\s*)squadia_hf_preview=([^;]+)/.exec(cookieHeader);
+    if (match) {
+      try { cookieToken = decodeURIComponent(match[1]!); } catch { cookieToken = match[1]!; }
+    }
+  }
+  const provided = String(req.get("x-squadia-token") ?? req.query.token ?? cookieToken ?? "").trim();
   if (!provided || !timingSafeEquals(provided, expected)) {
     res.status(401).json({ error: "Sessão SquadIA inválida ou expirada." });
     return;

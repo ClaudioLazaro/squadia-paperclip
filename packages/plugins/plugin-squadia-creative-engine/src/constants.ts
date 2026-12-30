@@ -117,4 +117,14 @@ export const TOOLS = {
   videoReferenceImport: "creative_video_reference_import",
   videoPlan: "creative_video_plan",
   videoCompare: "creative_video_compare",
+  // HyperFrames programmatic audiovisual composition integration (fb28)
+  hyperframesCreate: "creative_hyperframes_create",
+  hyperframesEdit: "creative_hyperframes_edit",
+  hyperframesPreview: "creative_hyperframes_preview",
+  hyperframesRender: "creative_hyperframes_render",
+  hyperframesValidate: "creative_hyperframes_validate",
+  hyperframesSnapshot: "creative_hyperframes_snapshot",
+  hyperframesTimeline: "creative_hyperframes_timeline",
+  hyperframesCatalogSearch: "creative_hyperframes_catalog_search",
+  hyperframesExport: "creative_hyperframes_export",
 } as const;

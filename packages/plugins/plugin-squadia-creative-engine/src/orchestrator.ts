@@ -54,6 +54,7 @@ export interface CreativePlanSpec {
   model?: string | null;
   clientId?: string | null;
   campaignId?: string | null;
+  renderEngine?: "auto" | "studio" | "hyperframes";
 }
 
 export interface OrchestrationProvider {
@@ -78,6 +79,7 @@ export interface OrchestrationCapabilities {
     comfyui: boolean;
     piper: boolean;
     whisper?: boolean;
+    hyperframes?: boolean;
   };
   providers: OrchestrationProvider[];
   externalProvidersEnabled: boolean;
@@ -135,7 +137,7 @@ export interface CreativePlanTask {
   id: string;
   type: string;
   title: string;
-  engine: "studio" | "ffmpeg" | "blender" | "comfyui" | "gateway" | "piper" | "local";
+  engine: "studio" | "ffmpeg" | "blender" | "comfyui" | "gateway" | "piper" | "local" | "hyperframes";
   operation?: string;
   providerId?: string | null;
   model?: string | null;
@@ -210,6 +212,8 @@ export interface CreativeOrchestrationPlan {
   };
   video?: {
     mode: "generative" | "programmatic" | "hybrid";
+    /** Selected programmatic composition engine (Studio/Skia+FFmpeg or HyperFrames HTML/GSAP). */
+    engine?: "studio" | "hyperframes";
     requestedMode: CreativeVideoMode;
     aspectRatio: string;
     scenes: CreativeScenePlan[];
@@ -411,6 +415,7 @@ interface NeedsAnalysis {
   wantsMusic: boolean;
   wantsSubtitles: boolean;
   wantsMultiScene: boolean;
+  wantsHyperframes: boolean;
 }
 
 function analyzeNeeds(brief: CreativePlanBrief, format: CreativePlanFormat, spec: CreativePlanSpec): NeedsAnalysis {
@@ -437,7 +442,10 @@ function analyzeNeeds(brief: CreativePlanBrief, format: CreativePlanFormat, spec
   const wantsMusic = isVideo && /trilha|m[úu]sica|sonoriza|jingle|trilha sonora/.test(combined);
   const wantsSubtitles = isVideo && spec.durationMs !== 0 && (brief.format !== "sem legendas" && /legenda|subt[íi]tulo|caption/.test(combined) || true);
   const wantsMultiScene = isVideo && (format.durationMs >= 2500 || /cenas?|storyboard|multicena|tomadas?/.test(combined));
-  return { isVideo, wants3d, wantsGenerativeVideo, wantsFoto, editOperation, wantsNarration, wantsMusic, wantsSubtitles, wantsMultiScene };
+  const hfCue = /hyperframes|motion graphics?|motion design|anima[çc][ãa]o tipogr[áa]fica|kinetic typography|tipografia animada|\bkinetic\b|gr[aá]fico animado|gr[aá]ficos animados|data ?viz|visualiza[çc][ãa]o de dados animada|dashboard animado|lower[- ]third|html animado|composi[çc][ãa]o audiovisual program[aá]tica|v[íi]deo explicativo|explainer|apresenta[çc][ãa]o animada|anima[çc][ãa]o 2d|anima[çc][ãa]o 3d via web|motion/.test(combined);
+  const explicitHyperframes = spec.renderEngine === "hyperframes";
+  const wantsHyperframes = isVideo && spec.renderEngine !== "studio" && (explicitHyperframes || (hfCue && spec.videoMode !== "generative"));
+  return { isVideo, wants3d, wantsGenerativeVideo, wantsFoto, editOperation, wantsNarration, wantsMusic, wantsSubtitles, wantsMultiScene, wantsHyperframes };
 }
 
 function providerForOperation(caps: OrchestrationCapabilities, operation: MediaOperation, spec: CreativePlanSpec): OrchestrationProvider | null {
@@ -786,8 +794,8 @@ function buildTasks(input: {
     add({
       id: storyboardId,
       type: "storyboard",
-      title: "Storyboard multicenas e continuidade visual",
-      engine: "studio",
+      title: plan.video?.engine === "hyperframes" ? "Storyboard multicenas HTML/GSAP (HyperFrames)" : "Storyboard multicenas e continuidade visual",
+      engine: plan.video?.engine === "hyperframes" ? "hyperframes" : "studio",
       operation: "build_storyboard",
       availability: "local",
       instructions: `${plan.video?.scenes.length ?? 0} cenas com continuidade de paleta, tipografia, referências e enquadramento.`,
@@ -844,6 +852,57 @@ function buildTasks(input: {
       plan.engineBudget.estimatedCostCents += perCall * sceneCount;
       plan.engineBudget.requiresGenerative = true;
       void auth;
+    } else if (plan.video?.engine === "hyperframes") {
+      const sceneCount = Math.max(1, video.scenes.length);
+      add({
+        id: "task-scene-compose",
+        type: "compose_scenes",
+        title: "Compor cenas HTML/CSS/JS/GSAP originais (HyperFrames)",
+        engine: "hyperframes",
+        operation: "compose_hyperframes",
+        availability: caps.engines.hyperframes === true ? "available" : "requires_component",
+        instructions: "Gerar composição original squadia.hyperframes.v1 com tipografia animada, formas, dados/gráficos, legendas dinâmicas, transições e ativos aprovados; GSAP local e runtime isolado.",
+        output: "projeto squadia.hyperframes.v1 + fonte HTML/CSS/JS",
+      });
+      add({
+        id: "task-render-video",
+        type: "render_video",
+        title: "Renderizar composição HyperFrames (Chromium headless + FFmpeg)",
+        engine: "hyperframes",
+        operation: "render_hyperframes",
+        dependsOn: ["task-scene-compose"],
+        availability: caps.engines.hyperframes === true ? "available" : "requires_component",
+        instructions: "Render determinístico seek-by-frame com rede bloqueada por padrão, telemetria desabilitada, validação/lint e consistência preview × render; saída MP4/WebM/MOV/GIF/PNG-sequence.",
+        output: "MP4/WebM/MOV/GIF + projeto editável",
+        fallback: caps.engines.hyperframes === true ? { allowed: true, engine: "studio", reason: "Fallback para Studio+FFmpeg apenas se o HyperFrames falhar em runtime e o fallback for permitido." } : { allowed: true, engine: "studio", reason: "HyperFrames não instalado; usar Studio+FFmpeg com limitação explícita." },
+      });
+      // Optional generated stills/references still feed the HyperFrames project.
+      const imageOp = providerOps.operation;
+      const imageProvider = providerOps.image;
+      const imageAuth = imageOp === "local_compose" ? { availability: "local" as const, note: null } : authorizationFor(imageProvider);
+      const useGeneratedStills = imageOp !== "local_compose" && imageProvider && (imageAuth.availability === "available" || imageAuth.availability === "local");
+      if (useGeneratedStills) {
+        for (const scene of video.scenes) {
+          add({
+            id: `task-scene-${scene.id}`,
+            type: "generate_image",
+            title: `Gerar still da cena ${scene.id}: ${truncate(scene.title, 40)}`,
+            engine: imageProvider.type === "comfyui" ? "comfyui" : "gateway",
+            operation: imageOp as string,
+            providerId: imageProvider.id,
+            model: spec.model ?? imageProvider.models?.[imageOp as string] ?? imageProvider.model ?? null,
+            sceneId: scene.id,
+            availability: imageAuth.availability,
+            instructions: scene.imagePrompt ?? scene.shot ?? scene.title,
+            inputs: scene.referenceAssetIds ?? [],
+            output: "PNG/JPEG da cena",
+            fallback: { allowed: plan.engineBudget.allowLocalFallback, engine: "studio", reason: "Composição local da cena com direção de arte." },
+            estimatedCostCents: imageProvider.costPerCallCents || undefined,
+          });
+        }
+        plan.engineBudget.estimatedCostCents += (imageProvider.costPerCallCents ?? 0) * sceneCount;
+      }
+      // Update the review task dependency is already handled below.
     } else {
       // Programmatic / hybrid: scene stills then animated timeline.
       const imageOp = providerOps.operation;
@@ -1130,8 +1189,8 @@ function buildLlmPrompt(input: OrchestrationInput, plan: CreativeOrchestrationPl
     `Direção de arte base: segmento=${input.artDirection.segmentLabel}; conceito=${input.artDirection.conceptName}; estilo=${input.artDirection.visualLanguage.style}; layout=${input.artDirection.composition.layoutStyle}; fotografia=${JSON.stringify(input.artDirection.photography)}; motion=${JSON.stringify(input.artDirection.motion)}.`,
     `Memória criativa (tokens de estilo): ${plan.constraints.memoryTokens.join(" | ") || "nenhuma"}.`,
     `Qualidade: ${plan.quality.tier} (threshold ${plan.quality.threshold}; revisão multimodal obrigatória=${plan.quality.requireMultimodalReview}).`,
-    `Necessidades detectadas: vídeo=${needs.isVideo}; vídeo generativo=${needs.wantsGenerativeVideo}; 3D=${needs.wants3d}; fotorrealismo=${needs.wantsFoto}; narração=${needs.wantsNarration}; trilha=${needs.wantsMusic}; operação de edição=${needs.editOperation ?? "nenhuma"}.`,
-    `Capacidades locais: Studio/Skia=${input.capabilities.engines.studio}; FFmpeg=${input.capabilities.engines.ffmpeg}; Blender=${input.capabilities.engines.blender}; ComfyUI=${input.capabilities.engines.comfyui}; Piper TTS=${input.capabilities.engines.piper}.`,
+    `Necessidades detectadas: vídeo=${needs.isVideo}; vídeo generativo=${needs.wantsGenerativeVideo}; 3D=${needs.wants3d}; fotorrealismo=${needs.wantsFoto}; narração=${needs.wantsNarration}; trilha=${needs.wantsMusic}; operação de edição=${needs.editOperation ?? "nenhuma"}; HyperFrames=${needs.wantsHyperframes}.`,
+    `Capacidades locais: Studio/Skia=${input.capabilities.engines.studio}; FFmpeg=${input.capabilities.engines.ffmpeg}; Blender=${input.capabilities.engines.blender}; ComfyUI=${input.capabilities.engines.comfyui}; Piper TTS=${input.capabilities.engines.piper}; HyperFrames=${input.capabilities.engines.hyperframes === true}.`,
     `Provedores externos disponíveis:\n${providerLines.join("\n") || "- nenhum"}`,
     "Regras: preserve fidelidade de marca (paleta/fontes do brand kit); não inclua texto/letras/logotipo dentro de prompts de imagem/vídeo generativo; texto/logo/CTA serão compostos em camadas determinísticas; para vídeo, crie cenas com continuidade visual e duração total próxima à solicitada; evite clichês e templates repetidos; seja específico e executável.",
   ].join("\n");
@@ -1172,6 +1231,8 @@ export async function orchestrateCreativePlan(input: OrchestrationInput): Promis
     else if (requestedVideoMode === "programmatic") videoMode = "programmatic";
     else videoMode = videoProvider && paidReady ? "generative" : "programmatic";
   }
+  const explicitHyperframes = input.spec.renderEngine === "hyperframes";
+  const useHyperframes = needs.isVideo && videoMode !== "generative" && input.spec.renderEngine !== "studio" && (explicitHyperframes || (needs.wantsHyperframes && input.capabilities.engines.hyperframes === true));
   const canGenerateKeyframes = Boolean(providerForOperation(input.capabilities, "text_to_image", input.spec) || providerForOperation(input.capabilities, "image_to_image", input.spec));
   const videoProviderOperation: MediaOperation | null = needs.isVideo && (videoMode === "generative" || videoMode === "hybrid")
     ? (providerForOperation(input.capabilities, "image_to_video", input.spec) && (canGenerateKeyframes || referenceAssetIds.length > 0)
@@ -1216,7 +1277,14 @@ export async function orchestrateCreativePlan(input: OrchestrationInput): Promis
     limitations.push("Fotorrealismo solicitado sem provedor de imagem disponível; composição determinística local não substitui geração fotorrealista.");
   }
   if (needs.isVideo && videoMode === "programmatic") {
-    limitations.push("Vídeo programático (animações sobre cenas compostas) — distinto de vídeo generativo por IA.");
+    limitations.push(useHyperframes
+      ? "Vídeo programático composto em HTML/CSS/JS/GSAP pelo HyperFrames (Chromium headless + FFmpeg) — distinto de vídeo generativo por IA."
+      : "Vídeo programático (animações sobre cenas compostas) — distinto de vídeo generativo por IA.");
+  }
+  if (needs.isVideo && needs.wantsHyperframes && input.capabilities.engines.hyperframes !== true) {
+    limitations.push(explicitHyperframes
+      ? "HyperFrames solicitado explicitamente, mas o componente hyperframes não está instalado; instale-o com autorização para renderizar (nenhuma substituição silenciosa)."
+      : "HyperFrames não está instalado; a produção programática segue com Studio/Skia + FFmpeg (instale o componente hyperframes para motion design HTML/GSAP).");
   }
   if (quality.requireMultimodalReview && (input.capabilities.textProviders ?? []).length === 0 && input.capabilities.providers.every((provider) => provider.kind !== "vision" && provider.kind !== "multimodal")) {
     limitations.push("Modo premium exige revisão multimodal; sem provedor de visão o material ficará pendente de revisão.");
@@ -1265,6 +1333,7 @@ export async function orchestrateCreativePlan(input: OrchestrationInput): Promis
       copy: { headline, body, callToAction },
       video: needs.isVideo ? {
         mode: videoMode,
+        engine: useHyperframes ? "hyperframes" : "studio",
         requestedMode: requestedVideoMode,
         aspectRatio: format.orientation === "portrait" ? "9:16" : format.orientation === "square" ? "1:1" : "16:9",
         scenes,
@@ -1432,6 +1501,7 @@ export async function orchestrateCreativePlan(input: OrchestrationInput): Promis
     copy: mergedCopy,
     video: needs.isVideo ? {
       mode: videoMode,
+      engine: useHyperframes ? "hyperframes" : "studio",
       requestedMode: requestedVideoMode,
       aspectRatio: format.orientation === "portrait" ? "9:16" : format.orientation === "square" ? "1:1" : "16:9",
       scenes,
@@ -1534,6 +1604,7 @@ export function orchestrationPlanSummary(plan: CreativeOrchestrationPlan): JsonO
     copy: plan.copy,
     video: plan.video ? {
       mode: plan.video.mode,
+      engine: plan.video.engine ?? "studio",
       requestedMode: plan.video.requestedMode,
       aspectRatio: plan.video.aspectRatio,
       sceneCount: plan.video.scenes.length,

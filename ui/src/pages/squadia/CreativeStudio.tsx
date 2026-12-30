@@ -67,8 +67,9 @@ import { Button } from "@/components/ui/button";
 import { useCompany } from "@/context/CompanyContext";
 import { useSquadiaText } from "@/i18n/squadia-text";
 import { cn } from "@/lib/utils";
+import { HyperFramesStudio } from "./HyperFramesStudio";
 
-type StudioTab = "create" | "reference" | "materials" | "library" | "advanced";
+type StudioTab = "create" | "reference" | "motion" | "materials" | "library" | "advanced";
 
 const FONT_OPTIONS = ["Inter", "Poppins", "DM Serif Display", "Bebas Neue", "system-ui"];
 const KIND_OPTIONS = [
@@ -1868,6 +1869,9 @@ export function CreativeStudio() {
           <Button variant={tab === "library" ? "default" : "outline"} size="sm" onClick={() => setTab("library")}>
             <ImageIcon className="mr-1.5 size-4" /> {tr("Biblioteca")}
           </Button>
+          <Button variant={tab === "motion" ? "default" : "outline"} size="sm" onClick={() => setTab("motion")}>
+            <Clapperboard className="mr-1.5 size-4" /> {tr("Motion HTML")}
+          </Button>
           <Button variant={tab === "advanced" ? "default" : "ghost"} size="sm" onClick={() => setTab("advanced")} title={tr("Editor manual opcional para designers e casos avançados")}>
             <Palette className="mr-1.5 size-4" /> {tr("Avançado")}
           </Button>
@@ -3344,6 +3348,14 @@ export function CreativeStudio() {
             )}
           </div>
         </div>
+      )}
+      {tab === "motion" && (
+        <HyperFramesStudio
+          companyId={companyId}
+          clientId={createClientId.trim() || undefined}
+          campaignId={createCampaignId.trim() || undefined}
+          referenceAnalysisId={referenceAnalysisId}
+        />
       )}
     </div>
   );

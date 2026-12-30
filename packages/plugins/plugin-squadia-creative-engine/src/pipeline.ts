@@ -97,6 +97,7 @@ export interface ProductionSpec {
   maxCostCents?: number;
   quality?: "draft" | "standard" | "high" | "premium";
   videoMode?: "auto" | "generative" | "programmatic" | "hybrid";
+  renderEngine?: "auto" | "studio" | "hyperframes";
   requireGenerative?: boolean;
   editOfRunId?: string | null;
   editInstruction?: string | null;
@@ -328,6 +329,7 @@ export interface ProductionPipelineRuntime {
     workDir: string;
     attempt: number;
     mode?: "generative" | "programmatic" | "hybrid";
+    renderEngine?: "studio" | "hyperframes";
     storyboard?: import("./timeline.js").VideoStoryboard | null;
     clips?: Array<{ sceneId: string; filePath: string; durationSeconds: number; transition?: string; transitionSeconds?: number; width?: number; height?: number; fps?: number }>;
     narrationPath?: string | null;
@@ -349,6 +351,9 @@ export interface ProductionPipelineRuntime {
     frames: number;
     missingAssets: string[];
     mode?: string;
+    engine?: string;
+    hyperframesProjectId?: string | null;
+    previewConsistency?: JsonObject | null;
     srt?: string;
     vtt?: string;
     codec?: JsonObject;
@@ -488,6 +493,10 @@ export function normalizeProductionSpec(raw: unknown): ProductionSpec {
   const videoMode = (["auto", "generative", "programmatic", "hybrid"] as const).includes(videoModeRaw as never)
     ? videoModeRaw as ProductionSpec["videoMode"]
     : undefined;
+  const renderEngineRaw = asString(record.renderEngine);
+  const renderEngine = (["auto", "studio", "hyperframes"] as const).includes(renderEngineRaw as never)
+    ? renderEngineRaw as ProductionSpec["renderEngine"]
+    : undefined;
   const requireVisionReview = record.requireVisionReview === true || quality === "premium";
   return {
     kind,
@@ -501,6 +510,7 @@ export function normalizeProductionSpec(raw: unknown): ProductionSpec {
     maxCostCents: number(record.maxCostCents) !== undefined ? Math.max(0, Math.round(number(record.maxCostCents)!)) : undefined,
     quality,
     videoMode,
+    renderEngine,
     requireGenerative: record.requireGenerative === true,
     editOfRunId: asString(record.editOfRunId) || undefined,
     editInstruction: asString(record.editInstruction).slice(0, 2000) || undefined,
@@ -1841,6 +1851,7 @@ export async function executeProductionPipeline(
   let stopMessage: string | null = null;
   let attemptUsed = 0;
   let videoMode: string | null = orchestrationPlan?.video?.mode ?? null;
+  let videoRenderEngine: "studio" | "hyperframes" = orchestrationPlan?.video?.engine === "hyperframes" || spec.renderEngine === "hyperframes" ? "hyperframes" : "studio";
   let storyboard: VideoStoryboard | null = spec.kind === "video" && orchestrationPlan?.video ? scenesToStoryboard(orchestrationPlan) : null;
   if (storyboard) storyboard.subtitles.cues = buildCuesFromScenes(storyboard.scenes);
   let videoClips: Array<{ sceneId: string; filePath: string; durationSeconds: number; transition?: string; transitionSeconds?: number; width?: number; height?: number; fps?: number }> = [];
@@ -1854,6 +1865,9 @@ export async function executeProductionPipeline(
     srt?: string;
     vtt?: string;
     mode?: string;
+    engine?: string;
+    hyperframesProjectId?: string | null;
+    previewConsistency?: JsonObject | null;
     codec?: JsonObject;
     audioTracks?: JsonObject;
     subtitles?: JsonObject;
@@ -2596,6 +2610,7 @@ export async function executeProductionPipeline(
           workDir: runtime.workDir,
           attempt,
           mode: (videoMode as "generative" | "programmatic" | "hybrid") ?? "programmatic",
+          renderEngine: videoRenderEngine,
           storyboard: renderStoryboard,
           clips: videoClips,
           narrationPath: narrationInfo?.filePath ?? null,
@@ -2629,6 +2644,9 @@ export async function executeProductionPipeline(
           srt: video.srt,
           vtt: video.vtt,
           mode: video.mode ?? videoMode ?? undefined,
+          engine: video.engine ?? videoRenderEngine,
+          hyperframesProjectId: video.hyperframesProjectId ?? null,
+          previewConsistency: video.previewConsistency ?? null,
           codec: video.codec,
           audioTracks: video.audioTracks,
           subtitles: video.subtitles as JsonObject | undefined,
@@ -2658,6 +2676,7 @@ export async function executeProductionPipeline(
           workDir: runtime.workDir,
           attempt,
           mode: "programmatic",
+          renderEngine: videoRenderEngine,
           storyboard: null,
           clips: [],
           narrationPath: narrationInfo?.filePath ?? null,
@@ -2679,7 +2698,7 @@ export async function executeProductionPipeline(
         lastFilename = video.filename;
         lastContentType = video.contentType;
         renderedSubtitles = { srt: video.srt, vtt: video.vtt };
-        lastVideoRenderMeta = { srt: video.srt, vtt: video.vtt, mode: video.mode ?? "programmatic", codec: video.codec, audioTracks: video.audioTracks, subtitles: video.subtitles as JsonObject | undefined, sceneSnapshots: video.sceneSnapshots, limitations: video.limitations };
+        lastVideoRenderMeta = { srt: video.srt, vtt: video.vtt, mode: video.mode ?? "programmatic", engine: video.engine ?? videoRenderEngine, hyperframesProjectId: video.hyperframesProjectId ?? null, previewConsistency: video.previewConsistency ?? null, codec: video.codec, audioTracks: video.audioTracks, subtitles: video.subtitles as JsonObject | undefined, sceneSnapshots: video.sceneSnapshots, limitations: video.limitations };
         await recordStage("rendering", attempt, "succeeded", {
           width: video.width,
           height: video.height,
@@ -2902,6 +2921,9 @@ export async function executeProductionPipeline(
       referenceAnalysisId,
       visualReviews,
       videoMode,
+      videoEngine: lastVideoRenderMeta?.engine ?? videoRenderEngine,
+      hyperframesProjectId: lastVideoRenderMeta?.hyperframesProjectId ?? null,
+      previewConsistency: lastVideoRenderMeta?.previewConsistency ?? null,
       storyboard: finalStoryboardForDelivery ? storyboardSummary(finalStoryboardForDelivery) : null,
       orchestrationPlan: orchestrationPlan ? orchestrationPlanSummary(orchestrationPlan) : null,
       planning: orchestrationPlan?.planning ?? null,
@@ -2969,6 +2991,9 @@ export async function executeProductionPipeline(
       sidecars,
       metadata: {
         videoMode: videoMode ?? null,
+        videoEngine: lastVideoRenderMeta?.engine ?? videoRenderEngine,
+        hyperframesProjectId: lastVideoRenderMeta?.hyperframesProjectId ?? null,
+        previewConsistency: lastVideoRenderMeta?.previewConsistency ?? null,
         sceneAssets: sceneAssets.map((asset) => ({ sceneId: asset.sceneId ?? null, assetId: asset.assetId ?? null, providerId: asset.providerId ?? null, operation: asset.operation ?? null })),
         narration: narrationInfo ? { providerId: narrationInfo.providerId, filename: narrationInfo.filename } : null,
         music: musicInfo ? { providerId: musicInfo.providerId, filename: musicInfo.filename, license: musicInfo.license ?? null } : null,
@@ -3008,6 +3033,9 @@ export async function executeProductionPipeline(
       limitations: [...new Set([...(lastReview.limitations ?? []), ...planLimitations])],
       costCents: await runtime.usedCostCents().catch(() => 0),
       videoMode,
+      videoEngine: lastVideoRenderMeta?.engine ?? videoRenderEngine,
+      hyperframesProjectId: lastVideoRenderMeta?.hyperframesProjectId ?? null,
+      previewConsistency: lastVideoRenderMeta?.previewConsistency ?? null,
       storyboard: finalStoryboardForDelivery ? storyboardSummary(finalStoryboardForDelivery) : null,
       orchestrationPlan: orchestrationPlan ? orchestrationPlanSummary(orchestrationPlan) : null,
       planning: orchestrationPlan?.planning ?? null,

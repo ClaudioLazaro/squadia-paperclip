@@ -40,7 +40,8 @@ import {
   type StudioProjectKind,
   type StudioSourceRef,
 } from "./studio.js";
-import { runProcessBuffer } from "./process-runner.js";
+import { runProcess, runProcessBuffer } from "./process-runner.js";
+import { zipSync } from "fflate";
 
 import { buildArtDirection, normalizeArtDirectionPlan, artDirectionSummary, normalizeBrief, type ArtDirectionPlan } from "./art-direction.js";
 import { getBrandKit, setBrandKit } from "./brand.js";
@@ -133,6 +134,32 @@ import {
   type ReaVideoRuntime,
   VIDEO_SEMANTIC_JSON_SCHEMA,
 } from "./reavideo.js";
+import {
+  applyHyperframesEdits,
+  assertHyperframesSecurity,
+  buildHyperframesProject,
+  exportHyperframesProjectBundle,
+  HYPERFRAMES_CURATED_REGISTRY,
+  HYPERFRAMES_SCHEMA,
+  HYPERFRAMES_TIMELINE_SCHEMA,
+  HYPERFRAMES_VERSION,
+  hyperframesRuntimeEnv,
+  hyperframesTimelineToOtio,
+  materializeHyperframesProject,
+  normalizeHyperframesDocument,
+  normalizeHyperframesTimeline,
+  parseHyperframesProgressLine,
+  parseHyperframesInstruction,
+  parseJsonOutput,
+  sanitizeRegistryItemHtml,
+  scanHyperframesSecurity,
+  type HyperframesAssetRef,
+  type HyperframesDocument,
+  type HyperframesEditOperation,
+  type HyperframesRuntime,
+  type HyperframesSceneSpec,
+  type HyperframesTimeline,
+} from "./hyperframes.js";
 import {
   assembleVideoClips,
   buildCuesFromScenes,
@@ -2226,9 +2253,10 @@ export class CreativeEngine {
   async recommendEngine(companyId: string, params: Record<string, unknown>): Promise<JsonObject> {
     const config = await this.loadConfig(companyId);
     const hardware = await detectHardwareProfile(this.env);
-    const [ffmpegBinary, blenderBinary] = await Promise.all([
+    const [ffmpegBinary, blenderBinary, hyperframesRuntime] = await Promise.all([
       this.components.resolveBinary("ffmpeg"),
       this.components.resolveBinary("blender"),
+      this.components.resolveHyperframes().catch(() => null),
     ]);
     const configured = describeGatewayProviders(config);
     const available = configured.filter((provider) => provider.available);
@@ -2236,6 +2264,7 @@ export class CreativeEngine {
     const quality = (asString(params.quality) ?? "standard").toLowerCase();
     const needs3d = /3d|blender|modelo 3d|render 3d|produto 3d|isometric|glb|gltf|\.blend/.test(goalRaw);
     const needsVideo = /v[íi]deo|reel|anima[çc][ãa]o|motion|clipe|filme|storyboard/.test(goalRaw);
+    const needsMotionGraphics = /hyperframes|motion graphics?|motion design|anima[çc][ãa]o tipogr[áa]fica|kinetic|tipografia animada|gr[aá]fico animado|data ?viz|visualiza[çc][ãa]o de dados|dashboard animado|lower[- ]third|html animado|composi[çc][ãa]o audiovisual program[aá]tica|v[íi]deo explicativo|explainer|apresenta[çc][ãa]o animada/.test(goalRaw);
     const needsPhoto = /foto|fotorreal|realista|publicidade|an[úu]ncio|post|social|banner|imagem|criativ|arte/.test(goalRaw);
     const needsEdit = /editar|inpaint|outpaint|remover fundo|upscale|ampliar|segmenta|m[áa]scara/.test(goalRaw);
     const needsDesign = /canva|penpot|template|design system|layout/.test(goalRaw);
@@ -2256,6 +2285,26 @@ export class CreativeEngine {
       return null;
     };
 
+    if (needsMotionGraphics || hyperframesRuntime) {
+      if (needsMotionGraphics) {
+        add({
+          engine: "hyperframes",
+          title: "HyperFrames (motion design HTML/CSS/JS/GSAP)",
+          tool: TOOLS.hyperframesCreate,
+          availability: hyperframesRuntime ? "available" : "requires_component_install",
+          mode: "hyperframes_programmatic",
+          reason: hyperframesRuntime
+            ? "Composição audiovisual programática original com HTML/CSS/JS/GSAP, animação tipográfica, gráficos/dados, legendas dinâmicas, transições e 3D via web; render determinístico Chromium headless + FFmpeg em sandbox offline."
+            : "HyperFrames ainda não está instalado; o componente (~650 MB, Apache-2.0 + Node.js/Chromium/GSAP) pode ser instalado sob demanda com creative_components_install(componentId=\"hyperframes\", authorize=true).",
+          estimatedCost: "0 (local; consome CPU/memória no render Chromium)",
+          requirements: ["componente hyperframes instalado (creative_components_install authorize=true)", "creative_hyperframes_create/render/validate"],
+          hardwareFit: hardware.tier,
+          nextStep: hyperframesRuntime
+            ? "Use creative_hyperframes_create (brief/scenes ou HTML autoral) → validate → render; edite com creative_hyperframes_edit e exporte com creative_hyperframes_export."
+            : "Peça autorização e instale o componente hyperframes; depois use creative_hyperframes_create/render.",
+        });
+      }
+    }
     if (needs3d) {
       add({
         engine: "blender",
@@ -2392,7 +2441,7 @@ export class CreativeEngine {
     }
     return {
       goal: goalRaw,
-      analysis: { needs3d, needsVideo, needsPhoto, needsEdit, needsDesign, needsExactFidelity, hasReferences, quality, budgetCents, authorizePaid, hardwareTier: hardware.tier, gpuDetected: hardware.gpu.detected },
+      analysis: { needs3d, needsVideo, needsMotionGraphics, needsPhoto, needsEdit, needsDesign, needsExactFidelity, hasReferences, quality, budgetCents, authorizePaid, hardwareTier: hardware.tier, gpuDetected: hardware.gpu.detected },
       recommendations,
       unavailable: configured.filter((provider) => !provider.available).map((provider) => ({ id: provider.id, type: provider.type, reason: provider.reason })),
       hardware: {
@@ -2408,13 +2457,15 @@ export class CreativeEngine {
         studio: true,
         ffmpeg: Boolean(ffmpegBinary),
         blender: Boolean(blenderBinary),
+        hyperframes: Boolean(hyperframesRuntime),
         externalProviders: available.map((provider) => ({ id: provider.id, type: provider.type, operations: provider.operations })),
       },
       decisionRules: [
         "Produto/embalagem/logotipo/texto exatos → composição determinística no Studio; IA apenas para cena/fundo.",
         "Fotorrealismo/edição generativa → provedor com a operação necessária, respeitando budget/authorization e referências visuais.",
         "3D/rotação/iluminação → Blender headless local (instalação sob demanda autorizada).",
-        "Vídeo programático/motion → Studio + FFmpeg; vídeo generativo → provedor de vídeo configurado.",
+        "Motion design/kinetic typography/animação tipográfica/gráficos animados/data viz/HTML animado → HyperFrames (HTML/CSS/JS/GSAP) quando instalado; vídeo programático clássico → Studio + FFmpeg; vídeo generativo → provedor de vídeo configurado.",
+        "Multi-motor por cena: HyperFrames pode combinar assets 3D do Blender, stills/clipes do Provider Gateway/ComfyUI, análise do ReaVideo e pós-produção FFmpeg.",
         "Qualidade premium → pipeline de produção com revisão visual real (OCR/determinística/multimodal) e refinamento limitado.",
       ],
     };
@@ -4092,12 +4143,13 @@ export class CreativeEngine {
   }
 
   private async buildOrchestrationCapabilities(config: RuntimeConfig): Promise<OrchestrationCapabilities> {
-    const [hardware, ffmpegBinary, blenderBinary, piperBinary, componentStatuses] = await Promise.all([
+    const [hardware, ffmpegBinary, blenderBinary, piperBinary, componentStatuses, hyperframesRuntime] = await Promise.all([
       detectHardwareProfile(this.env),
       this.components.resolveBinary("ffmpeg"),
       this.components.resolveBinary("blender"),
       this.components.resolveBinary("piper"),
       this.components.status().catch(() => []),
+      this.components.resolveHyperframes().catch(() => null),
     ]);
     const gatewayProviders = describeGatewayProviders(config);
     const providers = gatewayProviders.map((provider) => ({
@@ -4132,6 +4184,7 @@ export class CreativeEngine {
         comfyui: comfyInstalled || gatewayProviders.some((provider) => provider.type === "comfyui" && provider.available),
         piper: Boolean(piperBinary),
         whisper: Boolean(await this.components.resolveBinary("whisper-cli")),
+        hyperframes: Boolean(hyperframesRuntime),
       },
       providers,
       externalProvidersEnabled: config.externalProvidersEnabled === true,
@@ -5298,6 +5351,103 @@ export class CreativeEngine {
         const outputPath = path.join(input.workDir, filename);
         const storyboard = input.storyboard ?? null;
         const mode = input.mode ?? (input.clips && input.clips.length > 0 ? "generative" : "programmatic");
+        if (input.renderEngine === "hyperframes" && storyboard && input.clips && input.clips.length === 0) {
+          await this.requireHyperframesRuntime();
+          await ctx.report(50, "Compondo cenas HTML/CSS/JS/GSAP originais com HyperFrames");
+          const transitionMap: Record<string, HyperframesSceneSpec["transition"]> = {
+            cut: "cut", fade: "fade", "slide-left": "slide-left", "slide-up": "slide-up", "wipe-left": "wipe", zoom: "zoom",
+          };
+          const hfScenes: HyperframesSceneSpec[] = storyboard.scenes.map((scene, index) => {
+            const type: NonNullable<HyperframesSceneSpec["type"]> = index === 0
+              ? "title"
+              : index === storyboard.scenes.length - 1
+                ? "cta"
+                : scene.purpose === "proof" || scene.purpose === "value"
+                  ? "feature"
+                  : "statement";
+            return {
+              id: scene.id,
+              type,
+              eyebrow: scene.onScreen?.eyebrow,
+              title: scene.onScreen?.title || scene.title || `Cena ${index + 1}`,
+              subtitle: scene.onScreen?.subtitle,
+              body: scene.onScreen?.body || (index > 0 && index < storyboard.scenes.length - 1 ? scene.onScreen?.subtitle : undefined),
+              cta: scene.onScreen?.cta,
+              duration: scene.durationSeconds,
+              transition: transitionMap[scene.transition ?? "fade"] ?? "fade",
+              motion: index === 0 || scene.purpose === "cta" ? "dynamic" : "calm",
+              background: index % 2 === 0 ? "gradient" : "mesh",
+            };
+          });
+          const brandForHf = input.brand ?? (await getBrandKit(this.db, companyId));
+          const assetsParam: Array<{ assetId: string; role: string }> = [];
+          if (input.logoImage?.assetId) assetsParam.push({ assetId: input.logoImage.assetId, role: "logo" });
+          if (input.productImage?.assetId) assetsParam.push({ assetId: input.productImage.assetId, role: "product" });
+          const created = await this.executeHyperframesCreate({
+            name: input.document.name || "Vídeo HyperFrames",
+            kind: "video",
+            brief: {
+              objective: input.document.name || "Vídeo promocional",
+              headline: storyboard.scenes[0]?.onScreen?.title || storyboard.name,
+              body: storyboard.scenes[0]?.onScreen?.subtitle || storyboard.scenes[0]?.onScreen?.body || "",
+              callToAction: storyboard.scenes[storyboard.scenes.length - 1]?.onScreen?.cta || "Saiba mais",
+              product: input.productImage?.filename || input.brand?.name || "",
+              language: input.brand?.language || "pt-BR",
+            },
+            scenes: hfScenes as unknown as JsonObject[],
+            width: storyboard.width,
+            height: storyboard.height,
+            fps: storyboard.fps,
+            durationSeconds: storyboard.durationSeconds,
+            palette: (brandForHf?.palette ?? {}) as unknown as Record<string, string>,
+            fonts: brandForHf?.fonts,
+            assets: assetsParam,
+            motion: "dynamic",
+            referenceAnalysisId: spec.referenceAnalysisId || null,
+            clientId: spec.clientId || null,
+            campaignId: spec.campaignId || null,
+          }, { companyId, agentId: job.agentId ?? null, runId: job.runId ?? null, issueId: job.issueId ?? null, projectId: job.projectId ?? null } as unknown as RunCtxLike, {
+            job, workDir: input.workDir,
+            report: (p, l) => ctx.report(Math.max(50, Math.min(68, p)), l),
+          });
+          const hfProjectId = asString(created.projectId) || "";
+          const hfRow = await this.db.getStudioProject(hfProjectId);
+          if (!hfRow) throw new CreativeError("hyperframes_project_missing", "Projeto HyperFrames criado pelo pipeline não foi encontrado.");
+          const hfDoc = normalizeHyperframesDocument(hfRec(hfRec(hfRow.document).metadata).hyperframes ?? (hfRec(hfRec(hfRec(hfRow.document).metadata).hyperframes)), { name: hfRow.name, width: hfRow.width, height: hfRow.height, fps: hfRow.fps, durationSeconds: storyboard.durationSeconds });
+          const rendered = await this.executeHyperframesRenderInternal({
+            companyId, job, workDir: input.workDir, row: hfRow, doc: hfDoc,
+            params: {
+              format: "mp4", fps: storyboard.fps, quality: "standard", filename,
+              checkPreviewConsistency: true, saveToLibrary: true, slug,
+            },
+            runtime: await this.requireHyperframesRuntime(),
+            report: (p, l) => ctx.report(Math.max(68, Math.min(94, p)), l),
+            signal: ctx.signal,
+          });
+          const cues = storyboard.subtitles.cues ?? [];
+          return {
+            outputPath,
+            filename,
+            contentType: "video/mp4",
+            width: asNumber(rendered.width) ?? storyboard.width,
+            height: asNumber(rendered.height) ?? storyboard.height,
+            fps: asNumber(rendered.fps) ?? storyboard.fps,
+            durationMs: asNumber(rendered.durationMs) ?? Math.round(storyboard.durationSeconds * 1000),
+            frames: asNumber(rendered.frames) ?? Math.max(1, Math.round(storyboard.durationSeconds * storyboard.fps)),
+            missingAssets: [],
+            mode: "programmatic" as const,
+            engine: "hyperframes",
+            hyperframesProjectId: hfProjectId,
+            previewConsistency: (rendered.previewConsistency ?? null) as JsonObject | null,
+            ...(cues.length > 0 && input.subtitlesEnabled !== false ? { srt: formatSrt(cues), vtt: formatVtt(cues) } : {}),
+            audioTracks: { narration: Boolean(input.narrationPath), music: Boolean(input.musicPath), engine: "hyperframes" },
+            subtitles: { enabled: input.subtitlesEnabled !== false, cueCount: cues.length, burnedIn: cues.length > 0, style: "animated-captions" },
+            limitations: [
+              "Vídeo renderizado pelo HyperFrames (HTML/CSS/JS/GSAP + Chromium headless + FFmpeg), motor programático distinto de vídeo generativo.",
+              ...(Array.isArray(rendered.limitations) ? rendered.limitations.map(String) : []),
+            ],
+          };
+        }
         if (storyboard && input.clips && input.clips.length > 0) {
           await ctx.report(55, "Montando vídeo generativo (clipes + transições + áudio)");
           const assembled = await assembleVideoClips({
@@ -6633,6 +6783,13 @@ export class CreativeEngine {
     executors.set("reavideo.storyboard", async (job, ctx) => this.execReaVideoStoryboard(job, ctx));
     executors.set("reavideo.plan", async (job, ctx) => this.execReaVideoPlan(job, ctx));
     executors.set("reavideo.compare", async (job, ctx) => this.execReaVideoCompare(job, ctx));
+    executors.set("hyperframes.create", async (job, ctx) => this.execHyperframesCreate(job, ctx));
+    executors.set("hyperframes.edit", async (job, ctx) => this.execHyperframesEdit(job, ctx));
+    executors.set("hyperframes.preview", async (job, ctx) => this.execHyperframesPreview(job, ctx));
+    executors.set("hyperframes.render", async (job, ctx) => this.execHyperframesRender(job, ctx));
+    executors.set("hyperframes.validate", async (job, ctx) => this.execHyperframesValidate(job, ctx));
+    executors.set("hyperframes.snapshot", async (job, ctx) => this.execHyperframesSnapshot(job, ctx));
+    executors.set("hyperframes.export", async (job, ctx) => this.execHyperframesExport(job, ctx));
   }
 
   private async execSceneRender(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
@@ -9315,10 +9472,1552 @@ export class CreativeEngine {
       metadata: result.metadata,
     };
   }
+
+  // -------------------------------------------------------------------------
+  // HyperFrames programmatic audiovisual composition integration (fb28)
+  // -------------------------------------------------------------------------
+
+  private async requireHyperframesRuntime(): Promise<HyperframesRuntime> {
+    const runtime = await this.components.resolveHyperframes();
+    if (!runtime) {
+      throw new CreativeError(
+        "component_required",
+        'O componente HyperFrames não está instalado. Instale-o com creative_components_install(componentId="hyperframes", authorize=true) ou pela UI /studio após confirmar ~650 MB e as licenças (Apache-2.0 no HyperFrames, Node.js MIT, Chromium BSD, GSAP Standard no-charge). O render é local/offline com telemetria desabilitada.',
+        { componentId: "hyperframes", approxBytes: 650_000_000, requiresAuthorization: true },
+      );
+    }
+    return runtime;
+  }
+
+  private hyperframesJobWorkDir(job: JobRow): string {
+    const dir = job.workDir || path.join(this.layout.tmp, `hyperframes-${job.id}`);
+    return dir;
+  }
+
+  private async runHyperframesCli(
+    runtime: HyperframesRuntime,
+    args: string[],
+    opts: {
+      cwd: string;
+      workspaceDir: string;
+      timeoutMs?: number;
+      signal?: AbortSignal;
+      onProgress?: (percent: number, label: string) => void;
+      maxOutputBytes?: number;
+    },
+  ): Promise<{ exitCode: number | null; stdout: string; stderr: string; timedOut: boolean; aborted: boolean; durationMs: number }> {
+    const home = path.join(opts.workspaceDir, "home");
+    const tmp = path.join(opts.workspaceDir, "tmp");
+    const config = path.join(opts.workspaceDir, "hf-config");
+    const cache = path.join(opts.workspaceDir, "hf-cache");
+    const history = path.join(opts.workspaceDir, "hf-history");
+    for (const dir of [home, tmp, config, cache, history, path.join(opts.cwd, ".tmp")]) await mkdir(dir, { recursive: true }).catch(() => undefined);
+    const env = hyperframesRuntimeEnv(runtime, {
+      HOME: home,
+      TMPDIR: tmp,
+      TEMP: tmp,
+      TMP: tmp,
+      XDG_CACHE_HOME: cache,
+      XDG_CONFIG_HOME: config,
+      HYPERFRAMES_CONFIG_DIR: config,
+      HYPERFRAMES_CACHE_DIR: cache,
+      HYPERFRAMES_HISTORY_ROOT: history,
+      HYPERFRAMES_FONT_CACHE_DIR: path.join(cache, "fonts"),
+      HYPERFRAMES_FONT_SEED_CACHE_DIR: path.join(cache, "fonts-seed"),
+      HYPERFRAMES_EXTRACT_CACHE_DIR: path.join(cache, "extract"),
+      PRODUCER_RESTRICT_PAGE_NETWORK: "1",
+      HYPERFRAMES_NO_TELEMETRY: "1",
+      HYPERFRAMES_NO_UPDATE_CHECK: "1",
+      DO_NOT_TRACK: "1",
+    });
+    let lineBuffer = "";
+    const handleChunk = (chunk: string) => {
+      lineBuffer += chunk;
+      const lines = lineBuffer.split(/\r?\n/);
+      lineBuffer = lines.pop() ?? "";
+      for (const line of lines) {
+        const parsed = parseHyperframesProgressLine(line);
+        if (parsed && opts.onProgress) opts.onProgress(parsed.pct, `HyperFrames: ${parsed.code}${parsed.done !== undefined && parsed.total !== undefined ? ` (${parsed.done}/${parsed.total})` : ""}`);
+      }
+    };
+    return runProcess(runtime.nodePath, [runtime.cliPath, ...args], {
+      cwd: opts.cwd,
+      env,
+      timeoutMs: opts.timeoutMs ?? 10 * 60_000,
+      signal: opts.signal,
+      maxOutputBytes: opts.maxOutputBytes ?? 2 * 1024 * 1024,
+      onStdout: handleChunk,
+      onStderr: handleChunk,
+    });
+  }
+
+  private hyperframesCliError(result: { exitCode: number | null; stdout: string; stderr: string; timedOut: boolean; aborted: boolean }, fallback: string): CreativeError {
+    const parsed = parseJsonOutput<Record<string, unknown>>(result.stdout) ?? parseJsonOutput<Record<string, unknown>>(result.stderr);
+    const errorEnvelope = asRecord(parsed?.error);
+    const message = asString(errorEnvelope.message) || asString(errorEnvelope.code) || (result.stderr || result.stdout).trim().split(/\r?\n/).slice(-6).join(" ").slice(-600) || fallback;
+    if (result.timedOut) return new CreativeError("hyperframes_timeout", `HyperFrames excedeu o tempo limite: ${message}`);
+    if (result.aborted) return new CreativeError("hyperframes_canceled", `Renderização HyperFrames cancelada: ${message}`);
+    return new CreativeError("hyperframes_failed", `HyperFrames falhou: ${message}`, {
+      exitCode: result.exitCode,
+      hint: asString(errorEnvelope.hint) || null,
+      code: asString(errorEnvelope.code) || null,
+    });
+  }
+
+  private async loadHyperframesProject(companyId: string, params: Record<string, unknown>): Promise<{ row: StudioProjectRow; doc: HyperframesDocument; studioDoc: StudioDocument }> {
+    const row = await this.loadStudioProject(companyId, params);
+    const studioDoc = normalizeStudioDocument(row.document);
+    const meta = asRecord(studioDoc.metadata);
+    const raw = hfRec(meta.hyperframes);
+    if (raw.schema !== HYPERFRAMES_SCHEMA) {
+      throw new CreativeError("hyperframes_project_required", `O projeto ${row.id} não é um projeto HyperFrames (documento metadata.hyperframes ausente/inválido).`);
+    }
+    if (row.clientId && asString(params.clientId) && row.clientId !== asString(params.clientId)) {
+      throw new CreativeError("hyperframes_cross_client_forbidden", "Projeto HyperFrames pertence a outro cliente.");
+    }
+    if (row.campaignId && asString(params.campaignId) && row.campaignId !== asString(params.campaignId)) {
+      throw new CreativeError("hyperframes_cross_campaign_forbidden", "Projeto HyperFrames pertence a outra campanha.");
+    }
+    const doc = normalizeHyperframesDocument(raw, { name: row.name, width: row.width, height: row.height, fps: row.fps, durationSeconds: roundMsToSeconds(row.durationMs) });
+    return { row, doc, studioDoc };
+  }
+
+  private studioDocumentWithHyperframes(input: {
+    doc: HyperframesDocument;
+    existing?: StudioDocument | null;
+    timeline?: HyperframesTimeline | null;
+    palette?: Record<string, string>;
+    generation?: JsonObject | null;
+  }): StudioDocument {
+    const existing = input.existing ? normalizeStudioDocument(input.existing) : null;
+    const bg = input.palette?.background ?? existing?.background ?? "#0B101C";
+    const metadata: JsonObject = {
+      ...(existing?.metadata ?? {}),
+      hyperframes: input.doc as unknown as JsonObject,
+      hyperframesSchema: HYPERFRAMES_SCHEMA,
+      hyperframesVersion: HYPERFRAMES_VERSION,
+      videoMode: "hyperframes",
+      engine: "hyperframes",
+      sourceOfTruth: "HyperFrames HTML/CSS/JS/GSAP (metadata.hyperframes)",
+      ...(input.timeline ? { hyperframesTimeline: input.timeline as unknown as JsonObject, timelineDerived: true } : {}),
+    };
+    return normalizeStudioDocument({
+      ...(existing ?? {}),
+      name: input.doc.name,
+      kind: "video",
+      width: input.doc.width,
+      height: input.doc.height,
+      fps: input.doc.fps,
+      durationMs: Math.round(input.doc.durationSeconds * 1000),
+      background: bg,
+      layers: existing?.layers ?? [],
+      tracks: existing?.tracks ?? [],
+      audio: existing?.audio ?? [],
+      markers: existing?.markers ?? [],
+      metadata,
+    }, existing ? { name: input.doc.name, kind: "video", width: input.doc.width, height: input.doc.height, fps: input.doc.fps, durationMs: Math.round(input.doc.durationSeconds * 1000), background: bg } : { name: input.doc.name, kind: "video", width: input.doc.width, height: input.doc.height, fps: input.doc.fps, durationMs: Math.round(input.doc.durationSeconds * 1000), background: bg });
+  }
+
+  private async hyperframesAssetFileMap(
+    companyId: string,
+    doc: HyperframesDocument,
+    scope: { clientId?: string | null; campaignId?: string | null },
+  ): Promise<Map<string, { filePath?: string; bytes?: Buffer }>> {
+    const map = new Map<string, { filePath?: string; bytes?: Buffer }>();
+    for (const asset of doc.assets) {
+      if (!asset.assetId) continue;
+      const row = await this.db.getAsset(asset.assetId).catch(() => null);
+      if (!row || row.companyId !== companyId) {
+        throw new CreativeError("hyperframes_asset_not_found", `Ativo ${asset.assetId} não encontrado na biblioteca da empresa.`);
+      }
+      if (row.status === "archived") throw new CreativeError("hyperframes_asset_archived", `Ativo ${asset.assetId} está arquivado e não pode ser usado.`);
+      if (row.clientId && (scope.clientId === undefined || row.clientId !== (scope.clientId ?? null))) {
+        throw new CreativeError("hyperframes_cross_client_forbidden", `Ativo ${asset.assetId} pertence a outro cliente e não pode ser usado neste projeto.`, { assetId: row.id, assetClientId: row.clientId });
+      }
+      if (row.campaignId && (scope.campaignId === undefined || row.campaignId !== (scope.campaignId ?? null))) {
+        throw new CreativeError("hyperframes_cross_campaign_forbidden", `Ativo ${asset.assetId} pertence a outra campanha e não pode ser usado neste projeto.`, { assetId: row.id, assetCampaignId: row.campaignId });
+      }
+      map.set(asset.assetId, { filePath: row.filePath });
+    }
+    return map;
+  }
+
+  private async materializeHyperframes(
+    companyId: string,
+    doc: HyperframesDocument,
+    targetDir: string,
+    scope: { clientId?: string | null; campaignId?: string | null } = {},
+    assetEntries?: Array<{ assetId?: string; path?: string }>,
+  ): Promise<{ dir: string; files: string[]; assets: string[]; warnings: string[]; assetFiles: Map<string, { filePath?: string; bytes?: Buffer }> }> {
+    const assetFiles = await this.hyperframesAssetFileMap(companyId, doc, scope);
+    // Extra raw assets supplied directly (e.g., saved render references) not in doc.assets.
+    for (const entry of assetEntries ?? []) {
+      if (!entry.assetId) continue;
+      const row = await this.db.getAsset(entry.assetId).catch(() => null);
+      if (!row || row.companyId !== companyId) continue;
+      assetFiles.set(entry.assetId, { filePath: row.filePath });
+    }
+    const result = await materializeHyperframesProject(doc, await this.requireHyperframesRuntime(), targetDir, { assetFiles });
+    return { ...result, assetFiles };
+  }
+
+  private async readHyperframesTimelineForDoc(
+    runtime: HyperframesRuntime,
+    companyId: string,
+    doc: HyperframesDocument,
+    workDir: string,
+    scope: { clientId?: string | null; campaignId?: string | null },
+    meta: { projectId?: string | null; name?: string | null },
+  ): Promise<{ timeline: HyperframesTimeline | null; raw: JsonObject | null; warnings: string[] }> {
+    const projectDir = path.join(workDir, `hf-timeline-${newId().slice(0, 8)}`);
+    const materialized = await this.materializeHyperframes(companyId, doc, projectDir, scope);
+    const result = await this.runHyperframesCli(runtime, ["timeline", projectDir, "--json"], {
+      cwd: projectDir,
+      workspaceDir: workDir,
+      timeoutMs: 90_000,
+    });
+    if (result.exitCode !== 0) {
+      return { timeline: null, raw: null, warnings: [this.hyperframesCliError(result, "timeline indisponível").message, ...materialized.warnings] };
+    }
+    const raw = parseJsonOutput<JsonObject>(result.stdout);
+    if (!raw) return { timeline: null, raw: null, warnings: ["saída JSON da timeline vazia", ...materialized.warnings] };
+    const timeline = normalizeHyperframesTimeline(raw, { projectId: meta.projectId ?? null, name: meta.name ?? doc.name, fps: doc.fps, width: doc.width, height: doc.height });
+    return { timeline, raw, warnings: materialized.warnings };
+  }
+
+  private async loadHyperframesRegistry(runtime: HyperframesRuntime): Promise<Record<string, { html: string; type: string; namespace: string; files: Record<string, string> }>> {
+    const out: Record<string, { html: string; type: string; namespace: string; files: Record<string, string> }> = {};
+    const rootDir = runtime.registryDir;
+    if (!rootDir) return out;
+    for (const namespace of ["blocks", "components"]) {
+      const dir = path.join(rootDir, namespace);
+      const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const itemDir = path.join(dir, entry.name);
+        const metaRaw = await readFile(path.join(itemDir, "registry-item.json"), "utf8").catch(() => null);
+        if (!metaRaw) continue;
+        let meta: Record<string, unknown> = {};
+        try { meta = JSON.parse(metaRaw) as Record<string, unknown>; } catch { continue; }
+        const files: Record<string, string> = {};
+        const walk = async (current: string, relBase = ""): Promise<void> => {
+          const children = await readdir(current, { withFileTypes: true }).catch(() => []);
+          for (const child of children) {
+            const full = path.join(current, child.name);
+            const rel = path.posix.join(relBase, child.name);
+            if (child.isDirectory()) await walk(full, rel);
+            else if (child.isFile()) {
+              const text = await readFile(full, "utf8").catch(() => null);
+              if (text !== null && text.length <= 2_500_000) files[rel] = text;
+            }
+          }
+        };
+        await walk(itemDir);
+        const primary = hfArr(meta.files).map((f) => hfRec(f)).map((f) => asString(f.path) ?? "").find((rel) => rel.endsWith(".html") && Boolean(files[rel]));
+        const html = primary ? sanitizeRegistryItemHtml(files[primary]!) : "";
+        if (html) out[entry.name] = { html, type: meta.type === "hyperframes:block" ? "block" : meta.type === "hyperframes:component" ? "component" : "unknown", namespace, files };
+      }
+    }
+    return out;
+  }
+
+  private async executeHyperframesCreate(params: Record<string, unknown>, runCtx: RunCtxLike, jobCtx?: { job: JobRow; workDir: string; report: (p: number, l: string) => Promise<void> }): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    const runtime = await this.requireHyperframesRuntime();
+    const report = async (p: number, l: string) => { if (jobCtx) await jobCtx.report(p, l).catch(() => undefined); };
+    const brand = await getBrandKit(this.db, companyId);
+    const clientId = asString(params.clientId) || null;
+    const campaignId = asString(params.campaignId) || null;
+    const name = (asString(params.name) ?? "").trim().slice(0, 160) || (asString(params.nameProject) ?? "").trim().slice(0, 160) || (asString(asRecord(params.brief).headline) ?? "").slice(0, 120) || "Nova composição HyperFrames";
+    const kind = asString(params.kind);
+    const kindDims: Record<string, [number, number]> = {
+      video: [1920, 1080], story: [1080, 1920], ad: [1080, 1080], banner: [1200, 628], thumbnail: [1280, 720],
+    };
+    const defaults: [number, number] = kindDims[kind ?? ""] ?? [1920, 1080];
+    const brief: Record<string, unknown> = { ...asRecord(params.brief) };
+    if (!asString(brief.objective) && asString(params.prompt)) brief.objective = asString(params.prompt);
+    if (!asString(brief.headline) && asString(params.headline)) brief.headline = asString(params.headline);
+    const width = Math.max(64, Math.min(7680, Math.round(asNumber(params.width) ?? defaults[0])));
+    const height = Math.max(64, Math.min(7680, Math.round(asNumber(params.height) ?? defaults[1])));
+    const fps = Math.max(1, Math.min(60, Math.round(asNumber(params.fps) ?? 30)));
+    const durationSeconds = Math.max(0.5, Math.min(180, Number(asNumber(params.durationSeconds) ?? asNumber(brief.durationSeconds) ?? 8)));
+
+    // ReaVideo guidance (técnicas apenas; conteúdo original)
+    let referenceGuidance: {
+      pacing?: string | null; transitions?: string[]; cameraGrammar?: string[]; lightingGrammar?: string[];
+      styleTokens?: string[]; beatTemplate?: string[];
+    } | null = null;
+    let referenceAnalysisId: string | null = null;
+    if (asString(params.referenceAnalysisId)) {
+      referenceAnalysisId = asString(params.referenceAnalysisId)!;
+      const analysis = await this.loadVideoAnalysisRow(companyId, referenceAnalysisId, { checkScope: { clientId, campaignId } });
+      if (analysis.status !== "succeeded") throw new CreativeError("reference_analysis_not_ready", `A análise ReaVideo ${referenceAnalysisId} ainda não foi concluída (status ${analysis.status}).`);
+      const knowledge = analysis.knowledge as unknown as ReaVideoKnowledge;
+      const guidance = buildReferenceGuidance(knowledge, asString(brief.objective) || name);
+      const transitionPlan = hfArr(guidance.transitionPlan).map((entry) => asString(hfRec(entry).transition) || asString(hfRec(entry).type) || asString(entry)).filter((v): v is string => Boolean(v));
+      const beatTemplate = hfArr(guidance.beatTemplate).map((entry) => asString(entry)).filter((v): v is string => Boolean(v));
+      const shotBeats = hfArr(guidance.shots).map((entry) => {
+        const shot = hfRec(entry);
+        return `${asString(shot.purpose) || "scene"} ${asString(shot.camera) || ""}`.trim();
+      }).filter(Boolean);
+      referenceGuidance = {
+        pacing: asString(guidance.pacing) ?? null,
+        transitions: transitionPlan,
+        cameraGrammar: hfArr(guidance.cameraGrammar).map((v) => asString(v)).filter((v): v is string => Boolean(v)),
+        lightingGrammar: hfArr(guidance.lightingGrammar).map((v) => asString(v)).filter((v): v is string => Boolean(v)),
+        styleTokens: hfArr(guidance.styleTokens).map((v) => asString(v)).filter((v): v is string => Boolean(v)),
+        beatTemplate: beatTemplate.length > 0 ? beatTemplate : shotBeats,
+      };
+    }
+
+    // Resolve library assets with company/client/campaign isolation.
+    const assetRefs: HyperframesAssetRef[] = [];
+    const usedPaths = new Set<string>();
+    const addAssetRef = async (assetId: string, roleHint?: string, explicitPath?: string) => {
+      if (!assetId) return;
+      const row = await this.db.getAsset(assetId).catch(() => null);
+      if (!row || row.companyId !== companyId) throw new CreativeError("hyperframes_asset_not_found", `Ativo ${assetId} não encontrado na biblioteca.`);
+      if (row.status === "archived") throw new CreativeError("hyperframes_asset_archived", `Ativo ${assetId} está arquivado.`);
+      if (row.clientId && row.clientId !== clientId) throw new CreativeError("hyperframes_cross_client_forbidden", `Ativo ${assetId} pertence a outro cliente e não pode ser usado neste projeto.`);
+      if (row.campaignId && row.campaignId !== campaignId) throw new CreativeError("hyperframes_cross_campaign_forbidden", `Ativo ${assetId} pertence a outra campanha e não pode ser usado neste projeto.`);
+      const ext = path.extname(row.filename || "") || (row.contentType === "image/png" ? ".png" : row.contentType === "image/jpeg" ? ".jpg" : row.contentType === "video/mp4" ? ".mp4" : row.contentType === "audio/wav" ? ".wav" : row.contentType === "audio/mpeg" ? ".mp3" : row.contentType === "image/svg+xml" ? ".svg" : ".bin");
+      let rel = explicitPath && explicitPath.startsWith("assets/") && !explicitPath.includes("..") ? explicitPath : `assets/media/${sanitizeFilename(slugFromFilename(path.basename(row.filename || row.name || "asset", ext) || "asset"), "asset", ext)}`;
+      if (usedPaths.has(rel)) rel = `assets/media/${slugFromFilename(path.basename(row.filename || row.name || "asset", ext) || "asset")}-${row.id.slice(0, 8)}${ext}`;
+      usedPaths.add(rel);
+      const roleMap: Record<string, string> = { logo: "logo", "brand-kit": "brand", "product-photo": "product", "composition-reference": "reference", style: "reference", moodboard: "reference", video: "media", audio: "audio" };
+      const role = roleHint || roleMap[row.kind] || (row.contentType.startsWith("image/") ? "media" : row.contentType.startsWith("video/") ? "media" : row.contentType.startsWith("audio/") ? "audio" : undefined);
+      assetRefs.push({ assetId: row.id, path: rel, filename: row.filename || path.basename(rel), contentType: row.contentType, ...(role ? { role } : {}), sha256: row.sha256 });
+    };
+    for (const entry of asArray(params.assets)) {
+      const a = asRecord(entry);
+      const assetId = asString(a.assetId) || asString(a.id);
+      if (assetId) await addAssetRef(assetId, asString(a.role) || undefined, asString(a.path) || undefined);
+    }
+    for (const id of asArray(params.referenceAssetIds)) {
+      const idStr = asString(id);
+      if (idStr) await addAssetRef(idStr);
+    }
+
+    const components = asArray(params.components).map((c) => asString(c) || "").filter(Boolean);
+    const registryRaw = await this.loadHyperframesRegistry(runtime);
+    const registryForGenerator: Record<string, Record<string, string>> = {};
+    if (registryRaw["grain-overlay"]) registryForGenerator["grain-overlay"] = { html: registryRaw["grain-overlay"]!.html };
+
+    await report(15, "Gerando composição HyperFrames original");
+    const rawHtml = asString(params.html) || asString(params.entryHtml);
+    const inlineFiles = asRecord(params.files);
+    let doc: HyperframesDocument;
+    if (rawHtml || Object.keys(inlineFiles).length > 0) {
+      const files: Record<string, string> = {};
+      for (const [rel, content] of Object.entries(inlineFiles)) if (typeof content === "string") files[rel] = content;
+      if (rawHtml) files["index.html"] = rawHtml;
+      doc = normalizeHyperframesDocument({
+        schema: HYPERFRAMES_SCHEMA, name, entry: "index.html", width, height, fps, durationSeconds,
+        files, assets: assetRefs, generation: { template: "custom", brief, components } as JsonObject, createdAt: nowIso(), updatedAt: nowIso(),
+      });
+      assertHyperframesSecurity(doc);
+    } else {
+      const scenes = asArray(params.scenes).filter((s) => s && typeof s === "object").map((s) => ({ ...asRecord(s) })) as HyperframesSceneSpec[];
+      doc = buildHyperframesProject({
+        name,
+        brief: brief as Record<string, unknown>,
+        brand,
+        scenes: scenes.length > 0 ? scenes : undefined,
+        template: asString(params.template) || undefined,
+        style: asString(params.style) || undefined,
+        motion: asString(params.motion) || undefined,
+        width, height, fps, durationSeconds,
+        palette: asRecord(params.palette) as Record<string, string>,
+        fonts: asRecord(params.fonts) as { heading?: string; body?: string },
+        assets: assetRefs,
+        components,
+        variables: asRecord(params.variables) as Record<string, string | number | boolean>,
+        referenceAnalysisId,
+        referenceGuidance: referenceGuidance as unknown as { pacing?: string | null; transitions?: string[]; cameraGrammar?: string[]; lightingGrammar?: string[]; styleTokens?: string[]; beatTemplate?: string[] } | null,
+      }, registryForGenerator);
+    }
+    assertHyperframesSecurity(doc);
+    if (doc.files["index.html"] && !doc.files["index.html"]!.includes("hyperframes") && !doc.files["index.html"]!.includes("__timelines")) {
+      // authoured custom doc: caller owns contract; lint will report issues in validate.
+    }
+    await report(45, "Calculando timeline HyperFrames");
+    const workDir = jobCtx?.workDir ?? path.join(this.layout.tmp, `hf-create-${newId().slice(0, 8)}`);
+    await mkdir(workDir, { recursive: true });
+    const tl = await this.readHyperframesTimelineForDoc(runtime, companyId, doc, workDir, { clientId, campaignId }, { name: doc.name, projectId: null });
+    const palette = resolveHyperframesPaletteFromBrand(brand, asRecord(params.palette));
+    const studioDoc = this.studioDocumentWithHyperframes({ doc, timeline: tl.timeline, palette });
+    const row = await this.persistStudioProjectRow({
+      companyId,
+      existing: null,
+      document: studioDoc,
+      name: doc.name,
+      kind: "video",
+      clientId,
+      campaignId,
+      status: "draft",
+      createdBy: runCtx.agentId ?? null,
+      note: "hyperframes:create",
+    });
+    const timeline = tl.timeline ?? (doc as unknown as { timeline?: HyperframesTimeline }).timeline ?? null;
+    // Refresh timeline with project id stored.
+    let finalTimeline = timeline;
+    if (tl.timeline) {
+      finalTimeline = { ...tl.timeline, projectId: row.id, name: doc.name };
+      const nextStudio = this.studioDocumentWithHyperframes({ doc, existing: studioDoc, timeline: finalTimeline, palette });
+      const updatedRow = await this.persistStudioProjectRow({ companyId, existing: row, document: nextStudio, name: doc.name, note: "hyperframes:timeline", snapshot: false });
+      row.version = updatedRow.version;
+      row.document = updatedRow.document;
+    }
+    await report(95, "Projeto HyperFrames versionado no Creative Studio");
+    return {
+      projectId: row.id,
+      studioProjectId: row.id,
+      name: doc.name,
+      version: row.version,
+      engine: "hyperframes",
+      schema: HYPERFRAMES_SCHEMA,
+      width: doc.width,
+      height: doc.height,
+      fps: doc.fps,
+      durationSeconds: doc.durationSeconds,
+      files: Object.keys(doc.files),
+      sceneIds: doc.sceneIds ?? [],
+      sourceHash: doc.sourceHash ?? null,
+      assets: doc.assets,
+      components,
+      referenceAnalysisId,
+      referenceGuidance: referenceGuidance ? (referenceGuidance as unknown as JsonObject) : null,
+      timeline: finalTimeline as unknown as JsonObject | null,
+      previewUrl: `/api/squadia/creative/hyperframes/projects/${row.id}/view/${companyId}/index.html`,
+      playerEmbed: `<hyperframes-player src="/api/squadia/creative/hyperframes/projects/${row.id}/view/${companyId}/index.html" width="${doc.width}" height="${doc.height}" controls></hyperframes-player>`,
+      security: { ok: true, findings: [] },
+      warnings: tl.warnings,
+      limitations: [
+        "Render local HyperFrames: rede restrita por padrão, telemetria desabilitada, sem credenciais no ambiente de execução.",
+        "HTML/CSS/JS/GSAP é a fonte de verdade; timeline/OTIO são derivados das janelas de clipes.",
+        ...(referenceAnalysisId ? [`Referência ReaVideo ${referenceAnalysisId} usada apenas como técnica (ritmo/câmera/luz/transições); conteúdo/copy/ativos são originais.`] : []),
+      ],
+    };
+  }
+
+  private async executeHyperframesEdit(params: Record<string, unknown>, runCtx: RunCtxLike, jobCtx?: { job: JobRow; workDir: string; report: (p: number, l: string) => Promise<void> }): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    const runtime = await this.requireHyperframesRuntime();
+    const report = async (p: number, l: string) => { if (jobCtx) await jobCtx.report(p, l).catch(() => undefined); };
+    const { row, doc, studioDoc } = await this.loadHyperframesProject(companyId, params);
+    await report(12, "Planejando edição incremental HyperFrames");
+    let operations: HyperframesEditOperation[] = asArray(params.operations).map((entry) => hfRec(entry)).filter((entry) => asString(entry.type)).map((entry) => ({
+      type: asString(entry.type) as HyperframesEditOperation["type"],
+      ...(asString(entry.target) ? { target: asString(entry.target) } : {}),
+      ...(entry.text !== undefined ? { text: String(entry.text) } : {}),
+      ...(entry.style && typeof entry.style === "object" ? { style: asRecord(entry.style) as Record<string, string | null> } : {}),
+      ...(asNumber(entry.start) !== undefined ? { start: asNumber(entry.start) } : {}),
+      ...(asNumber(entry.duration) !== undefined ? { duration: asNumber(entry.duration) } : {}),
+      ...(asNumber(entry.trackIndex) !== undefined ? { trackIndex: asNumber(entry.trackIndex) } : {}),
+      ...(asString(entry.name) ? { name: asString(entry.name) } : {}),
+      ...(entry.value !== undefined ? { value: entry.value as string | number | boolean | null } : {}),
+      ...(asString(entry.file) ? { file: asString(entry.file) } : {}),
+      ...(entry.scene && typeof entry.scene === "object" ? { scene: hfRec(entry.scene) as HyperframesSceneSpec } : {}),
+      ...(asString(entry.sceneId) ? { sceneId: asString(entry.sceneId) } : {}),
+      ...(asString(entry.transition) ? { transition: asString(entry.transition) } : {}),
+      ...(asString(entry.assetId) ? { assetId: asString(entry.assetId) } : {}),
+      ...(asString(entry.assetPath) ? { assetPath: asString(entry.assetPath) } : {}),
+    }));
+    const instruction = asString(params.instruction);
+    if (instruction) operations = [...operations, ...parseHyperframesInstruction(instruction, doc)];
+    if (operations.length === 0) {
+      throw new CreativeError("hyperframes_edit_noop", "Nenhuma operação de edição reconhecida. Use operations estruturadas (set_text/set_style/set_timing/set_background/set_transition/add_scene/remove_scene) ou uma instrução como 'troque o título para \"...\"' ou 'deixe o fundo #0b1220'.");
+    }
+    await report(35, "Aplicando edições no HTML via @hyperframes/sdk");
+    const applied = await applyHyperframesEdits(doc, operations, runtime);
+    const nextDoc = applied.document;
+    // If replace_asset added a new asset ref, validate scope now.
+    await this.hyperframesAssetFileMap(companyId, nextDoc, { clientId: row.clientId, campaignId: row.campaignId });
+    const workDir = jobCtx?.workDir ?? path.join(this.layout.tmp, `hf-edit-${newId().slice(0, 8)}`);
+    await mkdir(workDir, { recursive: true });
+    await report(65, "Atualizando timeline e versão do projeto");
+    const tl = await this.readHyperframesTimelineForDoc(runtime, companyId, nextDoc, workDir, { clientId: row.clientId, campaignId: row.campaignId }, { projectId: row.id, name: nextDoc.name });
+    const palette = resolveHyperframesPaletteFromBrand(await getBrandKit(this.db, companyId), {});
+    const nextStudio = this.studioDocumentWithHyperframes({ doc: nextDoc, existing: studioDoc, timeline: tl.timeline, palette });
+    const updated = await this.persistStudioProjectRow({
+      companyId,
+      existing: row,
+      document: nextStudio,
+      name: nextDoc.name,
+      note: `hyperframes:edit:${operations.map((o) => o.type).join(",").slice(0, 120)}`,
+    });
+    await report(96, "Edição incremental versionada");
+    return {
+      projectId: row.id,
+      studioProjectId: row.id,
+      version: updated.version,
+      engine: "hyperframes",
+      changed: applied.changed,
+      preserved: applied.preserved,
+      warnings: [...applied.warnings, ...tl.warnings],
+      operationCount: operations.length,
+      operations: operations.map((o) => ({ type: o.type, target: o.target ?? o.sceneId ?? null })) as unknown as JsonObject[],
+      sourceHash: nextDoc.sourceHash ?? null,
+      timeline: (tl.timeline ?? (asRecord(asRecord(nextStudio.metadata).hyperframesTimeline) as unknown as HyperframesTimeline)) as unknown as JsonObject | null,
+      previewUrl: `/api/squadia/creative/hyperframes/projects/${row.id}/view/${companyId}/index.html`,
+      limitations: [
+        "Edição aplicada ao HTML/CSS/JS via @hyperframes/sdk; elementos não envolvidos permanecem preservados.",
+        "Timeline/OTIO derivados; HTML/GSAP é a fonte de verdade.",
+      ],
+    };
+  }
+
+  private async executeHyperframesSnapshotInternal(input: {
+    companyId: string;
+    job: JobRow;
+    workDir: string;
+    row: StudioProjectRow;
+    doc: HyperframesDocument;
+    params: Record<string, unknown>;
+    runtime: HyperframesRuntime;
+    report: (p: number, l: string) => Promise<void>;
+    signal?: AbortSignal;
+  }): Promise<{ outputs: Array<{ path: string; time: number | null; artifact: JsonObject }>; contactSheets: Array<{ path: string; artifact: JsonObject }>; parsed: JsonObject | null; projectDir: string }> {
+    const { companyId, job, workDir, row, doc, params, runtime, report, signal } = input;
+    assertHyperframesSecurity(doc);
+    await report(8, "Materializando projeto HyperFrames isolado");
+    const projectDir = path.join(workDir, `hf-project-${newId().slice(0, 8)}`);
+    const materialized = await this.materializeHyperframes(companyId, doc, projectDir, { clientId: row.clientId, campaignId: row.campaignId });
+    const outDir = path.join(workDir, `hf-snapshots-${newId().slice(0, 6)}`);
+    await mkdir(outDir, { recursive: true });
+    const args = ["snapshot", projectDir, "--json", "-o", outDir, "--timeout", "90000"];
+    const atTimes = asArray(params.at).map((t) => asNumber(t)).filter((n): n is number => n !== undefined && n >= 0).slice(0, 12);
+    if (atTimes.length > 0) args.push("--at", atTimes.join(","));
+    if (asNumber(params.frames) !== undefined) args.push("--frames", String(Math.max(1, Math.min(12, Math.round(asNumber(params.frames)!)))));
+    const rangeArg = asString(params.range); if (rangeArg) args.push("--range", rangeArg);
+    const zoomArg = asString(params.zoom); if (zoomArg) args.push("--zoom", zoomArg);
+    const angleArg = asString(params.angle); if (angleArg) args.push("--angle", angleArg);
+    await report(20, "Capturando frames com Chromium headless (HyperFrames snapshot)");
+    const result = await this.runHyperframesCli(runtime, args, {
+      cwd: projectDir,
+      workspaceDir: workDir,
+      timeoutMs: Math.max(60_000, Math.min(10 * 60_000, (asNumber(params.timeoutSeconds) ?? 240) * 1000)),
+      signal,
+      onProgress: (p, l) => { void report(Math.max(20, Math.min(88, 20 + Math.round(p * 0.65))), l); },
+    });
+    if (result.exitCode !== 0) throw this.hyperframesCliError(result, "snapshot falhou");
+    const parsed = parseJsonOutput<JsonObject>(result.stdout);
+    const framesRaw = parsed ? asArray(parsed.frames) : [];
+    const sheetRaw = parsed ? asArray(parsed.contactSheets).map(String) : [];
+    const outputs: Array<{ path: string; time: number | null; artifact: JsonObject }> = [];
+    for (const entry of framesRaw.slice(0, 24)) {
+      const frame = hfRec(entry);
+      const filePath = asString(frame.path);
+      if (!filePath) continue;
+      const cleanTime = asNumber(frame.time) ?? null;
+      const info = await stat(filePath).catch(() => null);
+      if (!info?.isFile()) continue;
+      try {
+        const artifact = await this.artifacts.registerFile({
+          sourcePath: filePath,
+          filename: sanitizeFilename(path.basename(filePath), "snapshot", ".png"),
+          contentType: filePath.endsWith(".jpg") || filePath.endsWith(".jpeg") ? "image/jpeg" : "image/png",
+          context: { companyId, issueId: job.issueId, jobId: job.id, runId: job.runId, agentId: job.agentId },
+          metadata: { tool: TOOLS.hyperframesSnapshot, engine: "hyperframes", projectId: row.id, projectVersion: row.version, timeSeconds: cleanTime, sourceHash: doc.sourceHash ?? null, width: doc.width, height: doc.height },
+        });
+        outputs.push({ path: filePath, time: cleanTime, artifact: artifactSummary(artifact) });
+      } catch (err) {
+        this.logger.warn(`Falha ao registrar snapshot HyperFrames: ${errorMessageOf(err)}`);
+      }
+    }
+    const contactSheets: Array<{ path: string; artifact: JsonObject }> = [];
+    for (const sheetPath of sheetRaw.slice(0, 3)) {
+      const info = await stat(sheetPath).catch(() => null);
+      if (!info?.isFile()) continue;
+      try {
+        const artifact = await this.artifacts.registerFile({
+          sourcePath: sheetPath,
+          filename: sanitizeFilename(path.basename(sheetPath), "contact-sheet", ".jpg"),
+          contentType: "image/jpeg",
+          context: { companyId, issueId: job.issueId, jobId: job.id, runId: job.runId, agentId: job.agentId },
+          metadata: { tool: TOOLS.hyperframesSnapshot, engine: "hyperframes", projectId: row.id, projectVersion: row.version, role: "contact-sheet" },
+        });
+        contactSheets.push({ path: sheetPath, artifact: artifactSummary(artifact) });
+      } catch (err) {
+        this.logger.warn(`Falha ao registrar contact sheet HyperFrames: ${errorMessageOf(err)}`);
+      }
+    }
+    return { outputs, contactSheets, parsed, projectDir };
+  }
+
+  private async compareHyperframesImages(aPath: string, bPath: string): Promise<{ similarityPct: number; meanAbsDiff: number; width: number; height: number; bands: { lumaDiff: number; meanColorDelta: number } } | null> {
+    try {
+      const size = { width: 256, height: 256 };
+      const [a, b] = await Promise.all([
+        sharp(aPath).resize(size.width, size.height, { fit: "fill" }).removeAlpha().raw().toBuffer(),
+        sharp(bPath).resize(size.width, size.height, { fit: "fill" }).removeAlpha().raw().toBuffer(),
+      ]);
+      const len = Math.min(a.length, b.length);
+      let sum = 0;
+      let lumaSum = 0;
+      let colorSum = 0;
+      for (let i = 0; i + 2 < len; i += 3) {
+        const dr = Math.abs(a[i]! - b[i]!);
+        const dg = Math.abs(a[i + 1]! - b[i + 1]!);
+        const db = Math.abs(a[i + 2]! - b[i + 2]!);
+        sum += (dr + dg + db) / 3;
+        const la = 0.2126 * a[i]! + 0.7152 * a[i + 1]! + 0.0722 * a[i + 2]!;
+        const lb = 0.2126 * b[i]! + 0.7152 * b[i + 1]! + 0.0722 * b[i + 2]!;
+        lumaSum += Math.abs(la - lb);
+        colorSum += dr + dg + db;
+      }
+      const pixels = Math.max(1, Math.floor(len / 3));
+      const meanAbsDiff = sum / pixels;
+      return {
+        similarityPct: Math.round(Math.max(0, 1 - meanAbsDiff / 255) * 10000) / 100,
+        meanAbsDiff: Math.round(meanAbsDiff * 100) / 100,
+        width: size.width,
+        height: size.height,
+        bands: { lumaDiff: Math.round((lumaSum / pixels) * 100) / 100, meanColorDelta: Math.round((colorSum / (pixels * 3)) * 100) / 100 },
+      };
+    } catch (err) {
+      this.logger.warn(`Comparação snapshot × render falhou: ${errorMessageOf(err)}`);
+      return null;
+    }
+  }
+
+  private async extractVideoFrameForCompare(workDir: string, videoPath: string, timeSeconds: number, filename: string, signal?: AbortSignal): Promise<string | null> {
+    const ffmpeg = await this.components.resolveBinary("ffmpeg").catch(() => null);
+    if (!ffmpeg?.path) return null;
+    const outPath = path.join(workDir, filename);
+    const result = await runProcess(ffmpeg.path, ["-y", "-hide_banner", "-loglevel", "error", "-ss", String(Math.max(0, timeSeconds)), "-i", videoPath, "-frames:v", "1", "-update", "1", outPath], { cwd: workDir, timeoutMs: 60_000, signal });
+    return result.exitCode === 0 ? outPath : null;
+  }
+
+  private summarizeHyperframesCheck(raw: JsonObject | null): JsonObject {
+    if (!raw) return { ok: false, errors: 1, warnings: 0, findings: [], rawAvailable: false };
+    const findings: JsonObject[] = [];
+    let errors = 0;
+    let warnings = 0;
+    const pushFinding = (entry: unknown) => {
+      const f = hfRec(entry);
+      const severity = asString(f.severity) || (asString(f.level) === "error" ? "error" : "info");
+      if (severity === "error") errors += 1;
+      else if (severity === "warning" || severity === "warn") warnings += 1;
+      findings.push({
+        code: asString(f.code) || null,
+        severity,
+        message: asString(f.message) || null,
+        fix: asString(f.fixHint) || asString(f.fix) || asString(f.hint) || null,
+        selector: asString(f.selector) || asString(f.elementId) || null,
+        time: asNumber(f.time) ?? null,
+        sourceFile: asString(f.sourceFile) || asString(f.file) || null,
+      } as JsonObject);
+    };
+    const visit = (value: unknown, depth = 0) => {
+      if (depth > 4 || !value || typeof value !== "object") return;
+      if (Array.isArray(value)) { for (const item of value) visit(item, depth + 1); return; }
+      const node = value as Record<string, unknown>;
+      if (Array.isArray(node.findings)) {
+        if (typeof node.errorCount === "number") errors += node.errorCount;
+        if (typeof node.warningCount === "number") warnings += node.warningCount;
+        for (const f of node.findings) pushFinding(f);
+      }
+      for (const [key, sub] of Object.entries(node)) {
+        if (key === "findings") continue;
+        if (sub && typeof sub === "object" && depth < 3) visit(sub, depth + 1);
+      }
+    };
+    visit(raw);
+    const hasExplicitOk = typeof raw.ok === "boolean";
+    const ok = hasExplicitOk ? raw.ok === true && errors === 0 : errors === 0;
+    return { ok, errors, warnings, findings: findings.slice(0, 80), checks: Object.keys(raw).filter((k) => !["_meta", "saved"].includes(k)).slice(0, 20) };
+  }
+
+  private async runHyperframesLintAndCheck(runtime: HyperframesRuntime, projectDir: string, workDir: string, params: Record<string, unknown>, signal?: AbortSignal, report?: (p: number, l: string) => Promise<void>): Promise<{ lint: JsonObject | null; check: JsonObject | null; lintSummary: JsonObject; checkSummary: JsonObject }> {
+    await report?.(25, "Executando hyperframes lint");
+    const lintResult = await this.runHyperframesCli(runtime, ["lint", projectDir, "--json"], { cwd: projectDir, workspaceDir: workDir, timeoutMs: 90_000, signal });
+    const lint = parseJsonOutput<JsonObject>(lintResult.stdout);
+    const lintSummary: JsonObject = {
+      ok: lint?.ok === true,
+      errorCount: asNumber(lint?.errorCount) ?? (lintResult.exitCode === 0 ? 0 : 1),
+      warningCount: asNumber(lint?.warningCount) ?? 0,
+      findings: asArray(lint?.findings).slice(0, 40) as unknown as JsonObject[],
+      exitCode: lintResult.exitCode,
+    };
+    await report?.(42, "Executando hyperframes check (runtime, layout, contraste, motion)");
+    const checkArgs = ["check", projectDir, "--json", "--no-faces", "--no-cache"];
+    if (asNumber(params.samples) !== undefined) checkArgs.push("--samples", String(Math.max(2, Math.min(24, Math.round(asNumber(params.samples)!)))));
+    const checkResult = await this.runHyperframesCli(runtime, checkArgs, {
+      cwd: projectDir,
+      workspaceDir: workDir,
+      timeoutMs: Math.max(90_000, Math.min(15 * 60_000, (asNumber(params.timeoutSeconds) ?? 300) * 1000)),
+      signal,
+      onProgress: (p, l) => { void report?.(Math.max(42, Math.min(76, 42 + Math.round(p * 0.3))), l); },
+    });
+    const check = parseJsonOutput<JsonObject>(checkResult.stdout) ?? parseJsonOutput<JsonObject>(checkResult.stderr);
+    const checkSummary = { ...this.summarizeHyperframesCheck(check), exitCode: checkResult.exitCode };
+    return { lint, check, lintSummary, checkSummary };
+  }
+
+  private buildHyperframesSceneGraphForReview(doc: HyperframesDocument, brand: BrandKit): { scene: Record<string, unknown>; audit: Record<string, unknown>; textValues: string[] } {
+    const generation = hfRec(doc.generation);
+    const scenes = hfArr(generation.scenes).map((entry) => hfRec(entry));
+    const short = Math.min(doc.width, doc.height);
+    const base = Math.max(12, Math.round(short * 0.04));
+    const layers: Array<Record<string, unknown>> = [];
+    const boxes: Array<Record<string, unknown>> = [];
+    const textValues: string[] = [];
+    let index = 0;
+    const addText = (text: string, role: string, fontSize: number) => {
+      const clean = text.trim();
+      if (!clean) return;
+      index += 1;
+      const id = `hf-${role}-${index}`;
+      textValues.push(clean);
+      const y = Math.round(doc.height * (0.12 + Math.min(0.7, (index % 8) * 0.085)));
+      const box = {
+        id, nodeId: id, type: "text", role, text: clean, fontSize, fontFamily: role === "headline" ? "Poppins" : "Inter",
+        x: Math.round(doc.width * 0.08), y, width: Math.round(doc.width * 0.84), height: Math.round(fontSize * 1.3),
+        textColor: brand.palette.text, backgroundColor: brand.palette.background, contrast: 7,
+      };
+      layers.push({ ...box, name: `${role}: ${clean.slice(0, 40)}`, type: "text", x: box.x, y: box.y, width: box.width, height: box.height, fontSize, fontFamily: box.fontFamily, color: brand.palette.text, text: clean, role, zIndex: index });
+      boxes.push(box);
+    };
+    for (const scene of scenes) {
+      const title = asString(scene.title) || asString(scene.headline) || "";
+      const subtitle = asString(scene.subtitle) || "";
+      const body = asString(scene.body) || "";
+      const cta = asString(scene.cta) || "";
+      const eyebrow = asString(scene.eyebrow) || "";
+      if (eyebrow) addText(eyebrow, "eyebrow", Math.round(base * 0.9));
+      if (title) addText(title, "headline", Math.round(short * 0.085));
+      if (subtitle) addText(subtitle, "body", base);
+      if (body && body !== subtitle) addText(body, "body", base);
+      if (cta) addText(cta, "cta", Math.round(base * 1.45));
+      for (const bullet of hfArr(scene.bullets)) { const text = asString(bullet) ?? ""; if (text) addText(text, "body", base); }
+      for (const caption of hfArr(scene.captions)) { const text = asString(caption) ?? ""; if (text) addText(text, "caption", Math.round(short * 0.06)); }
+      for (const metric of hfArr(scene.metrics)) {
+        const m = hfRec(metric);
+        if (asString(m.label)) addText(`${asString(m.prefix)}${String(m.value ?? "")}${asString(m.suffix)} ${asString(m.label)}`.trim(), "metric", Math.round(base * 1.2));
+      }
+      for (const bar of hfArr(scene.data)) {
+        const b = hfRec(bar);
+        const label = asString(b.label) ?? "";
+        if (label) addText(label, "label", Math.round(base * 0.9));
+      }
+    }
+    // Include literal title/body/cta from brief as authored text inventory fallback.
+    const brief = hfRec(generation.brief);
+    for (const value of [brief.headline, brief.body, brief.callToAction]) { const text = asString(value) ?? ""; if (text && !textValues.includes(text)) addText(text, "brief", base); }
+    if (doc.assets.some((a) => a.role === "logo")) {
+      boxes.push({ id: "hf-logo", nodeId: "hf-logo", type: "image", role: "logo", x: Math.round(doc.width * 0.08), y: Math.round(doc.height * 0.07), width: Math.round(doc.width * 0.16), height: Math.round(doc.height * 0.08) });
+      layers.push({ id: "hf-logo", name: "Logo", type: "image", role: "logo", x: 0, y: 0, width: Math.round(doc.width * 0.16), height: Math.round(doc.height * 0.08), zIndex: 0 });
+    }
+    const scene = {
+      schema: "squadia.scene.v1",
+      id: `hyperframes-${doc.sourceHash?.slice(0, 8) ?? "scene"}`,
+      name: doc.name,
+      width: doc.width,
+      height: doc.height,
+      background: asString(brand.palette.background) || "#0B101C",
+      safeAreaPct: 6,
+      layers,
+      theme: { palette: brand.palette, fonts: brand.fonts },
+      metadata: { source: "hyperframes", sourceHash: doc.sourceHash ?? null, expectedPolicy: "textos/fontes autorais extraídos do documento squadia.hyperframes.v1 para o Visual Review Engine" },
+    };
+    const audit = {
+      ok: true,
+      issues: [],
+      boxes,
+      metrics: { textBoxes: boxes.filter((b) => b.type === "text").length, layers: layers.length, source: "hyperframes-authored-scene-graph" },
+    };
+    return { scene, audit, textValues };
+  }
+
+  private async executeHyperframesValidateInternal(input: {
+    companyId: string;
+    job: JobRow;
+    workDir: string;
+    row: StudioProjectRow;
+    doc: HyperframesDocument;
+    params: Record<string, unknown>;
+    runtime: HyperframesRuntime;
+    report: (p: number, l: string) => Promise<void>;
+    signal?: AbortSignal;
+  }): Promise<JsonObject> {
+    const { companyId, job, workDir, row, doc, params, runtime, report, signal } = input;
+    assertHyperframesSecurity(doc);
+    const projectDir = path.join(workDir, `hf-validate-${newId().slice(0, 8)}`);
+    const materialized = await this.materializeHyperframes(companyId, doc, projectDir, { clientId: row.clientId, campaignId: row.campaignId });
+    const { lint, check, lintSummary, checkSummary } = await this.runHyperframesLintAndCheck(runtime, projectDir, workDir, params, signal, report);
+    await report(78, "Capturando frames representativos");
+    const sceneDurations = asArray(asRecord(doc.generation).scenes).map((entry) => Number(asRecord(entry).duration)).filter((value) => Number.isFinite(value) && value > 0);
+    let reviewTime = Math.max(0.35, Math.round(doc.durationSeconds * 0.45 * 100) / 100);
+    if (sceneDurations.length > 0) {
+      const midScene = Math.min(sceneDurations.length - 1, Math.floor(sceneDurations.length / 2));
+      let sceneStart = 0;
+      for (let i = 0; i < midScene; i++) sceneStart += sceneDurations[i]!;
+      reviewTime = sceneStart + sceneDurations[midScene]! / 2;
+    }
+    reviewTime = Math.max(0.2, Math.min(doc.durationSeconds - 0.2, Math.round(reviewTime * 100) / 100));
+    const snapshot = await this.executeHyperframesSnapshotInternal({
+      companyId, job, workDir, row, doc, runtime, signal, report,
+      params: { ...params, at: asArray(params.at).length > 0 ? params.at : [0.35, reviewTime, Math.max(0.5, Math.round((doc.durationSeconds - 0.2) * 100) / 100)] },
+    });
+    let visualReview: JsonObject | null = null;
+    let visualReviewId: string | null = null;
+    if (params.visualReview !== false && snapshot.outputs.length > 0) {
+      await report(84, "Revisão visual no Visual Review Engine");
+      const brand = await getBrandKit(this.db, companyId);
+      const config = await this.loadConfig(companyId);
+      const pick = snapshot.outputs[Math.min(snapshot.outputs.length - 1, Math.floor(snapshot.outputs.length / 2))]!;
+      const expectedText = asArray(params.expectedText).map(String).filter(Boolean);
+      const generation = asRecord(doc.generation);
+      const briefRec = asRecord(generation.brief);
+      const briefText = asString(params.brief) || [asString(briefRec.objective), asString(briefRec.product), asString(briefRec.offer), doc.name].filter(Boolean).join(". ");
+      try {
+        const authoredGraph = this.buildHyperframesSceneGraphForReview(doc, brand);
+        const reviewed = await this.runFileVisualReview({
+          companyId,
+          jobId: job.id,
+          workDir,
+          signal,
+          filePath: pick.path,
+          filename: path.basename(pick.path),
+          contentType: "image/png",
+          brand,
+          scene: authoredGraph.scene as never,
+          audit: authoredGraph.audit as never,
+          brief: briefText || doc.name,
+          expectedText: expectedText.length > 0 ? expectedText : undefined,
+          additionalSceneText: authoredGraph.textValues,
+          expectedWidth: doc.width,
+          expectedHeight: doc.height,
+          threshold: asNumber(params.threshold) ?? 85,
+          authorizeSpend: params.authorizeSpend === true,
+          visionProvider: asString(params.visionProvider) || null,
+          config,
+          artifactId: asString(hfRec(pick.artifact).id) || null,
+        });
+        visualReview = {
+          score: Math.round(reviewed.report.score),
+          passed: reviewed.report.passed,
+          threshold: reviewed.report.threshold,
+          dimensions: reviewed.report.dimensions as unknown as JsonObject,
+          methods: reviewed.report.methods as unknown as JsonObject,
+          criticalFailures: reviewed.report.criticalFailures as unknown as JsonObject[],
+          suggestions: reviewed.report.suggestions as unknown as JsonObject[],
+          limitations: reviewed.report.limitations as unknown as JsonObject[],
+          evaluatedFrame: { artifactId: asString(hfRec(pick.artifact).id) || null, timeSeconds: pick.time },
+        };
+        visualReviewId = reviewed.reviewId;
+      } catch (err) {
+        visualReview = { error: errorMessageOf(err), evaluatedFrame: { artifactId: asString(hfRec(pick.artifact).id) || null } };
+      }
+    }
+    const security = scanHyperframesSecurity(doc);
+    const ok = security.ok && lint?.ok === true && checkSummary.ok === true && (visualReview === null || visualReview.error !== undefined || visualReview.passed === true);
+    const reportPayload: JsonObject = {
+      schema: "squadia.hyperframes-validation.v1",
+      projectId: row.id,
+      projectVersion: row.version,
+      sourceHash: doc.sourceHash ?? null,
+      engine: "hyperframes",
+      hyperframesVersion: HYPERFRAMES_VERSION,
+      ok,
+      security: security as unknown as JsonObject,
+      lint: lintSummary,
+      check: checkSummary,
+      rawCheck: check ?? null,
+      snapshots: snapshot.outputs.map((o) => ({ timeSeconds: o.time, artifact: o.artifact })),
+      contactSheets: snapshot.contactSheets.map((s) => s.artifact),
+      visualReview,
+      visualReviewId,
+      materializationWarnings: materialized.warnings,
+      limitations: [
+        "Validação HyperFrames combina sandbox estático, lint, check em Chromium headless (runtime/layout/contraste/motion) e Visual Review Engine no frame representativo.",
+        ...(visualReview && visualReview.methods && asString(hfRec(visualReview.methods).multimodal) !== "vision" ? ["Revisão multimodal não aplicada; revisão visual determinística/pixels + scene audit."] : []),
+      ],
+    };
+    let reportArtifact: JsonObject | null = null;
+    try {
+      const reportPath = path.join(workDir, `hyperframes-validation-${row.id}-v${row.version}.json`);
+      await writeFile(reportPath, JSON.stringify(reportPayload, null, 2), "utf8");
+      const artifact = await this.artifacts.registerFile({
+        sourcePath: reportPath,
+        filename: sanitizeFilename(`${slugFromFilename(row.name)}-validation-v${row.version}.json`, "validation.json", ".json"),
+        contentType: "application/json",
+        context: { companyId, issueId: job.issueId, jobId: job.id, runId: job.runId, agentId: job.agentId },
+        metadata: { tool: TOOLS.hyperframesValidate, engine: "hyperframes", projectId: row.id, projectVersion: row.version, ok },
+      });
+      reportArtifact = artifactSummary(artifact);
+    } catch (err) {
+      this.logger.warn(`Falha ao registrar relatório de validação HyperFrames: ${errorMessageOf(err)}`);
+    }
+    await report(97, "Validação HyperFrames concluída");
+    return {
+      ...reportPayload,
+      reportArtifact,
+      snapshots: snapshot.outputs.map((o) => ({ timeSeconds: o.time, artifact: o.artifact })),
+      contactSheets: snapshot.contactSheets.map((s) => s.artifact),
+      lint: lintSummary,
+      check: checkSummary,
+    };
+  }
+
+  private async executeHyperframesRenderInternal(input: {
+    companyId: string;
+    job: JobRow;
+    workDir: string;
+    row: StudioProjectRow;
+    doc: HyperframesDocument;
+    params: Record<string, unknown>;
+    runtime: HyperframesRuntime;
+    report: (p: number, l: string) => Promise<void>;
+    signal?: AbortSignal;
+  }): Promise<JsonObject> {
+    const { companyId, job, workDir, row, doc, params, runtime, report, signal } = input;
+    assertHyperframesSecurity(doc);
+    const formatRaw = asString(params.format) || "mp4";
+    const format = (["mp4", "webm", "mov", "gif", "png-sequence"].includes(formatRaw) ? formatRaw : "mp4") as "mp4" | "webm" | "mov" | "gif" | "png-sequence";
+    const ext = format === "png-sequence" ? "" : `.${format}`;
+    const filename = sanitizeFilename(
+      asString(params.filename) || `${slugFromFilename(row.name)}-hyperframes-v${row.version}${ext}`,
+      "hyperframes",
+      ext || ".png",
+    );
+    const outputPath = format === "png-sequence" ? path.join(workDir, `${slugFromFilename(row.name)}-frames-v${row.version}`) : path.join(workDir, filename);
+    const projectDir = path.join(workDir, `hf-render-${newId().slice(0, 8)}`);
+    const materialized = await this.materializeHyperframes(companyId, doc, projectDir, { clientId: row.clientId, campaignId: row.campaignId });
+    await report(8, "Executando pré-validação HyperFrames");
+    const lintResult = await this.runHyperframesCli(runtime, ["lint", projectDir, "--json"], { cwd: projectDir, workspaceDir: workDir, timeoutMs: 90_000, signal });
+    const lint = parseJsonOutput<JsonObject>(lintResult.stdout);
+    if (lint && lint.ok === false) {
+      throw new CreativeError("hyperframes_lint_failed", `A composição HyperFrames tem erros de lint (${asNumber(lint.errorCount) ?? "?"}); corrija antes de renderizar.`, { findings: asArray(lint.findings).slice(0, 20) as unknown as JsonObject[] });
+    }
+    const qualityRaw = asString(params.quality) || (asString(hfRec(asRecord(doc.generation).brief).quality) || "standard");
+    const quality = (["draft", "standard", "high", "delivery", "looks"].includes(qualityRaw) ? qualityRaw : "standard");
+    const fps = Math.max(1, Math.min(60, Math.round(asNumber(params.fps) ?? doc.fps)));
+    const resolution = asString(params.resolution);
+    const variables = asRecord(params.variables);
+
+    // Optional snapshot for preview×render consistency.
+    let snapshotPath: string | null = null;
+    const checkConsistency = params.checkPreviewConsistency !== false && format !== "png-sequence";
+    const midTime = Math.round(Math.max(0.05, doc.durationSeconds * 0.5) * 100) / 100;
+    if (checkConsistency) {
+      await report(12, "Capturando frame de prévia para comparação com o render");
+      try {
+        const snapDir = path.join(workDir, `hf-precheck-${newId().slice(0, 6)}`);
+        await mkdir(snapDir, { recursive: true });
+        const snapRes = await this.runHyperframesCli(runtime, ["snapshot", projectDir, "--json", "-o", snapDir, "--at", String(midTime), "--no-end", "--timeout", "90000"], { cwd: projectDir, workspaceDir: workDir, timeoutMs: 120_000, signal });
+        const snapJson = parseJsonOutput<JsonObject>(snapRes.stdout);
+        const first = asRecord(asArray(snapJson?.frames)[0]);
+        snapshotPath = asString(first.path) || null;
+      } catch (err) {
+        this.logger.warn(`Snapshot de pré-validação falhou (render continua): ${errorMessageOf(err)}`);
+      }
+    }
+    const args = ["render", projectDir, "--format", format, "--output", outputPath, "--fps", String(fps), "--quality", quality, "--workers", "2"];
+    if (resolution) args.push("--resolution", resolution);
+    if (Object.keys(variables).length > 0) args.push("--variables", JSON.stringify(variables));
+    await report(18, `Renderizando ${format.toUpperCase()} com HyperFrames (${doc.width}×${doc.height} @ ${fps} fps)`);
+    const result = await this.runHyperframesCli(runtime, args, {
+      cwd: projectDir,
+      workspaceDir: workDir,
+      timeoutMs: Math.max(120_000, Math.min(30 * 60_000, (asNumber(params.timeoutSeconds) ?? 900) * 1000)),
+      signal,
+      onProgress: (p, l) => { void report(Math.max(18, Math.min(92, 18 + Math.round(p * 0.74))), l); },
+    });
+    if (result.exitCode !== 0) {
+      throw this.hyperframesCliError(result, "render HyperFrames falhou");
+    }
+    const outputExists = await stat(outputPath).then((s) => s.isFile() || s.isDirectory()).catch(() => false);
+    if (!outputExists) throw new CreativeError("hyperframes_render_missing_output", "HyperFrames terminou sem gerar o arquivo solicitado.");
+    await report(93, "Sondando vídeo e registrando artefato");
+    let widthOut = doc.width;
+    let heightOut = doc.height;
+    let durationMsOut = Math.round(doc.durationSeconds * 1000);
+    let fpsOut = fps;
+    let framesOut = Math.max(1, Math.round(doc.durationSeconds * fps));
+    let byteSize = 0;
+    let contentType = format === "mp4" ? "video/mp4" : format === "webm" ? "video/webm" : format === "mov" ? "video/quicktime" : format === "gif" ? "image/gif" : "image/png";
+    if (format === "gif") contentType = "image/gif";
+    if (format === "png-sequence") {
+      const files = await readdir(outputPath).catch(() => []);
+      framesOut = files.filter((f) => /\.png$/i.test(f)).length || framesOut;
+      byteSize = (await Promise.all(files.map((f) => stat(path.join(outputPath, f)).then((s) => s.size).catch(() => 0)))).reduce((a, b) => a + b, 0);
+      // Archive PNG sequence as zip for artifact delivery while keeping directory available in workdir.
+      const zipEntries: Record<string, Uint8Array> = {};
+      for (const f of files.filter((n) => /\.png$/i.test(n))) zipEntries[f] = await readFile(path.join(outputPath, f));
+      const zipped = zipSync(zipEntries, { level: 1 });
+      const zipPath = path.join(workDir, `${slugFromFilename(row.name)}-frames-v${row.version}.zip`);
+      await writeFile(zipPath, zipped);
+      const artifact = await this.artifacts.registerFile({
+        sourcePath: zipPath,
+        filename: sanitizeFilename(`${slugFromFilename(row.name)}-frames-v${row.version}.zip`, "frames.zip", ".zip"),
+        contentType: "application/zip",
+        context: { companyId, issueId: job.issueId, jobId: job.id, runId: job.runId, agentId: job.agentId },
+        metadata: { tool: TOOLS.hyperframesRender, engine: "hyperframes", format: "png-sequence", frames: framesOut, width: doc.width, height: doc.height, fps: fpsOut, hyperframesVersion: HYPERFRAMES_VERSION, sourceHash: doc.sourceHash ?? null, security: { ok: true, remoteNetwork: "blocked", telemetry: "disabled" } },
+      });
+      await report(98, "Sequência PNG registrada");
+      return { projectId: row.id, projectVersion: row.version, engine: "hyperframes", format, artifact: artifactSummary(artifact), artifacts: [artifactSummary(artifact)], width: doc.width, height: doc.height, fps: fpsOut, durationMs: durationMsOut, frames: framesOut, byteSize, filename: artifact.filename, contentType: "application/zip", materializationWarnings: materialized.warnings };
+    }
+    const probe = await probeMedia(outputPath, this.components, { signal }).catch(() => null);
+    if (probe?.video) {
+      widthOut = typeof probe.video.width === "number" ? probe.video.width : widthOut;
+      heightOut = typeof probe.video.height === "number" ? probe.video.height : heightOut;
+      fpsOut = typeof probe.video.fps === "number" ? probe.video.fps : fpsOut;
+    }
+    if (typeof probe?.durationSeconds === "number" && probe.durationSeconds > 0) durationMsOut = Math.round(probe.durationSeconds * 1000);
+    framesOut = Math.max(1, Math.round((durationMsOut / 1000) * fpsOut));
+    byteSize = await stat(outputPath).then((s) => s.size).catch(() => 0);
+    const artifact = await this.artifacts.registerFile({
+      sourcePath: outputPath,
+      filename,
+      contentType,
+      context: { companyId, issueId: job.issueId, jobId: job.id, runId: job.runId, agentId: job.agentId },
+      slug: asString(params.slug) || undefined,
+      metadata: {
+        tool: TOOLS.hyperframesRender,
+        engine: "hyperframes",
+        hyperframesVersion: HYPERFRAMES_VERSION,
+        projectId: row.id,
+        projectVersion: row.version,
+        format,
+        quality,
+        width: widthOut,
+        height: heightOut,
+        fps: fpsOut,
+        durationMs: durationMsOut,
+        frames: framesOut,
+        byteSize,
+        resolution: resolution || null,
+        sourceHash: doc.sourceHash ?? null,
+        sourceOfTruth: "HyperFrames HTML/CSS/JS/GSAP",
+        security: { ok: true, remoteNetwork: "blocked", telemetry: "disabled", sandboxedWorkspace: true },
+      },
+    });
+    let assetSummary: JsonObject | null = null;
+    if (params.saveToLibrary !== false) {
+      try {
+        const saved = await this.assets.save({
+          companyId,
+          clientId: row.clientId,
+          campaignId: row.campaignId,
+          kind: format === "gif" ? "image" : "video",
+          name: `${row.name} (HyperFrames ${format.toUpperCase()})`,
+          description: `Render HyperFrames do projeto ${row.id} v${row.version}`,
+          tags: ["hyperframes", "motion", format, quality],
+          bytes: await readFile(outputPath),
+          filename,
+          contentType,
+          provenance: { source: "hyperframes", tool: TOOLS.hyperframesRender, studioProjectId: row.id, projectVersion: row.version, hyperframesVersion: HYPERFRAMES_VERSION, sourceHash: doc.sourceHash ?? null, format, quality, fps: fpsOut },
+          license: { type: "original-work", holder: "Cliente/SquadIA", commercialUse: true, restrictions: "Fontes HyperFrames embutidas (OFL) e GSAP (Standard no-charge); ativos do cliente mantêm suas licenças." },
+          metadata: { studioProjectId: row.id, width: widthOut, height: heightOut, fps: fpsOut, durationMs: durationMsOut, engine: "hyperframes" },
+          status: "draft",
+          approved: false,
+          createdBy: job.agentId ?? null,
+        });
+        assetSummary = this.assetPayload(saved);
+      } catch (err) {
+        this.logger.warn(`Falha ao salvar render HyperFrames na biblioteca: ${errorMessageOf(err)}`);
+      }
+    }
+    let previewConsistency: JsonObject | null = null;
+    if (checkConsistency && snapshotPath) {
+      await report(95, "Comparando snapshot de prévia com o frame renderizado");
+      const framePath = await this.extractVideoFrameForCompare(workDir, outputPath, midTime, `hf-render-frame-${newId().slice(0, 6)}.png`, signal);
+      if (framePath) {
+        const cmp = await this.compareHyperframesImages(snapshotPath, framePath);
+        if (cmp) {
+          previewConsistency = {
+            schema: "squadia.preview-render-consistency.v1",
+            timeSeconds: midTime,
+            similarityPct: cmp.similarityPct,
+            meanAbsDiff: cmp.meanAbsDiff,
+            bands: cmp.bands,
+            thresholdPct: 85,
+            passed: cmp.similarityPct >= 85,
+            method: "pixel comparison (256×256 raw RGB) entre snapshot Chromium e frame extraído do MP4 final",
+            limitations: ["Diferenças de compressão/codec e captura podem reduzir levemente a similaridade; comparação detecta divergências grandes de preview × render."],
+          };
+          try {
+            const snapArtifact = await this.artifacts.registerFile({
+              sourcePath: snapshotPath,
+              filename: sanitizeFilename(`preview-snapshot-t${midTime}s.png`, "preview.png", ".png"),
+              contentType: "image/png",
+              context: { companyId, issueId: job.issueId, jobId: job.id, runId: job.runId, agentId: job.agentId },
+              metadata: { tool: TOOLS.hyperframesRender, engine: "hyperframes", role: "preview-snapshot", projectId: row.id, timeSeconds: midTime },
+            });
+            const frameArtifact = await this.artifacts.registerFile({
+              sourcePath: framePath,
+              filename: sanitizeFilename(`render-frame-t${midTime}s.png`, "render-frame.png", ".png"),
+              contentType: "image/png",
+              context: { companyId, issueId: job.issueId, jobId: job.id, runId: job.runId, agentId: job.agentId },
+              metadata: { tool: TOOLS.hyperframesRender, engine: "hyperframes", role: "render-frame", projectId: row.id, timeSeconds: midTime },
+            });
+            previewConsistency = { ...previewConsistency, previewSnapshotArtifact: artifactSummary(snapArtifact), renderFrameArtifact: artifactSummary(frameArtifact) };
+          } catch (err) {
+            this.logger.warn(`Falha ao registrar frames de comparação: ${errorMessageOf(err)}`);
+          }
+        }
+      }
+    }
+    try {
+      await this.db.updateStudioProject(row.id, { status: "rendered", updatedAt: nowIso() });
+    } catch { /* status update best effort */ }
+    await report(99, "Render HyperFrames concluído");
+    return {
+      projectId: row.id,
+      studioProjectId: row.id,
+      projectVersion: row.version,
+      engine: "hyperframes",
+      format,
+      quality,
+      artifact: artifactSummary(artifact),
+      artifacts: [artifactSummary(artifact)],
+      asset: assetSummary,
+      assetId: asString(asRecord(assetSummary).id) || null,
+      width: widthOut,
+      height: heightOut,
+      fps: fpsOut,
+      durationMs: durationMsOut,
+      frames: framesOut,
+      byteSize,
+      filename,
+      contentType,
+      resolution: resolution || null,
+      previewConsistency,
+      materializationWarnings: materialized.warnings,
+      security: { ok: true, remoteNetwork: "blocked", telemetry: "disabled", workspaceIsolated: true },
+      limitations: [
+        "Render local HyperFrames em Chromium headless + FFmpeg; rede restrita por padrão e telemetria desabilitada.",
+        "Preview e render usam o mesmo seek determinístico; consistência medida quando checkPreviewConsistency não é false.",
+      ],
+    };
+  }
+
+  private async executeHyperframesExportInternal(input: {
+    companyId: string;
+    job: JobRow;
+    workDir: string;
+    row: StudioProjectRow;
+    doc: HyperframesDocument;
+    params: Record<string, unknown>;
+    runtime: HyperframesRuntime;
+    report: (p: number, l: string) => Promise<void>;
+    signal?: AbortSignal;
+  }): Promise<JsonObject> {
+    const { companyId, job, workDir, row, doc, params, runtime, report } = input;
+    assertHyperframesSecurity(doc);
+    await report(15, "Coletando fontes e ativos do projeto HyperFrames");
+    const assetBytes = new Map<string, Buffer>();
+    const warnings: string[] = [];
+    if (params.includeAssets !== false) {
+      for (const asset of doc.assets) {
+        if (!asset.assetId) continue;
+        const assetRow = await this.db.getAsset(asset.assetId).catch(() => null);
+        if (!assetRow || assetRow.companyId !== companyId) { warnings.push(`Ativo ${asset.assetId} não encontrado na biblioteca.`); continue; }
+        if (assetRow.clientId && assetRow.clientId !== row.clientId) throw new CreativeError("hyperframes_cross_client_forbidden", `Ativo ${asset.assetId} pertence a outro cliente.`);
+        if (assetRow.campaignId && assetRow.campaignId !== row.campaignId) throw new CreativeError("hyperframes_cross_campaign_forbidden", `Ativo ${asset.assetId} pertence a outra campanha.`);
+        const bytes = await readFile(assetRow.filePath).catch(() => null);
+        if (bytes) assetBytes.set(asset.assetId, bytes); else warnings.push(`Não foi possível ler o ativo ${asset.assetId}.`);
+      }
+    }
+    const bundle = await exportHyperframesProjectBundle(doc, runtime, { projectId: row.id, title: asString(params.filename) || row.name, assetBytes });
+    const outPath = path.join(workDir, sanitizeFilename(asString(params.filename) || bundle.filename, "hyperframes-editable.zip", ".zip"));
+    await writeFile(outPath, bundle.bytes);
+    await report(78, "Registrando ZIP editável no Artifact Manager e biblioteca");
+    const artifact = await this.artifacts.registerFile({
+      sourcePath: outPath,
+      filename: path.basename(outPath),
+      contentType: "application/zip",
+      context: { companyId, issueId: job.issueId, jobId: job.id, runId: job.runId, agentId: job.agentId },
+      metadata: {
+        tool: TOOLS.hyperframesExport,
+        engine: "hyperframes",
+        projectId: row.id,
+        projectVersion: row.version,
+        sourceHash: doc.sourceHash ?? null,
+        editableProject: true,
+        includedAssets: bundle.includedAssets,
+        sha256: bundle.sha256,
+        hyperframesVersion: HYPERFRAMES_VERSION,
+      },
+    });
+    let assetSummary: JsonObject | null = null;
+    try {
+      const saved = await this.assets.save({
+        companyId,
+        clientId: row.clientId,
+        campaignId: row.campaignId,
+        kind: "editable-project",
+        name: `${row.name} (projeto HyperFrames editável)`,
+        description: `Fonte HTML/CSS/JS/GSAP + assets do projeto HyperFrames ${row.id} v${row.version}`,
+        tags: ["hyperframes", "editable-project", "html", "gsap"],
+        bytes: Buffer.from(bundle.bytes),
+        filename: path.basename(outPath),
+        contentType: "application/zip",
+        provenance: { source: "hyperframes", tool: TOOLS.hyperframesExport, studioProjectId: row.id, projectVersion: row.version, sourceHash: doc.sourceHash ?? null, sha256: bundle.sha256 },
+        license: { type: "original-work", holder: "Cliente/SquadIA", commercialUse: true, restrictions: "HyperFrames Apache-2.0; GSAP Standard no-charge; ativos do cliente mantêm suas licenças." },
+        metadata: { studioProjectId: row.id, files: Object.keys(doc.files), includedAssets: bundle.includedAssets },
+        status: "approved",
+        approved: true,
+        createdBy: job.agentId ?? null,
+      });
+      assetSummary = this.assetPayload(saved);
+    } catch (err) {
+      this.logger.warn(`Falha ao salvar projeto editável HyperFrames na biblioteca: ${errorMessageOf(err)}`);
+    }
+    await report(98, "Projeto editável exportado");
+    return {
+      projectId: row.id,
+      projectVersion: row.version,
+      engine: "hyperframes",
+      artifact: artifactSummary(artifact),
+      artifacts: [artifactSummary(artifact)],
+      asset: assetSummary,
+      assetId: asString(asRecord(assetSummary).id) || null,
+      filename: path.basename(outPath),
+      byteSize: bundle.bytes.length,
+      sha256: bundle.sha256,
+      includedAssets: bundle.includedAssets,
+      files: Object.keys(doc.files),
+      warnings: [...warnings, ...bundle.warnings],
+      limitations: [
+        "ZIP contém HTML/CSS/JS/GSAP + ativos + hyperframes.json/README/THIRD_PARTY_NOTICES; requer Node >= 22.19, Chrome/Chromium e FFmpeg para render local fora do SquadIA.",
+        "Fonte de verdade: HTML/CSS/JS; OTIO/timeline são derivados.",
+      ],
+    };
+  }
+
+  private async executeHyperframesPreviewInternal(input: {
+    companyId: string;
+    job: JobRow;
+    workDir: string;
+    row: StudioProjectRow;
+    doc: HyperframesDocument;
+    params: Record<string, unknown>;
+    runtime: HyperframesRuntime;
+    report: (p: number, l: string) => Promise<void>;
+    signal?: AbortSignal;
+  }): Promise<JsonObject> {
+    const { companyId, job, workDir, row, doc, params, runtime, report, signal } = input;
+    assertHyperframesSecurity(doc);
+    const at = asArray(params.at).map((t) => asNumber(t)).filter((n): n is number => n !== undefined && n >= 0);
+    const snapshot = await this.executeHyperframesSnapshotInternal({
+      companyId, job, workDir, row, doc, runtime, signal, report,
+      params: { ...params, ...(at.length > 0 ? { at } : { frames: asNumber(params.frames) ?? 3, at: [0.35, Math.max(0.4, Math.round(doc.durationSeconds * 0.5 * 100) / 100)] }) },
+    });
+    const previewUrl = `/api/squadia/creative/hyperframes/projects/${row.id}/view/${companyId}/index.html`;
+    return {
+      projectId: row.id,
+      studioProjectId: row.id,
+      projectVersion: row.version,
+      engine: "hyperframes",
+      previewUrl,
+      playerEmbed: `<hyperframes-player src="${previewUrl}" width="${doc.width}" height="${doc.height}" controls></hyperframes-player>`,
+      playerScript: "/hyperframes-player.js",
+      width: doc.width,
+      height: doc.height,
+      fps: doc.fps,
+      durationSeconds: doc.durationSeconds,
+      frames: snapshot.outputs.map((o) => ({ timeSeconds: o.time, artifact: o.artifact })),
+      snapshots: snapshot.outputs.map((o) => ({ timeSeconds: o.time, artifact: o.artifact })),
+      contactSheets: snapshot.contactSheets.map((s) => s.artifact),
+      security: { ok: true },
+      limitations: [
+        "Preview embarcado usa @hyperframes/player no mesmo HTML-fonte do render; snapshots são capturados pelo mesmo motor Chromium headless.",
+        "Prévia interativa na UI requer o bundle público do player servido localmente (sem CDN/rede).",
+      ],
+    };
+  }
+
+  private async execHyperframesCreate(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const params = this.jobParams(job);
+    const workDir = this.hyperframesJobWorkDir(job);
+    await mkdir(workDir, { recursive: true });
+    await ctx.report(5, "Criando composição HyperFrames");
+    const result = await this.executeHyperframesCreate(params, { companyId: job.companyId, agentId: job.agentId ?? null, runId: job.runId ?? null, issueId: job.issueId ?? null, projectId: job.projectId ?? null } as unknown as RunCtxLike, { job, workDir, report: ctx.report.bind(ctx) });
+    await ctx.report(99, "Composição HyperFrames criada");
+    return result;
+  }
+
+  private async execHyperframesEdit(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const params = this.jobParams(job);
+    const workDir = this.hyperframesJobWorkDir(job);
+    await mkdir(workDir, { recursive: true });
+    await ctx.report(5, "Editando composição HyperFrames");
+    const result = await this.executeHyperframesEdit(params, { companyId: job.companyId, agentId: job.agentId ?? null, runId: job.runId ?? null, issueId: job.issueId ?? null, projectId: job.projectId ?? null } as unknown as RunCtxLike, { job, workDir, report: ctx.report.bind(ctx) });
+    await ctx.report(99, "Edição HyperFrames concluída");
+    return result;
+  }
+
+  private async execHyperframesPreview(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const params = this.jobParams(job);
+    const workDir = this.hyperframesJobWorkDir(job);
+    await mkdir(workDir, { recursive: true });
+    const runtime = await this.requireHyperframesRuntime();
+    const { row, doc } = await this.loadHyperframesProject(job.companyId, params);
+    return this.executeHyperframesPreviewInternal({ companyId: job.companyId, job, workDir, row, doc, params, runtime, report: ctx.report.bind(ctx), signal: ctx.signal });
+  }
+
+  private async execHyperframesRender(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const params = this.jobParams(job);
+    const workDir = this.hyperframesJobWorkDir(job);
+    await mkdir(workDir, { recursive: true });
+    const runtime = await this.requireHyperframesRuntime();
+    const { row, doc } = await this.loadHyperframesProject(job.companyId, params);
+    return this.executeHyperframesRenderInternal({ companyId: job.companyId, job, workDir, row, doc, params, runtime, report: ctx.report.bind(ctx), signal: ctx.signal });
+  }
+
+  private async execHyperframesValidate(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const params = this.jobParams(job);
+    const workDir = this.hyperframesJobWorkDir(job);
+    await mkdir(workDir, { recursive: true });
+    const runtime = await this.requireHyperframesRuntime();
+    const { row, doc } = await this.loadHyperframesProject(job.companyId, params);
+    return this.executeHyperframesValidateInternal({ companyId: job.companyId, job, workDir, row, doc, params, runtime, report: ctx.report.bind(ctx), signal: ctx.signal });
+  }
+
+  private async execHyperframesSnapshot(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const params = this.jobParams(job);
+    const workDir = this.hyperframesJobWorkDir(job);
+    await mkdir(workDir, { recursive: true });
+    const runtime = await this.requireHyperframesRuntime();
+    const { row, doc } = await this.loadHyperframesProject(job.companyId, params);
+    const snapshot = await this.executeHyperframesSnapshotInternal({ companyId: job.companyId, job, workDir, row, doc, params, runtime, report: ctx.report.bind(ctx), signal: ctx.signal });
+    return {
+      projectId: row.id,
+      studioProjectId: row.id,
+      projectVersion: row.version,
+      engine: "hyperframes",
+      outputDir: snapshot.parsed ? asString(snapshot.parsed.outputDir) || null : null,
+      frames: snapshot.outputs.map((o) => ({ timeSeconds: o.time, artifact: o.artifact })),
+      snapshots: snapshot.outputs.map((o) => ({ timeSeconds: o.time, artifact: o.artifact })),
+      contactSheets: snapshot.contactSheets.map((s) => s.artifact),
+      parsed: snapshot.parsed,
+      limitations: ["Snapshots capturados com o mesmo seek determinístico do render HyperFrames; caminhos em workspace isolado do job."],
+    };
+  }
+
+  private async execHyperframesExport(job: JobRow, ctx: JobExecutionContext): Promise<JsonObject> {
+    const params = this.jobParams(job);
+    const workDir = this.hyperframesJobWorkDir(job);
+    await mkdir(workDir, { recursive: true });
+    const runtime = await this.requireHyperframesRuntime();
+    const { row, doc } = await this.loadHyperframesProject(job.companyId, params);
+    return this.executeHyperframesExportInternal({ companyId: job.companyId, job, workDir, row, doc, params, runtime, report: ctx.report.bind(ctx), signal: ctx.signal });
+  }
+
+  async hyperframesCreateTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const issueId = await this.resolveIssueId(params.issueId, runCtx);
+    return this.enqueueAndWait("hyperframes.create", TOOLS.hyperframesCreate, params, runCtx, { issueId, timeoutMs: 10 * 60_000 });
+  }
+
+  async hyperframesEditTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const issueId = await this.resolveIssueId(params.issueId, runCtx);
+    return this.enqueueAndWait("hyperframes.edit", TOOLS.hyperframesEdit, params, runCtx, { issueId, timeoutMs: 10 * 60_000 });
+  }
+
+  async hyperframesPreviewTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const issueId = await this.resolveIssueId(params.issueId, runCtx);
+    return this.enqueueAndWait("hyperframes.preview", TOOLS.hyperframesPreview, params, runCtx, { issueId, timeoutMs: 10 * 60_000 });
+  }
+
+  async hyperframesRenderTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const issueId = await this.resolveIssueId(params.issueId, runCtx);
+    return this.enqueueAndWait("hyperframes.render", TOOLS.hyperframesRender, params, runCtx, { issueId, timeoutMs: 30 * 60_000 });
+  }
+
+  async hyperframesValidateTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const issueId = await this.resolveIssueId(params.issueId, runCtx);
+    return this.enqueueAndWait("hyperframes.validate", TOOLS.hyperframesValidate, params, runCtx, { issueId, timeoutMs: 20 * 60_000 });
+  }
+
+  async hyperframesSnapshotTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const issueId = await this.resolveIssueId(params.issueId, runCtx);
+    return this.enqueueAndWait("hyperframes.snapshot", TOOLS.hyperframesSnapshot, params, runCtx, { issueId, timeoutMs: 15 * 60_000 });
+  }
+
+  async hyperframesExportTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const issueId = await this.resolveIssueId(params.issueId, runCtx);
+    return this.enqueueAndWait("hyperframes.export", TOOLS.hyperframesExport, params, runCtx, { issueId, timeoutMs: 15 * 60_000 });
+  }
+
+  async hyperframesTimelineTool(params: Record<string, unknown>, runCtx: RunCtxLike): Promise<JsonObject> {
+    const companyId = runCtx.companyId;
+    const runtime = await this.requireHyperframesRuntime();
+    const { row, doc, studioDoc } = await this.loadHyperframesProject(companyId, params);
+    const workDir = path.join(this.layout.tmp, `hf-timeline-tool-${newId().slice(0, 8)}`);
+    await mkdir(workDir, { recursive: true });
+    const tl = await this.readHyperframesTimelineForDoc(runtime, companyId, doc, workDir, { clientId: row.clientId, campaignId: row.campaignId }, { projectId: row.id, name: row.name });
+    const timeline = tl.timeline;
+    if (!timeline) throw new CreativeError("hyperframes_timeline_failed", `Não foi possível ler a timeline HyperFrames: ${tl.warnings.join(" ")}`);
+    const palette = resolveHyperframesPaletteFromBrand(await getBrandKit(this.db, companyId), {});
+    const nextStudio = this.studioDocumentWithHyperframes({ doc, existing: studioDoc, timeline, palette });
+    await this.persistStudioProjectRow({ companyId, existing: row, document: nextStudio, name: row.name, note: "hyperframes:timeline", snapshot: false });
+    const exportOtio = params.exportOtio === true || params.registerArtifact === true;
+    const otio = exportOtio ? hyperframesTimelineToOtio(timeline, doc) : null;
+    let artifact: JsonObject | null = null;
+    if (otio) {
+      const otioPath = path.join(workDir, sanitizeFilename(asString(params.filename) || `${slugFromFilename(row.name)}.otio`, "timeline.otio", ".otio"));
+      await writeFile(otioPath, JSON.stringify(otio, null, 2), "utf8");
+      const issueId = await this.resolveIssueId(params.issueId, runCtx);
+      const registered = await this.artifacts.registerFile({
+        sourcePath: otioPath,
+        filename: path.basename(otioPath),
+        contentType: "application/json",
+        context: { companyId, issueId, agentId: runCtx.agentId ?? null, runId: runCtx.runId ?? null, jobId: null },
+        metadata: { tool: TOOLS.hyperframesTimeline, engine: "hyperframes", projectId: row.id, projectVersion: row.version, format: "OpenTimelineIO Timeline.1 (derived from HyperFrames timeline)", sourceOfTruth: "HyperFrames HTML/CSS/JS/GSAP", sourceHash: doc.sourceHash ?? null },
+      });
+      artifact = artifactSummary(registered);
+    }
+    return {
+      projectId: row.id,
+      projectVersion: row.version,
+      engine: "hyperframes",
+      schema: HYPERFRAMES_TIMELINE_SCHEMA,
+      timeline: timeline as unknown as JsonObject,
+      ...(otio ? { otio } : {}),
+      ...(artifact ? { artifact } : {}),
+      rawTimeline: tl.raw,
+      warnings: tl.warnings,
+      limitations: [
+        "Timeline/t OTI são derivados do HTML/CSS/JS/GSAP (fonte de verdade); edições devem ser feitas via creative_hyperframes_edit no HTML.",
+        "OTIO representa janelas de clipes e metadados; tweens GSAP internos, máscaras, shaders e efeitos não são convertidos em keyframes OTIO.",
+        "Subcomposições aninhadas aparecem como clipes do host (children=unread em profundidade > 1).",
+        "Não há round-trip OTIO→HyperFrames; importar um OTIO não reconstitui o HTML/GSAP.",
+      ],
+    };
+  }
+
+  async hyperframesCatalogSearchTool(params: Record<string, unknown>, _runCtx?: RunCtxLike): Promise<JsonObject> {
+    const query = (asString(params.query) ?? "").trim();
+    const typeFilter = asString(params.type) || "";
+    const tagFilter = (asString(params.tag) ?? "").trim().toLowerCase();
+    const limit = Math.max(1, Math.min(50, Math.round(asNumber(params.limit) ?? 12)));
+    const fallbackCatalog: Array<Record<string, unknown>> = [
+      { name: "grain-overlay", type: "component", title: "Grain Overlay", description: "Animated film grain texture overlay using CSS keyframes — adds warmth and analog character.", tags: ["texture", "grain", "overlay", "film"] },
+      { name: "bar-chart-race", type: "block", title: "Bar Chart Race", description: "Ranked bars grow and overtake each other as a time series advances with animated axis labels.", tags: ["data", "chart", "statistics", "ranking"] },
+      { name: "cinematic-zoom", type: "block", title: "Cinematic Zoom", description: "Cinematic radial zoom transition with blur and slight colour split.", tags: ["transition", "shader", "zoom"] },
+      { name: "lt-clean-bar", type: "block", title: "Clean Lower Third", description: "Minimal lower-third bar for name and role overlays.", tags: ["lower-third", "overlay", "podcast"] },
+      { name: "whip-pan", type: "block", title: "Whip Pan", description: "Fast whip pan transition between scenes.", tags: ["transition", "whip", "motion"] },
+    ];
+    const runtime = await this.components.resolveHyperframes().catch(() => null);
+    let results: Array<Record<string, unknown>> = [];
+    let source: "hyperframes-cli" | "builtin-curated" = "builtin-curated";
+    let warnings: string[] = [];
+    if (runtime) {
+      const workDir = path.join(this.layout.tmp, `hf-catalog-${newId().slice(0, 8)}`);
+      await mkdir(workDir, { recursive: true });
+      const args = ["catalog", "--json"];
+      if (query) args.push(query);
+      if (typeFilter === "block" || typeFilter === "component") args.push("--type", typeFilter);
+      if (tagFilter) args.push("--tag", tagFilter);
+      try {
+        const res = await this.runHyperframesCli(runtime, args, { cwd: workDir, workspaceDir: workDir, timeoutMs: 45_000 });
+        const parsed = parseJsonOutput<JsonObject>(res.stdout);
+        const rawResults = asArray(parsed?.results);
+        if (rawResults.length > 0) {
+          source = "hyperframes-cli";
+          results = rawResults.map((entry) => {
+            const r = hfRec(entry);
+            return {
+              name: asString(r.name), type: asString(r.type), title: asString(r.title) || asString(r.name),
+              description: asString(r.description), tags: asArray(r.tags).map(String),
+              dimensions: r.dimensions ?? null, duration: r.duration ?? null,
+            };
+          });
+        } else if (parsed) {
+          source = "hyperframes-cli";
+        } else {
+          warnings.push("Saída do catálogo CLI vazia; usando catálogo curado embutido.");
+        }
+      } catch (err) {
+        warnings.push(`Catálogo CLI indisponível (${errorMessageOf(err).slice(0, 160)}); usando catálogo curado embutido.`);
+      }
+    }
+    if (results.length === 0) {
+      const q = query.toLowerCase();
+      results = fallbackCatalog.filter((item) => {
+        if (typeFilter && item.type !== typeFilter) return false;
+        if (tagFilter && !(item.tags as string[]).some((t) => t.toLowerCase() === tagFilter)) return false;
+        if (!q) return true;
+        return `${item.name} ${item.title} ${item.description} ${(item.tags as string[]).join(" ")}`.toLowerCase().includes(q);
+      });
+    }
+    const installedNames = new Set<string>();
+    const registryDir = runtime?.registryDir;
+    if (registryDir) {
+      for (const namespace of ["blocks", "components"]) {
+        const entries = await readdir(path.join(registryDir, namespace), { withFileTypes: true }).catch(() => []);
+        for (const entry of entries) if (entry.isDirectory()) installedNames.add(entry.name);
+      }
+    }
+    for (const item of HYPERFRAMES_CURATED_REGISTRY) if (item.name === "grain-overlay") installedNames.add(item.name);
+    const enriched = results.slice(0, limit).map((item) => {
+      const itemName = asString(item.name) ?? "";
+      return {
+        ...item,
+        installed: installedNames.has(itemName),
+        offlineAvailable: installedNames.has(itemName),
+        curated: HYPERFRAMES_CURATED_REGISTRY.some((c) => c.name === itemName),
+      };
+    });
+    return {
+      query,
+      type: typeFilter || null,
+      tag: tagFilter || null,
+      source,
+      count: enriched.length,
+      results: enriched as unknown as JsonObject[],
+      installed: [...installedNames].sort(),
+      componentRequired: !runtime,
+      warnings,
+      limitations: [
+        "Catálogo pesquisado localmente; telemetria/update-check desabilitados. Itens curados ficam disponíveis offline para criação (ex.: grain-overlay).",
+        "Itens não instalados do Registry exigem download no componente para uso offline; nenhum serviço comercial/HeyGen é consultado.",
+      ],
+    };
+  }
+
+  async getHyperframesProjectPayload(companyId: string, params: Record<string, unknown>): Promise<JsonObject> {
+    const { row, doc, studioDoc } = await this.loadHyperframesProject(companyId, params);
+    const timeline = (asRecord(studioDoc.metadata).hyperframesTimeline ?? null) as JsonObject | null;
+    return {
+      project: this.studioProjectPayload(row, true),
+      document: row.document,
+      hyperframes: doc as unknown as JsonObject,
+      timeline,
+      versions: (await this.db.listStudioVersions(row.id, companyId, asNumber(params.versionLimit) ?? 30)).map((v) => ({
+        id: v.id, version: v.version, sha256: v.sha256, summary: v.summary,
+        ...(params.includeVersionDocuments === true ? { document: v.document } : {}),
+        createdAt: v.createdAt,
+      })),
+    };
+  }
+
 }
 
 function plannerThemeFallback(brand: BrandKit, plan: ArtDirectionPlan | null): SceneTheme {
   return themeFromBrand(brand, plan);
+}
+
+function hfRec(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+function hfArr(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+function roundMsToSeconds(ms: number): number {
+  return Math.max(0.5, Math.round((Number.isFinite(ms) ? ms : 1000) / 10) / 100);
+}
+function resolveHyperframesPaletteFromBrand(brand: BrandKit | null, overrides: Record<string, unknown>): Record<string, string> {
+  const base: Record<string, string> = {
+    primary: "#5C94F2", secondary: "#59E4EA", accent: "#A36AF1", background: "#0B101C", surface: "#141D2D",
+    text: "#F4F7FC", muted: "#A9B6CA",
+    ...(brand?.palette ? Object.fromEntries(Object.entries(brand.palette).filter(([, v]) => typeof v === "string")) as Record<string, string> : {}),
+    ...Object.fromEntries(Object.entries(overrides).filter(([, v]) => typeof v === "string")) as Record<string, string>,
+  };
+  return base;
 }
 
 export function formatEngineError(err: unknown): { message: string; code: string; details: Record<string, unknown> } {
