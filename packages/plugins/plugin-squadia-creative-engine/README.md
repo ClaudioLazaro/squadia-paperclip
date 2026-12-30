@@ -112,7 +112,7 @@ O plugin usa `ctx.db.query/execute` (validado pelo host) e lê `public.heartbeat
 
 ### Entrega de artefatos
 
-Arquivos são copiados para `<dataDir>/artifacts/<companyId>/` e registrados em `creative_artifacts` (versão, SHA-256, attachmentId, workProductId, reviewState, metadados). Com issue, `ctx.issues.createAttachment` anexa via storage do Paperclip e cria work product `artifact` quando há run registrada. Renderizações do Studio pela UI (sem issue) ficam disponíveis para preview/download pelas rotas `/api/squadia/creative/artifacts/:id/content`.
+Arquivos são copiados para `<dataDir>/artifacts/<companyId>/` e registrados em `creative_artifacts` (versão, SHA-256, attachmentId, workProductId, reviewState, metadados). Artefatos criados sem issue (Creative Studio, HyperFrames, ReaVideo, pipeline pela UI) são publicados automaticamente na issue da empresa **Estúdio Criativo — Artefatos** (`originId: squadia-creative-studio-artifacts`, origem `plugin:squadia.creative-engine`), garantindo que apareçam na página **Artefatos** do Paperclip; o backfill idempotente publica artefatos antigos no início do worker e a projeção de Artefatos inclui anexos de issues de origem `plugin:*`. Com issue, `ctx.issues.createAttachment` anexa via storage do Paperclip e cria work product `artifact` quando há run registrada. Renderizações do Studio pela UI (sem issue) ficam disponíveis para preview/download pelas rotas `/api/squadia/creative/artifacts/:id/content`.
 
 ### Fila persistente
 

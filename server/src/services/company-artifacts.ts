@@ -1,5 +1,5 @@
 import { buffer } from "node:stream/consumers";
-import { and, desc, eq, inArray, isNotNull, isNull, notInArray, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, like, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { Db } from "@paperclipai/db";
 import {
@@ -849,7 +849,10 @@ export function companyArtifactsService(db: Db, storage?: StorageService) {
         const attachmentConditions: SQL[] = [
           eq(issueAttachments.companyId, companyId),
           isNull(issueAttachments.issueCommentId),
-          isNotNull(assets.createdByAgentId),
+          // Human uploads stay out of the Artifacts projection, but attachments
+          // uploaded by a plugin on a plugin-created task (e.g. Creative Studio
+          // artifacts hub) are company artifacts even without an agent author.
+          or(isNotNull(assets.createdByAgentId), like(issues.originKind, "plugin:%"))!,
           ...issueConditions,
           dedupeWorkProductNotExistsCondition({ kindCondition: dedupeWpKind, pattern: q ?? undefined }),
         ];

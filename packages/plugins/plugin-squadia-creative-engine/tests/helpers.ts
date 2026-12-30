@@ -132,10 +132,11 @@ export class MemoryCreativeDb implements CreativeDb {
     const artifact = this.artifacts.get(id);
     return artifact ? { ...artifact } : null;
   }
-  async listArtifacts(filter: { companyId: string; issueId?: string | null; ids?: string[]; limit?: number }): Promise<ArtifactRow[]> {
+  async listArtifacts(filter: { companyId: string; issueId?: string | null; ids?: string[]; missingDelivery?: boolean; limit?: number }): Promise<ArtifactRow[]> {
     let rows = [...this.artifacts.values()].filter((a) => a.companyId === filter.companyId);
     if (filter.issueId) rows = rows.filter((a) => a.issueId === filter.issueId);
     if (filter.ids && filter.ids.length > 0) rows = rows.filter((a) => filter.ids!.includes(a.id));
+    if (filter.missingDelivery) rows = rows.filter((a) => !a.attachmentId && !a.workProductId);
     return rows.slice(0, filter.limit ?? 50).map((a) => ({ ...a }));
   }
   async updateArtifact(id: string, patch: Partial<ArtifactRow>): Promise<void> {

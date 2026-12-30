@@ -718,6 +718,7 @@ export class SqlCreativeDb implements CreativeDb {
     companyId: string;
     issueId?: string | null;
     ids?: string[];
+    missingDelivery?: boolean;
     limit?: number;
   }): Promise<ArtifactRow[]> {
     const params: unknown[] = [filter.companyId];
@@ -733,7 +734,8 @@ export class SqlCreativeDb implements CreativeDb {
       });
       where.push(`id in (${placeholders.join(", ")})`);
     }
-    params.push(Math.max(1, Math.min(filter.limit ?? 50, 200)));
+    if (filter.missingDelivery) where.push("attachment_id is null and work_product_id is null");
+    params.push(Math.max(1, Math.min(filter.limit ?? 50, 500)));
     const rows = await this.host.query<Record<string, unknown>>(
       `select ${ARTIFACT_COLUMNS} from ${T.artifacts} where ${where.join(" and ")} order by created_at desc limit $${params.length}`,
       params,
@@ -749,6 +751,7 @@ export class SqlCreativeDb implements CreativeDb {
       sets.push(`${column} = $${params.length}${cast}`);
     };
     if (patch.reviewState !== undefined) add("review_state", patch.reviewState);
+    if (patch.issueId !== undefined) add("issue_id", patch.issueId);
     if (patch.attachmentId !== undefined) add("attachment_id", patch.attachmentId);
     if (patch.workProductId !== undefined) add("work_product_id", patch.workProductId);
     if (patch.metadata !== undefined) add("metadata", JSON.stringify(patch.metadata), "::jsonb");

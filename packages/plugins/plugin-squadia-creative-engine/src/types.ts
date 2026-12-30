@@ -125,6 +125,8 @@ export interface HostBridge {
     createdByAgentId?: string | null;
     createdByRunId?: string | null;
   }): Promise<UploadedAttachment>;
+  /** Returns the issue that stores company-wide Creative Studio artifacts (created on demand). */
+  ensureCompanyArtifactsIssue?(companyId: string): Promise<string>;
   getAttachmentContent(
     attachmentId: string,
     companyId: string,
@@ -437,6 +439,7 @@ export interface CreativeDb {
     companyId: string;
     issueId?: string | null;
     ids?: string[];
+    missingDelivery?: boolean;
     limit?: number;
   }): Promise<ArtifactRow[]>;
   updateArtifact(id: string, patch: Partial<ArtifactRow>): Promise<void>;

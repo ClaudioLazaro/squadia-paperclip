@@ -32,6 +32,7 @@ const manifest: PaperclipPluginManifestV1 = {
     "agent.tools.register",
     "companies.read",
     "issues.read",
+    "issues.create",
     "issue.attachments.read",
     "issue.attachments.write",
     "issue.interactions.create",

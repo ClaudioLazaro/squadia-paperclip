@@ -5,6 +5,10 @@ import { serializeError } from "./errors.js";
 import manifest from "./manifest.js";
 import type { HostBridge, JsonObject } from "./types.js";
 
+const STUDIO_ARTIFACTS_ORIGIN_ID = "squadia-creative-studio-artifacts";
+const STUDIO_ARTIFACTS_ISSUE_TITLE = "Estúdio Criativo — Artefatos";
+const studioArtifactsIssueCache = new Map<string, Promise<string>>();
+
 export function createHostBridge(ctx: PluginContext): HostBridge {
   const logger = ctx.logger as unknown as {
     info?: (message: string, meta?: Record<string, unknown>) => void;
@@ -37,6 +41,32 @@ export function createHostBridge(ctx: PluginContext): HostBridge {
         ...(input.createdByAgentId !== undefined ? { createdByAgentId: input.createdByAgentId } : {}),
         ...(input.createdByRunId !== undefined ? { createdByRunId: input.createdByRunId } : {}),
       });
+    },
+    async ensureCompanyArtifactsIssue(companyId) {
+      const cached = studioArtifactsIssueCache.get(companyId);
+      if (cached) return cached;
+      const pending = (async () => {
+        const existing = await ctx.issues.list({
+          companyId,
+          originId: STUDIO_ARTIFACTS_ORIGIN_ID,
+          includePluginOperations: true,
+          limit: 10,
+        });
+        const found = existing.find((issue) => issue.originId === STUDIO_ARTIFACTS_ORIGIN_ID);
+        if (found) return found.id;
+        const created = await ctx.issues.create({
+          companyId,
+          title: STUDIO_ARTIFACTS_ISSUE_TITLE,
+          description: "Acervo automático das criações do Estúdio Criativo (/studio): imagens, vídeos, projetos editáveis, relatórios, snapshots e análises. Cada artefato produzido no Studio é anexado aqui para aparecer também na página Artefatos.",
+          status: "backlog",
+          priority: "low",
+          originId: STUDIO_ARTIFACTS_ORIGIN_ID,
+        });
+        return created.id;
+      })();
+      studioArtifactsIssueCache.set(companyId, pending);
+      pending.catch(() => studioArtifactsIssueCache.delete(companyId));
+      return pending;
     },
     async getAttachmentContent(attachmentId, companyId, options) {
       return ctx.issues.getAttachmentContent(attachmentId, companyId, options);
@@ -321,6 +351,21 @@ const plugin = definePlugin({
     ctx.logger.info(
       `SquadIA Creative Engine ativo (${declarations.size} ferramentas, ${engine.layout.root})`,
     );
+    // Publish existing Studio artifacts (created before delivery-to-Artifacts
+    // existed) without blocking worker startup or tool calls.
+    setTimeout(() => {
+      void engine.artifacts.backfillAllCompaniesArtifacts()
+        .then((summary) => {
+          if (summary.published > 0 || summary.failed > 0) {
+            ctx.logger.info(
+              `Creative Engine: ${summary.published} artefatos do Estúdio publicados em Artefatos (${summary.failed} falhas, ${summary.skipped} ignorados)`,
+            );
+          }
+        })
+        .catch((err) => {
+          ctx.logger.warn(`Creative Engine: backfill de artefatos do Estúdio falhou: ${err instanceof Error ? err.message : String(err)}`);
+        });
+    }, 2000);
   },
 
   async onHealth() {

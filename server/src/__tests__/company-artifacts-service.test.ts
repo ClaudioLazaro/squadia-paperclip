@@ -483,6 +483,13 @@ describeEmbeddedPostgres("companyArtifactsService", () => {
     expect(result.artifacts.some((artifact) => artifact.issue.identifier === "OTH-1")).toBe(false);
   });
 
+  it("includes plugin-uploaded attachments on plugin-origin tasks in the Artifacts projection", async () => {
+    const { companyId, issueId } = await seedArtifacts();
+    await db.update(issues).set({ originKind: "plugin:squadia.creative-engine" }).where(eq(issues.id, issueId));
+    const result = await companyArtifactsService(db).list(companyId, { limit: 20 });
+    expect(result.artifacts.some((artifact) => artifact.title === "operator-screenshot.png")).toBe(true);
+  });
+
   it("supports project, kind, search, and cursor filters", async () => {
     const { companyId, projectId } = await seedArtifacts();
     const storage = createStorageService({ "notes.txt": Buffer.from("Searchable notes preview") });
