@@ -389,7 +389,7 @@ export const LANDING_ARCHEYPE_DEFAULTS: Record<Exclude<LandingArchetype, "custom
   },
   restaurant: {
     label: "Restaurante / Delivery",
-    defaultBrand: "Casa Brasa",
+    defaultBrand: "Restaurante",
     defaultGoal: "delivery",
     artDirection: {
       id: "editorial-fire-paper",
@@ -821,7 +821,7 @@ function extractBrief(input: Record<string, unknown>, archetype: LandingArchetyp
     brief.valueProposition, brief.promise, brief.mainPromise, brief.differential, contentHero.valueProposition,
   );
   const positioning = firstStr(brief.positioning, brief.segment, brief.description);
-  const objective = firstStr(input.prompt, brief.objective, contentHero.objective, defaults.label);
+  const objective = firstStr(brief.objective, input.prompt, contentHero.objective, defaults.label);
   const campaign = firstStr(brief.campaign, brief.campaignName, input.campaignId ? `Campanha ${str(input.campaignId).slice(0, 8)}` : "Campanha principal");
   const channel = firstStr(brief.channel, brief.acquisitionChannel, "tráfego pago e busca orgânica");
   const tone = firstStr(brief.brandTone, brief.toneOfVoice, brief.tone, defaults.artDirection.mood);
@@ -1088,12 +1088,26 @@ function contactWhatsApp(brief: ExtractedBrief): string {
   return firstStr(pickContact(brief).whatsapp, brief.raw.whatsapp, brief.raw.whatsappNumber, brief.raw.phone);
 }
 
+function restaurantGoal(brief: ExtractedBrief) {
+  const goal = firstStr(brief.raw.restaurantGoal, brief.raw.objective, brief.objective);
+  if (/event|confraterniza|casamento|aniversário|private party/i.test(goal)) {
+    return { kind: "events", action: "Solicitar proposta", title: "Eventos privados", image: "interior",
+      message: "Conte a ocasião, a data e o número de convidados para consultar as possibilidades." };
+  }
+  if (/delivery|entrega|pedido|retirada|order/i.test(goal)) {
+    return { kind: "delivery", action: "Fazer pedido", title: "Delivery", image: "detail",
+      message: "Indique o que deseja pedir e o bairro para consultar disponibilidade, taxa e prazo." };
+  }
+  return { kind: "booking", action: "Reservar mesa", title: "Reservas", image: "hero",
+    message: "Informe data, horário e número de pessoas para consultar a disponibilidade de mesas." };
+}
+
 function defaultPrimaryCta(archetype: LandingArchetype, brief: ExtractedBrief): string {
   const hero = pickHeroContent(brief);
   const fromHero = firstStr(hero.primaryCta, brief.raw.primaryCta, brief.raw.cta);
   if (fromHero) return fromHero;
   switch (archetype) {
-    case "restaurant": return "Pedir no WhatsApp";
+    case "restaurant": return restaurantGoal(brief).action;
     case "saas": return "Agendar demonstração";
     case "launch": return "Entrar na lista de espera";
     case "lead-capture": return "Agendar avaliação";
@@ -1109,7 +1123,7 @@ function defaultSecondaryCta(archetype: LandingArchetype, brief: ExtractedBrief)
   const fromHero = firstStr(hero.secondaryCta, brief.raw.secondaryCta);
   if (fromHero) return fromHero;
   switch (archetype) {
-    case "restaurant": return "Ver cardápio";
+    case "restaurant": return arr(rec(brief.content.menu).categories).length ? "Ver cardápio" : "Como funciona";
     case "saas": return "Ver demonstração";
     case "launch": return "Conhecer o produto";
     case "lead-capture": return "Como funciona";
@@ -1320,50 +1334,37 @@ function buildRestaurantSections(brief: ExtractedBrief): LandingSection[] {
   const menu = rec(c.menu);
   const process = rec(c.process);
   const cta = rec(c.cta);
-  const menuCategories = arr(menu.categories).length > 0 ? arr(menu.categories) : [
-    { id: "entradas", name: "Para começar", items: [
-      { name: "Focaccia da casa", description: "Massa de fermentação lenta, alecrim tostado e azeite verde.", price: "R$ 32", tags: ["vegetariano"], signature: false },
-      { name: "Burrata na brasa", description: "Tomate assado no fogo, pesto de manjericão e pão de borda crocante.", price: "R$ 48", tags: ["vegetariano"], signature: true },
-    ] },
-    { id: "principais", name: "Do forno e da brasa", items: [
-      { name: "Pizza da serra", description: "Massa 48h, queijo meia cura, cogumelos salteados e mel de flor de laranjeira.", price: "R$ 86", tags: ["vegetariano"], signature: true },
-      { name: "Costela de fogo baixo", description: "Costela desfiada, purê de mandioquinha tostado e chimichurri da casa.", price: "R$ 94", tags: ["sem glúten"], signature: false },
-      { name: "Rigatoni ao molho de tomate defumado", description: "Massa fresca, tomate assado inteiro, manjericão e lascas de parmesão.", price: "R$ 74", tags: [], signature: false },
-    ] },
-    { id: "sobremesas", name: "Para terminar", items: [
-      { name: "Pudim de café", description: "Café coado da casa, leite caramelizado e flor de sal.", price: "R$ 26", tags: ["sem glúten"], signature: false },
-      { name: "Sorvete de manga assada", description: "Manga passada na brasa, iogurte natural e azeite doce.", price: "R$ 28", tags: ["vegetariano"], signature: true },
-    ] },
-    { id: "bebidas", name: "Para beber", items: [
-      { name: "Limonada de capim-limão", description: "Feita na hora, gelo triturado e toque de gengibre.", price: "R$ 16", tags: ["vegano"], signature: false },
-      { name: "Taça de natural laranja", description: "Seleção da semana, servida a 12°C.", price: "R$ 34", tags: [], signature: false },
-    ] },
-  ];
-  const whatsapp = contactWhatsApp(brief);
-  const primaryHref = whatsapp ? `https://wa.me/${whatsapp.replace(/\D/g, "")}?text=${encodeURIComponent(firstStr(hero.whatsappMessage, contact.defaultWhatsappMessage, "Olá! Vim pelo site e quero fazer um pedido."))}` : "#cardapio";
+  const goal = restaurantGoal(brief);
+  const menuCategories = arr(menu.categories);
+  const whatsapp = contactWhatsApp(brief).replace(/\D/g, "");
+  const primaryHref = whatsapp ? `https://wa.me/${whatsapp}?text=${encodeURIComponent(firstStr(hero.whatsappMessage, contact.defaultWhatsappMessage, "Olá! Gostaria de falar sobre " + goal.title.toLowerCase() + "."))}` : "#casa";
+  const faq = contentFaq(brief, goal.kind === "events" ? [
+    { question: "O que incluir no pedido de proposta?", answer: "Informe o tipo de evento, duas opções de data e a quantidade estimada de convidados." },
+    { question: "O pedido já garante a data?", answer: "Não. Aguarde a confirmação de disponibilidade antes de convidar o grupo." },
+  ] : []);
   const sections: LandingSection[] = [
     section({
       id: "hero", type: "hero", variant: "editorial-bleed", label: "Capa editorial do restaurante", anchor: "inicio",
       purpose: "Criar desejo em segundos e oferecer pedido direto ou acesso ao cardápio",
       props: {
-        eyebrow: firstStr(hero.eyebrow, "Cozinha de fogo • massa fresca"),
-        headline: firstStr(hero.headline, "Fogo, massa e tempo."),
-        subheadline: firstStr(hero.subheadline, "Cozinha de bairro com forno a lenha, fermentação longa e ingredientes da estação. Para comer no salão ou receber em casa."),
+        eyebrow: firstStr(hero.eyebrow, goal.title),
+        headline: firstStr(hero.headline, brief.valueProposition, brief.brandName),
+        subheadline: firstStr(hero.subheadline, brief.offer, goal.message),
         primaryCta: defaultPrimaryCta("restaurant", brief),
         primaryHref: firstStr(hero.primaryHref, primaryHref),
         secondaryCta: defaultSecondaryCta("restaurant", brief),
-        secondaryHref: firstStr(hero.secondaryHref, "#cardapio"),
-        imagePath: "assets/media/restaurant-hero.png",
-        imageAlt: "Prato autoral com massa fresca e fogo sobre mesa escura",
-        note: firstStr(hero.note, contact.deliveryNote, "Salão • Retirada no balcão • Delivery próprio"),
-        seal: firstStr(hero.seal, "Feito na hora"),
+        secondaryHref: firstStr(hero.secondaryHref, menuCategories.length ? "#cardapio" : "#como-pedir"),
+        imagePath: `assets/media/restaurant-${goal.image}.png`,
+        imageAlt: firstStr(hero.imageAlt, brief.brandName + " — " + goal.title),
+        note: firstStr(hero.note, contact.deliveryNote),
+        seal: firstStr(hero.seal),
       },
     }),
     section({
       id: "marquee", type: "marquee", variant: "ingredients", label: "Faixa de ingredientes e princípios",
       purpose: "Reforçar diferencial artesanal em ritmo de leitura rápida",
       props: {
-        items: arr(c.marquee).length > 0 ? c.marquee : ["fermentação de 48h", "forno a lenha", "massa fresca todos os dias", "produtores da região", "ingredientes da estação", "sem pressa"],
+        items: arr(c.marquee).length ? arr(c.marquee) : brief.differentiators,
       },
     }),
     section({
@@ -1371,13 +1372,13 @@ function buildRestaurantSections(brief: ExtractedBrief): LandingSection[] {
       purpose: "Construir vínculo e explicar o que torna a cozinha diferente",
       props: {
         eyebrow: firstStr(story.eyebrow, "Nossa cozinha"),
-        title: firstStr(story.title, "A pressa fica na porta."),
-        body: firstStr(story.body, "A massa descansa dois dias antes de virar pizza. O molho de tomate assa inteiro no forno. O restante é feito na hora, com o que chegou fresco naquela manhã. Não temos um menu interminável: preferimos acertar em cada prato que sai daqui."),
-        points: arr(story.points).length > 0 ? story.points : ["Massa de fermentação lenta", "Fogo a lenha no centro da cozinha", "Fornecedores locais, sem atalhos"],
+        title: firstStr(story.title, brief.brandName),
+        body: firstStr(story.body, brief.positioning),
+        points: arr(story.points),
         imagePath: "assets/media/restaurant-interior.png",
         imageAlt: "Ilustração editorial da mesa de madeira, forno e luz quente do salão",
-        quote: firstStr(story.quote, "Cozinhar no fogo é aceitar que cada dia tem um tempo próprio."),
-        quoteBy: firstStr(story.quoteBy, "Casa Brasa"),
+        quote: firstStr(story.quote),
+        quoteBy: firstStr(story.quoteBy),
       },
     }),
     section({
@@ -1385,8 +1386,8 @@ function buildRestaurantSections(brief: ExtractedBrief): LandingSection[] {
       purpose: "Apresentar pratos, preços e escolhas com filtro rápido e sem fricção",
       props: {
         eyebrow: firstStr(menu.eyebrow, "Cardápio"),
-        title: firstStr(menu.title, "O que está saindo do forno hoje."),
-        intro: firstStr(menu.intro, "Toque em uma categoria para filtrar. Preços do salão; no delivery, taxa e prazo aparecem na confirmação pelo WhatsApp."),
+        title: firstStr(menu.title, "Cardápio"),
+        intro: firstStr(menu.intro),
         categories: menuCategories,
         footnote: firstStr(menu.footnote, "Tem restrição alimentar ou alergia? Avise no pedido para confirmarmos os ingredientes antes de preparar."),
       },
@@ -1398,9 +1399,9 @@ function buildRestaurantSections(brief: ExtractedBrief): LandingSection[] {
         imagePath: "assets/media/restaurant-detail.png",
         imageAlt: "Detalhe editorial de ingredientes, ervas e massa artesanal",
         eyebrow: "Assinatura da casa",
-        title: firstStr(c.featureDish?.title, "Pizza da serra, direto do fogo."),
-        body: firstStr(c.featureDish?.body, "Borda inflada, queijo derretido na hora e cogumelos que chegam no ponto certo. É o prato que muita gente vem buscar no fim de semana."),
-        ctaText: "Quero pedir essa",
+        title: firstStr(c.featureDish?.title),
+        body: firstStr(c.featureDish?.body),
+        ctaText: goal.action, ctaHref: primaryHref,
       },
     }),
     section({
@@ -1408,31 +1409,26 @@ function buildRestaurantSections(brief: ExtractedBrief): LandingSection[] {
       purpose: "Explicar os canais e reduzir a dúvida de como comprar",
       props: {
         eyebrow: firstStr(process.eyebrow, "Na prática"),
-        title: firstStr(process.title, "Do primeiro oi até o prato na mesa."),
-        steps: arr(process.items).length > 0 ? process.items : [
-          { title: "Escolha seus pratos", body: "Monte o pedido olhando o cardápio ou reserve uma mesa para o salão.", meta: "01" },
-          { title: "Mande uma mensagem", body: "Envie o pedido pelo WhatsApp. Confirmamos itens, endereço, prazo e forma de pagamento.", meta: "02" },
-          { title: "Receba ou venha buscar", body: "No delivery, embalamos para viajar quente. Na retirada, avisamos quando estiver pronto no balcão.", meta: "03" },
+        title: firstStr(process.title, goal.title),
+        steps: arr(process.items).length ? process.items : [
+          { title: goal.action, body: goal.message, meta: "01" },
+          { title: "Confirmação", body: "Aguarde a confirmação da equipe antes de considerar a solicitação concluída.", meta: "02" },
         ],
-        note: firstStr(contact.deliveryNote, "Delivery próprio para os bairros próximos • Retirada no balcão"),
+        note: firstStr(contact.deliveryNote),
       },
     }),
     section({
       id: "casa", type: "contact", variant: "restaurant", label: "Endereço, horários e contato",
       purpose: "Dar certeza logística para quem decidiu pedir ou visitar",
       props: {
-        eyebrow: "Onde e quando",
-        title: firstStr(contact.title, "Venha comer sem pressa."),
-        address: firstStr(contact.address, "Rua das Oliveiras, 184 — Vila Madalena, São Paulo"),
-        hours: arr(contact.hours).length > 0 ? contact.hours : [
-          { days: "Terça a quinta", time: "18h às 23h" },
-          { days: "Sexta e sábado", time: "12h às 00h" },
-          { days: "Domingo", time: "12h às 17h" },
-        ],
+        eyebrow: "Contato",
+        title: firstStr(contact.title, goal.action),
+        address: firstStr(contact.address),
+        hours: arr(contact.hours),
         whatsapp: contactWhatsApp(brief),
         phone: firstStr(contact.phone),
-        reservations: firstStr(contact.reservations, "Reservas para até 6 pessoas pelo WhatsApp."),
-        deliveryNote: firstStr(contact.deliveryNote, "Entrega própria em até 8 km. Consulte taxa e tempo pelo WhatsApp."),
+        reservations: firstStr(contact.reservations),
+        deliveryNote: firstStr(contact.deliveryNote),
         imagePath: "assets/media/restaurant-interior.png",
         imageAlt: "Fachada e salão quente da casa em ilustração editorial",
       },
@@ -1443,28 +1439,36 @@ function buildRestaurantSections(brief: ExtractedBrief): LandingSection[] {
       props: {
         eyebrow: "Antes de pedir",
         title: "Perguntas rápidas da casa.",
-        items: contentFaq(brief, [
-          { question: "Como faço para pedir delivery?", answer: "Você envia o pedido pelo WhatsApp com itens e endereço. Confirmamos taxa, prazo e pagamento antes de preparar." },
-          { question: "Aceita reserva de mesa?", answer: "Sim, para até 6 pessoas, pelo mesmo WhatsApp. Para grupos maiores, avise com antecedência para organizarmos o salão." },
-          { question: "Existe opção vegetariana?", answer: "Sim. Cada item do cardápio indica se é vegetariano, vegano ou sem glúten; avise sobre alergias antes de confirmar." },
-        ]),
+        items: faq,
       },
     }),
     section({
       id: "pedido", type: "cta", variant: "order-band", label: "Chamada final para pedido ou reserva", anchor: "pedido",
       purpose: "Converter quem leu até o fim com contato direto e sem formulário",
       props: {
-        eyebrow: firstStr(cta.eyebrow, "Tá com fome?"),
-        title: firstStr(cta.title, "O forno já está aceso. O próximo pedido pode ser o seu."),
-        body: firstStr(cta.body, "Chame no WhatsApp para pedir, tirar dúvidas ou reservar uma mesa. Respondemos durante o horário de funcionamento."),
-        primaryCta: firstStr(cta.primaryCta, "Pedir no WhatsApp"),
-        primaryHref: primaryHref,
-        secondaryCta: firstStr(cta.secondaryCta, "Ligar para a casa"),
+        eyebrow: firstStr(cta.eyebrow, brief.brandName),
+        title: firstStr(cta.title, goal.action),
+        body: firstStr(cta.body, goal.message),
+        primaryCta: firstStr(cta.primaryCta, defaultPrimaryCta("restaurant", brief)),
+        primaryHref: firstStr(cta.primaryHref, primaryHref),
+        secondaryCta: contact.phone ? firstStr(cta.secondaryCta, "Ligar para a casa") : "",
         secondaryHref: contact.phone ? `tel:${String(contact.phone).replace(/[^\d+]/g, "")}` : "",
       },
     }),
   ];
-  return sections;
+  const order = goal.kind === "delivery"
+    ? ["hero", "cardapio", "detalhe", "como-pedir", "casa", "marquee", "historia", "perguntas", "pedido"]
+    : goal.kind === "events"
+      ? ["hero", "historia", "marquee", "como-pedir", "cardapio", "detalhe", "perguntas", "casa", "pedido"]
+      : ["hero", "casa", "historia", "marquee", "cardapio", "detalhe", "como-pedir", "perguntas", "pedido"];
+  return sections.filter((entry) => {
+    if (entry.id === "cardapio") return menuCategories.length > 0;
+    if (entry.id === "detalhe") return Boolean(firstStr(c.featureDish?.title));
+    if (entry.id === "historia") return Boolean(firstStr(story.body, brief.positioning));
+    if (entry.id === "marquee") return Boolean(arr(c.marquee).length || brief.differentiators.length);
+    if (entry.id === "perguntas") return faq.length > 0;
+    return true;
+  }).sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
 }
 
 function buildLaunchSections(brief: ExtractedBrief): LandingSection[] {
@@ -2220,23 +2224,26 @@ function defaultForms(archetype: LandingArchetype, brief: ExtractedBrief): Landi
         ...(whatsappNumber ? { whatsappNumber } : {}),
         source: "landing:saas-demo", assignSdr: true,
       }];
-    case "restaurant":
+    case "restaurant": {
+      const goal = restaurantGoal(brief);
+      const delivery = goal.kind === "delivery";
       return [{
-        id: "reserva", name: "Reserva de mesa", mode: "booking",
-        title: "Reservar mesa", description: "Para grupos de até 6 pessoas. Confirmamos pelo WhatsApp.",
+        id: "reserva", name: goal.title, mode: delivery ? "order" : goal.kind === "events" ? "contact" : "booking",
+        title: goal.action, description: goal.message,
         steps: [{ id: "reserva", fields: [
           { name: "name", label: "Nome", type: "text", required: true, autocomplete: "name" },
           { name: "phone", label: "WhatsApp", type: "tel", required: true, autocomplete: "tel" },
-          { name: "people", label: "Pessoas", type: "select", required: true, options: [
-            { value: "1", label: "1 pessoa" }, { value: "2", label: "2 pessoas" }, { value: "3", label: "3 pessoas" }, { value: "4", label: "4 pessoas" }, { value: "5", label: "5 pessoas" }, { value: "6", label: "6 pessoas" },
-          ] },
-          { name: "date", label: "Data desejada", type: "text", required: false, placeholder: "Ex.: sexta, 20/06" },
-          { name: "message", label: "Observações", type: "textarea", required: false, placeholder: "Restrições alimentares, horário preferido..." },
+          ...(delivery ? [] : [
+            { name: "people", label: "Pessoas", type: "text" as const, required: true },
+            { name: "date", label: "Data desejada", type: "text" as const, required: false },
+          ]),
+          { name: "message", label: delivery ? "Pedido e bairro" : "Observações", type: "textarea", required: delivery },
         ] }],
-        submitLabel: "Enviar reserva", successTitle: "Reserva recebida.",
-        successMessage: "Vamos confirmar disponibilidade e horário pelo WhatsApp.",
-        consentLabel, privacyText: privacyBase, source: "landing:restaurant-reserva", assignSdr: true,
+        submitLabel: goal.action, successTitle: "Solicitação recebida.",
+        successMessage: "Aguarde a confirmação da equipe.",
+        consentLabel, privacyText: privacyBase, source: "landing:restaurant-" + goal.kind, assignSdr: true,
       }];
+    }
     case "launch":
       return [{
         id: "waitlist", name: "Lista de espera", mode: "waitlist",
@@ -2457,7 +2464,8 @@ function buildSeo(input: {
   const seoRaw = { ...rec(brief.raw.seo), ...rec(rec(brief.raw.brief).seo) };
   const brand = brief.brandName;
   const product = brief.product || brief.offer || input.heroHeadline;
-  const titleCandidate = firstStr(seoRaw.title, rec(brief.content.seo).title);
+  const titleCandidate = firstStr(seoRaw.title, rec(brief.content.seo).title,
+    archetype === "restaurant" && input.heroHeadline === brand ? `${brand} — ${restaurantGoal(brief).title}` : "");
   let title = titleCandidate || `${brand} — ${input.heroHeadline}`.replace(/\s+/g, " ").trim();
   if (title.length > 60) title = `${title.slice(0, 57).trimEnd()}…`;
   let description = firstStr(seoRaw.description, rec(brief.content.seo).description, brief.valueProposition, input.heroSub);
@@ -2566,7 +2574,7 @@ export function createLandingDocument(input: LandingBuildInput): LandingDocument
   // Optional section overrides from brief.sections (agents can remove/disable/reorder).
   const sectionOverridesRaw = rec(rec(briefRecord).sectionOverrides);
   const sectionOverrides = sectionOverridesRaw as Record<string, any>;
-  if (Object.keys(sectionOverrides).length > 0) {
+  if (Object.keys(sectionOverrides).length > 0 || Array.isArray(briefRecord.sectionOrder)) {
     sections = sections.map((entry) => {
       const o = rec(sectionOverrides[entry.id]);
       if (Object.keys(o).length === 0) return entry;
@@ -2576,13 +2584,13 @@ export function createLandingDocument(input: LandingBuildInput): LandingDocument
     const orderRaw = stringList(orderValue, 24);
     if (orderRaw.length > 0) {
       const byId = new Map(sections.map((s) => [s.id, s]));
-      const ordered = orderRaw.map((id) => byId.get(id)).filter((s): s is LandingSection => Boolean(s));
+      const ordered = [...new Set(orderRaw)].map((id) => byId.get(id)).filter((s): s is LandingSection => Boolean(s));
       for (const s of sections) if (!ordered.includes(s)) ordered.push(s);
       sections = ordered;
     }
     const enabledMap = rec(sectionOverrides.enabled);
     if (Object.keys(enabledMap).length > 0) {
-      sections = sections.map((s) => ({ ...s, enabled: enabledMap[s.id] === false ? false : true }));
+      sections = sections.map((s) => typeof enabledMap[s.id] === "boolean" ? { ...s, enabled: enabledMap[s.id] } : s);
     }
   }
   sections = sections.filter((s) => s.enabled !== false).slice(0, LANDING_SECURITY_LIMITS.maxSections);
@@ -2608,6 +2616,12 @@ export function createLandingDocument(input: LandingBuildInput): LandingDocument
     strategy.references.push(`Análise de referência ${input.referenceAnalysisId ?? ""}${summary ? `: ${summary.slice(0, 200)}` : ""}`.trim());
     const techniques = stringList(guidance.learnFrom ?? guidance.techniques, 6);
     if (techniques.length > 0) strategy.croPrinciples.push(...techniques.map((t) => `Técnica adaptada da referência (original, sem cópia): ${t}`).slice(0, 3));
+  }
+  if (archetype === "restaurant" && !brief.journey.length) {
+    strategy.journey = [
+      { stage: "Descoberta", message: heroHeadline, action: secondaryAction },
+      { stage: "Solicitação", message: heroSub, action: primaryAction },
+    ];
   }
   const seo = buildSeo({ archetype, brief, heroHeadline, heroSub, sections });
   const artDirection: LandingArtDirection = {
@@ -2647,6 +2661,13 @@ export function createLandingDocument(input: LandingBuildInput): LandingDocument
     height: plan.height,
     generated: true,
   }));
+  if (archetype === "restaurant") {
+    const featured = assets.find((asset) => asset.path === heroProps.imagePath);
+    if (featured && featured.role === "media") {
+      for (const asset of assets) if (asset.role === "hero") asset.role = "media";
+      featured.role = "hero";
+    }
+  }
   // Explicit asset library refs from brief take precedence over generated placeholders.
   const explicitAssets = brief.assets;
   const usedExplicit: Array<{ path: string; role: string }> = [];

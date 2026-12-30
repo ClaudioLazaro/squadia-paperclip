@@ -239,7 +239,7 @@ import {
   type LandingAbTest,
 } from "./landing.js";
 import {
-  renderLandingSite,
+  renderLandingSite, missingLandingDestinations,
   renderLandingCss,
   renderLandingJs,
   landingUsedFontFiles,
@@ -13163,7 +13163,7 @@ export class CreativeEngine {
     const warnings: string[] = [];
     const explicit: Array<{ assetId: string; role: string; alt?: string }> = [];
     const brief = lrec(params.brief);
-    for (const entry of larr(params.assets)) {
+    for (const entry of [...larr(params.assets), ...larr(brief.assets)]) {
       const r = lrec(entry);
       const id = lfirst(r.assetId, r.id);
       if (id) explicit.push({ assetId: id, role: lfirst(r.role, "media"), alt: lstr(r.alt) || undefined });
@@ -13224,7 +13224,7 @@ export class CreativeEngine {
         sha256: asset.sha256,
       };
       if (target) {
-        replacedPaths.add(target.path);
+        replacedPaths.add(finalPath);
         const oldPath = target.path;
         const oldRole = target.role;
         next = normalizeLandingDocument({
@@ -14359,7 +14359,10 @@ export class CreativeEngine {
         preview: false, scope: { clientId: row.clientId, campaignId: row.campaignId },
         leadEndpoint, eventsEndpoint, publicSiteId: slug, includeSource: false, includeReadme: false, includeNotice: false, version: row.version,
       });
-      const assignSdr = doc.forms.some((f) => f.assignSdr !== false) || doc.archetype !== "restaurant";
+      const forms = doc.forms.map(({ id, webhookUrl, assignSdr }) => ({
+        id, webhookUrl, assignSdr: assignSdr !== false,
+      }));
+      const assignSdr = forms.some((form) => form.assignSdr);
       const siteMeta = {
         schema: "squadia.landing.site.v1",
         slug,
@@ -14373,7 +14376,7 @@ export class CreativeEngine {
         publishedAt: nowIso(),
         leadEndpoint,
         eventsEndpoint,
-        assignSdr,
+        assignSdr, forms,
         integrations: {
           ...(doc.integrations.crmWebhookUrl ? { crmWebhookUrl: doc.integrations.crmWebhookUrl } : {}),
           ...(doc.integrations.cdpWebhookUrl ? { cdpWebhookUrl: doc.integrations.cdpWebhookUrl } : {}),
@@ -14409,6 +14412,7 @@ export class CreativeEngine {
     }
     // External adapters require explicit authorization and use secrets from the host vault/refs.
     await report(10, `Preparando publicação em ${adapter}`);
+    const missingDestinations = missingLandingDestinations(doc);
     const staticBuilt = await this.buildLandingSiteFiles(companyId, doc, { preview: false, scope: { clientId: row.clientId, campaignId: row.campaignId }, includeNotice: true });
     const publishFiles: LandingPublishFile[] = staticBuilt.files.filter((f) => f.path !== "landing.json" && f.path !== "README.md" && f.path !== "NOTICE.txt");
     if (!authorize) {
@@ -14417,12 +14421,18 @@ export class CreativeEngine {
         adapter, published: false, authorizationRequired: true, status: "authorization_required",
         message: `Publicação externa em ${adapter} exige autorização explícita do usuário. Revise o plano e chame novamente com authorize=true.`,
         plan: {
+          missingDestinations,
           adapter, siteName: lfirst(params.siteName, slug), files: publishFiles.map((f) => ({ path: f.path, bytes: f.bytes.length })) as unknown as JsonObject[],
           totalFiles: publishFiles.length, totalBytes: publishFiles.reduce((sum, f) => sum + f.bytes.length, 0),
           credentialsPolicy: "Use tokenRef/accessKeyIdRef/secretAccessKeyRef (cofre de segredos do Paperclip) ou configure as credenciais com segurança; credenciais nunca são gravadas em logs ou resultados.",
           sourceHash: doc.sourceHash,
         },
       };
+    }
+    if (missingDestinations.length) {
+      throw new CreativeError("landing_destination_required",
+        "Configure um endpoint HTTPS ou WhatsApp para cada formulário antes de publicar: " + missingDestinations.join(", "),
+        { missingDestinations });
     }
     await report(28, "Resolvendo credenciais protegidas e enviando arquivos");
     const configPath = `landing.publish.${adapter}`;

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { appendFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -8,7 +8,8 @@ import { agents } from "@paperclipai/db";
 import type { Request, Response, Router } from "express";
 import { issueService } from "../../services/issues.js";
 import { SquadiaError, sendError } from "./errors.js";
-import { appendAudit, createLead, writeFileAtomic } from "./storage.js";
+import { appendAudit, createLead } from "./storage.js";
+import { countLandingLeads, finishLandingLead, reserveLandingLead } from "./landing-lead-store.js";
 
 /**
  * Public routes for locally published Landing Pages.
@@ -23,7 +24,6 @@ import { appendAudit, createLead, writeFileAtomic } from "./storage.js";
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{1,80}$/;
 const MAX_LEAD_BYTES = 32 * 1024;
 const MAX_EVENT_BYTES = 8 * 1024;
-const MAX_LEADS_PER_SITE = 2000;
 const MAX_EVENTS_FILE_BYTES = 5 * 1024 * 1024;
 
 const EVENT_ALLOWLIST = new Set([
@@ -154,6 +154,7 @@ interface SiteMeta {
   leadEndpoint?: string;
   eventsEndpoint?: string;
   assignSdr?: boolean;
+  forms?: Array<{ id: string; webhookUrl?: string; assignSdr: boolean }>;
   integrations?: Record<string, string>;
 }
 
@@ -269,21 +270,11 @@ async function findSdrAgent(db: Db, companyId: string): Promise<{ id: string; na
   return match ? { id: match.id, name: match.name } : null;
 }
 
-async function saveLandingLead(slug: string, record: Record<string, unknown>): Promise<{ id: string; stored: boolean }> {
-  const file = leadsFile(slug);
-  await mkdir(path.dirname(file), { recursive: true });
-  let existing: unknown[] = [];
-  const raw = await readFile(file, "utf8").catch(() => "");
-  if (raw.trim()) {
-    try {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) existing = parsed;
-    } catch { /* start fresh */ }
-  }
-  existing.push(record);
-  const trimmed = existing.slice(-MAX_LEADS_PER_SITE);
-  writeFileAtomic(file, JSON.stringify(trimmed, null, 2), 0o600);
-  return { id: String(record.id), stored: true };
+function resolveFormRoute(meta: Pick<SiteMeta, "forms" | "assignSdr">, id: string | null) {
+  if (!meta.forms) return { assignSdr: meta.assignSdr !== false, webhookUrl: undefined };
+  const form = meta.forms.find((entry) => entry.id === id);
+  if (!form) throw new SquadiaError(400, "Formulário inválido para esta publicação.");
+  return form;
 }
 
 async function handleLead(req: Request, res: Response, db?: Db): Promise<void> {
@@ -317,7 +308,7 @@ async function handleLead(req: Request, res: Response, db?: Db): Promise<void> {
   const mergeSource = Object.keys(rawFields).length > 0 ? rawFields : rawBody;
   let storedFieldCount = 0;
   for (const [key, value] of Object.entries(mergeSource)) {
-    if (["consent", "utm", "attribution", "variant", "siteId", "formId", "pageUrl", "referrer", "formStartedAt", "abTestId", "_gotcha", "website", "hp"].includes(key)) continue;
+    if (["submissionId", "consent", "utm", "attribution", "variant", "siteId", "formId", "pageUrl", "referrer", "formStartedAt", "abTestId", "_gotcha", "website", "hp"].includes(key)) continue;
     const cleanKey = key.replace(/[^\w.-]/g, "").slice(0, 60);
     if (!cleanKey) continue;
     const cleanValue = sanitizeFieldValue(value);
@@ -346,7 +337,10 @@ async function handleLead(req: Request, res: Response, db?: Db): Promise<void> {
   }
   const variant = asString(rawBody.variant).slice(0, 40) || null;
   const formId = asString(rawBody.formId).slice(0, 80) || null;
-  const leadId = `lead_${Date.now().toString(36)}_${createHash("sha256").update(`${slug}:${ip}:${Date.now()}:${Math.random()}`).digest("hex").slice(0, 10)}`;
+  const route = resolveFormRoute(meta, formId);
+  const requestId = asString(rawBody.submissionId);
+  if (requestId && !/^[a-f0-9-]{36}$/i.test(requestId)) throw new SquadiaError(400, "Identificador de envio inválido.");
+  const leadId = "lead_" + createHash("sha256").update(JSON.stringify([slug, formId, requestId || randomUUID()])).digest("hex").slice(0, 32);
   const createdAt = new Date().toISOString();
 
   const record: Record<string, unknown> = {
@@ -375,6 +369,12 @@ async function handleLead(req: Request, res: Response, db?: Db): Promise<void> {
     crmLeadId: null as string | null,
   };
 
+  const file = leadsFile(slug);
+  if (!reserveLandingLead(file, record)) {
+    res.status(200).json({ ok: true, id: leadId, duplicate: true });
+    return;
+  }
+
   // 1) SquadIA CRM inbox (existing squadia-leads.json store + audit log)
   let crmLeadId: string | null = null;
   try {
@@ -401,9 +401,10 @@ async function handleLead(req: Request, res: Response, db?: Db): Promise<void> {
   // 2) Webhook / CRM / CDP forwarding (from site metadata configured on the landing doc)
   const integrations = asRecord(meta.integrations);
   const targets: Array<{ label: string; url: string }> = [];
+  if (route.webhookUrl) targets.push({ label: "form", url: route.webhookUrl });
   for (const [label, key] of [["webhook", "webhookUrl"], ["crm", "crmWebhookUrl"], ["cdp", "cdpWebhookUrl"]] as const) {
     const url = asString(integrations[key]);
-    if (url) targets.push({ label, url });
+    if (url && !targets.some((target) => target.url === url)) targets.push({ label, url });
   }
   const webhookPayload = {
     event: "landing.lead",
@@ -418,7 +419,7 @@ async function handleLead(req: Request, res: Response, db?: Db): Promise<void> {
   record.webhooks = deliveries;
 
   // 3) SDR distribution: create an issue assigned to the company's SDR/sales agent (when available).
-  if (db && meta.assignSdr !== false) {
+  if (db && route.assignSdr) {
     try {
       const sdr = await findSdrAgent(db, meta.companyId);
       if (sdr) {
@@ -461,10 +462,10 @@ async function handleLead(req: Request, res: Response, db?: Db): Promise<void> {
       record.sdr = { distributed: false, reason: "issue_create_failed", message: err instanceof Error ? err.message.slice(0, 160) : "erro" };
     }
   } else {
-    record.sdr = { distributed: false, reason: meta.assignSdr === false ? "disabled" : "no_db" };
+    record.sdr = { distributed: false, reason: route.assignSdr ? "no_db" : "disabled" };
   }
 
-  await saveLandingLead(slug, record);
+  finishLandingLead(file, record);
   res.status(201).json({
     ok: true,
     id: leadId,
@@ -555,14 +556,10 @@ export function registerLandingPublicRoutes(router: Router, db?: Db): void {
   router.get("/creative/landing/sites/:slug/summary", async (req: Request, res: Response) => {
     try {
       const slug = String(req.params.slug ?? "").toLowerCase();
+      if (!SLUG_RE.test(slug)) throw new SquadiaError(400, "Identificador de site inválido.");
       const meta = await loadSiteMeta(slug);
       if (!meta) throw new SquadiaError(404, "Site publicado não encontrado.");
-      const rawLeads = await readFile(leadsFile(slug), "utf8").catch(() => "[]");
-      let leadCount = 0;
-      try {
-        const parsed = JSON.parse(rawLeads);
-        if (Array.isArray(parsed)) leadCount = parsed.length;
-      } catch { /* ignore */ }
+      const leadCount = countLandingLeads(leadsFile(slug));
       const eventsRaw = await readFile(eventsFile(slug), "utf8").catch(() => "");
       const eventLines = eventsRaw.split(/\r?\n/).filter(Boolean);
       const eventCounts: Record<string, number> = {};
@@ -642,6 +639,7 @@ export function registerLandingPublicRoutes(router: Router, db?: Db): void {
 
 // Expose helpers for tests (read-only helpers, no route side effects).
 export const __landingPublicTestHelpers = {
+  resolveFormRoute,
   validateForwardUrl,
   EVENT_ALLOWLIST,
   FORBIDDEN_EVENT_KEYS,

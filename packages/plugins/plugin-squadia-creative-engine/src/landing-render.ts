@@ -462,9 +462,9 @@ function renderForm(doc: LandingDocument, form: LandingForm, options: LandingRen
     <script type="application/json" data-form-config>${safeJsonForScript({
       id: form.id,
       mode: form.mode,
-      endpoint: form.webhookUrl || options.leadEndpoint || doc.integrations.leadEndpoint || "",
+      endpoint: options.leadEndpoint || form.webhookUrl || doc.integrations.leadEndpoint || "",
       eventsEndpoint: options.eventsEndpoint || doc.integrations.eventsEndpoint || "",
-      whatsappNumber: form.whatsappNumber || "",
+      whatsappNumber: form.whatsappNumber || doc.integrations.whatsappNumber || "",
       whatsappMessage: form.whatsappMessage || "",
       redirectUrl: form.redirectUrl || "",
       assignSdr: form.assignSdr !== false,
@@ -709,8 +709,8 @@ function navLinks(doc: LandingDocument, ui: Record<string, string>): Array<{ id:
   if (doc.archetype === "restaurant") {
     add(firstAnchor("menu"), "Cardápio");
     add(anchors.get("historia") ?? "", "A casa");
-    add(anchors.get("como-pedir") ?? "", "Como pedir");
-    add(anchors.get("casa") ?? "", "Endereço");
+    add(anchors.get("como-pedir") ?? "", "Como funciona");
+    add(anchors.get("casa") ?? "", "Contato");
   } else if (doc.archetype === "saas") {
     add(anchors.get("produto") ?? firstAnchor("product-demo"), "Produto");
     add(anchors.get("recursos") ?? firstAnchor("features"), "Recursos");
@@ -2133,6 +2133,8 @@ export function renderLandingJs(docInput: LandingDocument, options: LandingRende
       if (first && first.focus) first.focus();
     });
     on(backBtn, "click", function () { showStep(current - 1); });
+    var lastFields = "";
+    var submissionId = "";
     on(form, "submit", function (ev) {
       ev.preventDefault();
       if (errorBox) { errorBox.setAttribute("hidden", ""); errorBox.textContent = ""; }
@@ -2152,11 +2154,18 @@ export function renderLandingJs(docInput: LandingDocument, options: LandingRende
         if (input.type === "radio") { if (input.checked) payload.fields[input.name] = input.value; return; }
         payload.fields[input.name] = String(input.value || "").trim().slice(0, 2000);
       });
+      if (CONFIG.siteId && window.crypto && window.crypto.randomUUID) {
+        var fingerprint = JSON.stringify(payload.fields);
+        if (!submissionId || fingerprint !== lastFields) submissionId = window.crypto.randomUUID();
+        lastFields = fingerprint;
+        payload.submissionId = submissionId;
+      }
       var endpoint = formCfg.endpoint || CONFIG.leadEndpoint || "";
       var originalLabelText = submitBtn ? String(submitBtn.textContent || "").replace(/\\s*→\\s*$/, "").trim() : "";
       function restoreSubmit() { if (!submitBtn) return; submitBtn.disabled = false; submitBtn.textContent = originalLabelText || "Enviar"; var arrow = document.createElement("span"); arrow.className = "lp-btn-arrow"; arrow.setAttribute("aria-hidden", "true"); arrow.textContent = "→"; submitBtn.appendChild(arrow); }
       if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = UI.submitting; }
       function succeed() {
+        submissionId = "";
         restoreSubmit();
         form.classList.add("is-submitted");
         $$(".lp-form-steps, .lp-consent, .lp-privacy, .lp-form-actions, .lp-form-progress", form).forEach(function (n) { n.setAttribute("hidden", ""); });
@@ -2175,8 +2184,9 @@ export function renderLandingJs(docInput: LandingDocument, options: LandingRende
         if (formCfg.whatsappNumber) {
           var msg = Object.keys(payload.fields).map(function (k) { return k + ": " + payload.fields[k]; }).join("\\n");
           var url = "https://wa.me/" + String(formCfg.whatsappNumber).replace(/[^0-9]/g, "") + "?text=" + encodeURIComponent((formCfg.whatsappMessage || "Olá! Vim pela página.") + "\\n" + msg);
-          fail(UI.noEndpoint);
-          try { window.open(url, "_blank", "noopener"); } catch (e) {}
+          restoreSubmit();
+          trackEvent("whatsapp_click", { form: formId });
+          try { window.location.assign(url); } catch (e) { fail(UI.noEndpoint); }
           return;
         }
         fail(UI.noEndpoint);
@@ -2294,6 +2304,31 @@ export function renderLandingJs(docInput: LandingDocument, options: LandingRende
 // ---------------------------------------------------------------------------
 // Full site HTML
 // ---------------------------------------------------------------------------
+
+/** Inspect the same forms the static renderer will actually emit. */
+export function missingLandingDestinations(doc: LandingDocument): string[] {
+  const ctx: RenderCtx = { ui: landingUiStrings(doc.language), renderedFormIds: new Set<string>() };
+  for (const section of doc.sections) renderSection(doc, section, {}, ctx);
+  const missing: string[] = [];
+  if (!ctx.renderedFormIds.size && ["lead-capture", "custom"].includes(doc.archetype)) {
+    missing.push("formulário de captação ausente");
+  }
+  for (const id of ctx.renderedFormIds) {
+    const form = doc.forms.find((entry) => entry.id === id);
+    const endpoint = form?.webhookUrl || doc.integrations.leadEndpoint;
+    if (!endpoint) {
+      const number = form?.whatsappNumber || doc.integrations.whatsappNumber || "";
+      if (/^\+?[1-9]\d{7,14}$/.test(number)) continue;
+    } else {
+      try {
+        const url = new URL(endpoint);
+        if (url.protocol === "https:" && !/^(localhost|127\.|\[::1\])/i.test(url.hostname) && !url.username && !url.password) continue;
+      } catch { /* malformed destination */ }
+    }
+    missing.push(id);
+  }
+  return missing;
+}
 
 export function renderLandingSite(docInput: LandingDocument, options: LandingRenderOptions = {}): LandingRenderedSite {
   const doc = normalizeLandingDocument(docInput, docInput);

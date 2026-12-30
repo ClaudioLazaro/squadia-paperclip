@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { countLandingLeads, finishLandingLead, reserveLandingLead } from "../routes/squadia/landing-lead-store.js";
 import { describe, expect, it } from "vitest";
 import { __landingPublicTestHelpers } from "../routes/squadia/landing-public.js";
 
@@ -52,5 +56,35 @@ describe("Landing public routes helpers", () => {
     expect(contentTypeForStatic("site.json")).toBeNull();
     expect(contentTypeForStatic("landing.json")).toBeNull();
     expect(contentTypeForStatic("../secret.txt")).toBeNull();
+  });
+});
+
+describe("Landing lead intake", () => {
+  it("routes by published form and preserves legacy policy", () => {
+    const resolve = __landingPublicTestHelpers.resolveFormRoute;
+    const meta = { assignSdr: true, forms: [
+      { id: "demo", assignSdr: true }, { id: "info", assignSdr: false, webhookUrl: "https://hooks.example.org/info" },
+    ] };
+    expect(resolve(meta, "info").assignSdr).toBe(false);
+    expect(resolve(meta, "info").webhookUrl).toBe("https://hooks.example.org/info");
+    expect(resolve(meta, "demo").assignSdr).toBe(true);
+    expect(() => resolve(meta, "missing")).toThrow();
+    expect(resolve({ assignSdr: false }, null).assignSdr).toBe(false);
+  });
+
+  it("imports the previous JSON once and handles retries and out-of-order completions", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "landing-leads-"));
+    try {
+      const file = path.join(dir, "site.json");
+      writeFileSync(file, JSON.stringify([{ id: "old" }]));
+      expect(reserveLandingLead(file, { id: "a" })).toBe(true);
+      expect(reserveLandingLead(file, { id: "b" })).toBe(true);
+      expect(reserveLandingLead(file, { id: "a" })).toBe(false);
+      finishLandingLead(file, { id: "b", status: "sent" });
+      finishLandingLead(file, { id: "a", status: "sent" });
+      expect(countLandingLeads(file)).toBe(3);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

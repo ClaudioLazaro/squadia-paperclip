@@ -22,6 +22,7 @@ import {
   buildLandingReactProjectFiles,
   landingUsedFontFiles,
   renderLandingSite,
+  missingLandingDestinations,
 } from "../src/landing-render.js";
 import { contrastRatio, ensureContrast, parseCssColor } from "../src/landing-quality.js";
 
@@ -422,5 +423,42 @@ describe("Landing document exports and summaries", () => {
     expect(Array.isArray(summary.sections)).toBe(true);
     expect(summary.archetype).toBe("three-d");
     expect(JSON.stringify(summary).length).toBeLessThan(40_000);
+  });
+});
+
+describe("Landing campaign routing", () => {
+  it("uses the local receiver before per-form webhooks, and checks actual external destinations", () => {
+    const doc = build("lead-capture");
+    doc.integrations = {};
+    for (const form of doc.forms) {
+      delete form.webhookUrl;
+      delete form.whatsappNumber;
+    }
+    expect(missingLandingDestinations(doc)).toContain(doc.forms[0]!.id);
+    doc.forms[0]!.webhookUrl = "https://hooks.example.org/form";
+    expect(missingLandingDestinations(doc)).toEqual([]);
+    const local = renderLandingSite(doc, { leadEndpoint: "/local/leads", publicSiteId: "test" });
+    expect(local.html).toContain("/local/leads");
+    expect(local.html).not.toContain("hooks.example.org");
+    expect(renderLandingSite(doc).html).toContain("hooks.example.org");
+  });
+
+  it("varies the same restaurant by objective without publishing sample offers", () => {
+    const pages = ["reservas", "delivery", "eventos privados"].map((objective) =>
+      createLandingDocument({ companyId: "company-1", archetype: "restaurant", prompt: "Restaurante",
+        brief: { brandName: "A Mesa", objective } }));
+    expect(new Set(pages.map((doc) => doc.sections.map((s) => s.id).join())).size).toBe(3);
+    expect(pages.map((doc) => doc.forms[0]!.mode)).toEqual(["booking", "order", "contact"]);
+    for (const page of pages) {
+      expect(page.assets.find((a) => a.role === "hero")?.path).toBe(page.sections[0]!.props.imagePath);
+      expect(renderLandingSite(page).html).not.toMatch(/Casa Brasa|Rua das Oliveiras|Pizza da serra/);
+    }
+  });
+
+  it("accepts an explicit section order without other overrides", () => {
+    const doc = createLandingDocument({ companyId: "company-1", archetype: "restaurant",
+      brief: { objective: "reservas", sectionOrder: ["hero", "pedido", "pedido"] } });
+    expect(doc.sections[1]!.id).toBe("pedido");
+    expect(doc.sections.filter((s) => s.id === "pedido").length).toBe(1);
   });
 });
