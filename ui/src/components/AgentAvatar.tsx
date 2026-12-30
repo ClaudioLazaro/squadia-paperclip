@@ -12,25 +12,32 @@ export const avatarSizeClasses: Record<AgentAvatarSize, string> = {
   16: "size-4", 20: "size-5", 24: "size-6", 32: "size-8", 40: "size-10", 48: "size-12",
   64: "size-16", 96: "size-24", 128: "size-32", 256: "size-64", 512: "size-128",
 };
+export const SQUADIA_DEFAULT_AGENT_ICON = "/brands/squadia/app-icon.svg";
+
 const SQUADIA_AGENT_ICONS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/landing\s*page|lead\s*page|p[aá]ginas?\s+de\s+landing/i, "engenharia"],
+  [/engenharia|engenheir|developer|desenvolvedor|frontend|front-end/i, "engenharia"],
   [/diretor\s+criativo|copywriting/i, "copywriting"],
   [/pesquisador|pesquisa|analista\s+de\s+mercado|dados/i, "dados"],
   [/head\s+de\s+aquisi|aquisi|tr[aá]fego|marketing/i, "trafego"],
   [/\bsdr\b|comercial|vendas/i, "sdr"],
   [/opera[cç][aã]o|\bcs\b|sucesso\s+do\s+cliente/i, "operacoes"],
   [/\bceo\b|estrategista|orquestrador/i, "orquestrador"],
+  [/\bqa\b|qualidade/i, "qa"],
+  [/suporte|atendimento/i, "suporte"],
 ];
 
-/** SquadIA's brand kit ships one tile icon per agency role; use it for the
- * agency's own specialists while keeping Paperclip's character presets for
- * any other agent. */
+/** SquadIA's brand kit ships one tile icon per agency role plus the app
+ * brand tile. Named agents always resolve to a brand-kit icon (specific role
+ * when recognized, SquadIA app tile otherwise); anonymous previews keep
+ * Paperclip's character presets, and custom uploaded avatars still win. */
 export function squadiaAgentIconUrl(name?: string | null): string | null {
   const normalized = name?.trim();
   if (!normalized) return null;
   for (const [pattern, slug] of SQUADIA_AGENT_ICONS) {
     if (pattern.test(normalized)) return `/brands/squadia/agents/${slug}.svg`;
   }
-  return null;
+  return SQUADIA_DEFAULT_AGENT_ICON;
 }
 
 export interface AgentAvatarProps {

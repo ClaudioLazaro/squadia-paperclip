@@ -95,26 +95,30 @@ it("uses shaded portraits even in small slots while retaining uploads, poses and
   }
 });
 
-it("uses the SquadIA brand kit tile for agency specialists", () => {
+it("uses the SquadIA brand kit tile for agency specialists and as default for every named agent", () => {
   const genericAppearance = appearanceForPalette("violet-ember");
   const container = document.createElement("div");
   container.innerHTML = renderToStaticMarkup(<>
     <AgentAvatar name="CEO / Estrategista" size={24} />
     <AgentAvatar name="Diretor Criativo" size={24} />
     <AgentAvatar name="Pesquisador / Analista de Mercado" size={24} />
-    <AgentAvatar agent={{ id: "agent", name: "Agent", appearance: genericAppearance }} size={24} />
+    <AgentAvatar name="Landing Page Agent" size={24} />
+    <AgentAvatar agent={{ id: "agent", name: "Agente novo", appearance: genericAppearance }} size={24} />
   </>);
   const images = container.querySelectorAll("img");
   expect(Array.from(images, image => image.getAttribute("src"))).toEqual([
     "/brands/squadia/agents/orquestrador.svg",
     "/brands/squadia/agents/copywriting.svg",
     "/brands/squadia/agents/dados.svg",
-    agentAvatarUrl(genericAppearance, 24, 1),
+    "/brands/squadia/agents/engenharia.svg",
+    "/brands/squadia/app-icon.svg",
   ]);
   expect(squadiaAgentIconUrl("Head de Aquisição")).toBe("/brands/squadia/agents/trafego.svg");
   expect(squadiaAgentIconUrl("SDR / Comercial")).toBe("/brands/squadia/agents/sdr.svg");
   expect(squadiaAgentIconUrl("Especialista de Operação / CS")).toBe("/brands/squadia/agents/operacoes.svg");
-  expect(squadiaAgentIconUrl("Outro agente")).toBeNull();
+  expect(squadiaAgentIconUrl("Landing Page Agent")).toBe("/brands/squadia/agents/engenharia.svg");
+  expect(squadiaAgentIconUrl("Outro agente")).toBe("/brands/squadia/app-icon.svg");
+  expect(squadiaAgentIconUrl("   ")).toBeNull();
 });
 
 it("keeps the SquadIA brand tile when a specialist is selected/rendered as a character", () => {

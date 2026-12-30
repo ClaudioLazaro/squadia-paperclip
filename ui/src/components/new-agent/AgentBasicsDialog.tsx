@@ -75,11 +75,12 @@ export { isCoreProviderAdapter } from "./agent-basics-config";
 
 export type AgentBasicsStep = "name" | "adapter" | "connect";
 
-function AgentBasicsCharacter() {
+function AgentBasicsCharacter({ name }: { name?: string }) {
   const { selectedCompanyId } = useCompany();
   const { appearance } = useAgentAppearanceDraft(`${selectedCompanyId}:new-agent`);
   return (
     <AgentCharacter
+      agent={{ name: name?.trim() || "Agente" }}
       appearance={appearance}
       state="sleepy"
       muted
@@ -700,7 +701,7 @@ export function AgentBasicsDialog({
         {step === "connect" && companyId && connectionAdapter ? (
           <div className="flex min-h-0 flex-col gap-6 overflow-y-auto px-6 pb-8 sm:px-10">
             <div className="flex flex-col items-center gap-3 text-center">
-              {open && <AgentBasicsCharacter />}
+              {open && <AgentBasicsCharacter name={name} />}
               <div className="space-y-1.5">
                 <DialogTitle className="text-3xl font-semibold tracking-tight">
                   Connect {CONNECT_SOURCE_NAMES[connectionAdapter] ?? getAdapterDisplay(connectionAdapter).label}
@@ -788,7 +789,7 @@ export function AgentBasicsDialog({
           >
             <div className="flex min-h-0 flex-col gap-7 overflow-y-auto px-6 pb-8 sm:px-10">
               <div className="flex flex-col items-center gap-4 text-center">
-                {open && <AgentBasicsCharacter />}
+                {open && <AgentBasicsCharacter name={name} />}
                 <div className="space-y-2">
                   <DialogTitle className="text-3xl font-semibold tracking-tight">
                     {step === "name" ? "Meet your next agent" : "Choose an adapter"}
