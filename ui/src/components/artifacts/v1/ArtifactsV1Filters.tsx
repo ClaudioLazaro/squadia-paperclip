@@ -6,7 +6,7 @@ import { TabFilters, type TabBarItem } from "@/components/TabBar";
  * one tile per task, the default — then every file flat, by type. Grouping
  * and the kind filter are still two URL parameters; a view maps onto both.
  */
-export type ArtifactsV1View = "tasks" | Exclude<ArtifactKindFilter, never>;
+export type ArtifactsV1View = "tasks" | Exclude<ArtifactKindFilter, never> | "landing";
 
 export const ARTIFACTS_V1_VIEWS: TabBarItem<ArtifactsV1View>[] = [
   { value: "tasks", label: "Tasks" },
@@ -16,10 +16,11 @@ export const ARTIFACTS_V1_VIEWS: TabBarItem<ArtifactsV1View>[] = [
   { value: "document", label: "Documents" },
   { value: "text", label: "Text" },
   { value: "file", label: "Files" },
+  { value: "landing", label: "Landing Pages" },
 ];
 
 /** Any grouping reads as the Tasks view; flat views are named by their kind. */
-export const artifactsV1View = (groupBy: ArtifactGroupBy, kind: ArtifactKindFilter): ArtifactsV1View => (groupBy !== "none" ? "tasks" : kind);
+export const artifactsV1View = (groupBy: ArtifactGroupBy, kind: ArtifactKindFilter | "landing"): ArtifactsV1View => (groupBy !== "none" ? "tasks" : kind);
 
 export function ArtifactsV1Filters({ view, onViewChange }: { view: ArtifactsV1View; onViewChange: (view: ArtifactsV1View) => void }) {
   return <TabFilters items={ARTIFACTS_V1_VIEWS} value={view} onValueChange={onViewChange} size="standard" label="Show artifacts by task or by type" />;

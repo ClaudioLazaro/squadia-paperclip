@@ -147,7 +147,7 @@ export const EmptyArtifactViews: Story = {
     const [view, setView] = useState<ArtifactsV1View>("tasks");
     return <div className="bg-background p-6 text-foreground">
       <ArtifactsV1Filters view={view} onViewChange={setView} />
-      <EmptyState icon={Package} graphic={<ArtifactEmptyGraphic stack={view === "tasks"} kind={view === "tasks" || view === "all" ? "file" : view === "text" ? "code" : view} />} message={view === "tasks" ? "No artifact stacks yet." : "No artifacts of this type yet."} />
+      <EmptyState icon={Package} graphic={<ArtifactEmptyGraphic stack={view === "tasks"} kind={view === "tasks" || view === "all" ? "file" : view === "text" ? "code" : view === "landing" ? "link" : view} />} message={view === "tasks" ? "No artifact stacks yet." : view === "landing" ? "No landing pages yet." : "No artifacts of this type yet."} />
     </div>;
   },
 };

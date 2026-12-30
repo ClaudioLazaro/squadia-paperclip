@@ -61,15 +61,17 @@ export interface ArtifactsToolbarProps {
   /** Replaces the kind filter row (Artifacts V1 shows its own view tabs). */
   filters?: ReactNode;
   viewControls?: ReactNode;
+  searchLabel?: string;
+  searchPlaceholder?: string;
 }
 
 /** Shared shipped Artifacts controls. Canonical proposal: Components / Toolbars / Artifacts. */
-export function ArtifactsToolbar({ query: draftQuery, onQueryChange: setDraftQuery, groupBy, onGroupByChange: selectGroupBy, kind, onKindChange: selectKind, filters, viewControls }: ArtifactsToolbarProps) {
+export function ArtifactsToolbar({ query: draftQuery, onQueryChange: setDraftQuery, groupBy, onGroupByChange: selectGroupBy, kind, onKindChange: selectKind, filters, viewControls, searchLabel = "Search artifacts", searchPlaceholder = "Search artifacts…" }: ArtifactsToolbarProps) {
   const grouping = groupBy !== "none";
   return (
     <div data-canonical-toolbar="artifacts" role="toolbar" aria-label="Artifacts controls" className="flex flex-col items-start gap-4">
       <div className="design-toolbar-controls flex w-full flex-wrap items-center gap-4">
-        <ToolbarSearch query={draftQuery} onQueryChange={setDraftQuery} label="Search artifacts" placeholder="Search artifacts…" clearLabel="Clear artifact search" />
+        <ToolbarSearch query={draftQuery} onQueryChange={setDraftQuery} label={searchLabel} placeholder={searchPlaceholder} clearLabel="Clear artifact search" />
 
         {viewControls ?? <DropdownMenu>
           <DropdownMenuTrigger asChild>

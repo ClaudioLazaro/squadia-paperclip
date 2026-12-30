@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, Layers, Package } from "lucide-react";
 import type { To } from "react-router-dom";
 import {
@@ -7,6 +7,7 @@ import {
   type ArtifactGroupBy,
   type ArtifactKindFilter,
 } from "../api/artifacts";
+import { creativeLandingApi } from "../api/squadia";
 import { useCompany } from "../context/CompanyContext";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { queryKeys } from "../lib/queryKeys";
@@ -20,7 +21,7 @@ import { useSearchParams, Link } from "@/lib/router";
 import { ArtifactLayoutToggle, ArtifactsToolbar, ARTIFACT_KIND_FILTERS, type ArtifactsLayout } from "@/components/artifacts/ArtifactsToolbar";
 import { useArtifactPreview } from "@/components/artifacts/ArtifactPreview";
 import { ArtifactsListView } from "@/components/artifacts/ArtifactsListView";
-import { LandingPagesArtifactsSection } from "@/components/artifacts/LandingPagesArtifactsSection";
+import { LandingPagesArtifactsView, filterLandingProjects } from "@/components/artifacts/LandingPagesArtifactsView";
 import { ArtifactSingleTile, ArtifactStackTile, ArtifactTileGrid, ArtifactsV1Filters, artifactsV1View, subjectFromCompanyArtifact, type ArtifactsV1View } from "@/components/artifacts/v1";
 import { useArtifactsV1Enabled } from "@/hooks/useArtifactsV1Enabled";
 import { usePageContentReady } from "../hooks/usePageContentReady";
@@ -44,12 +45,15 @@ function readStoredLayout(): ArtifactsLayout {
 
 const KIND_VALUES = new Set(ARTIFACT_KIND_FILTERS.map((filter) => filter.value));
 
+type ArtifactPageKind = ArtifactKindFilter | "landing";
+
 function parseGroupBy(value: string | null): ArtifactGroupBy {
   if (value === "none" || value === "task" || value === "parent_task") return value;
   return "task";
 }
 
-function parseKind(value: string | null): ArtifactKindFilter {
+function parseKind(value: string | null): ArtifactPageKind {
+  if (value === "landing") return "landing";
   return value && KIND_VALUES.has(value as ArtifactKindFilter)
     ? (value as ArtifactKindFilter)
     : "all";
@@ -60,12 +64,21 @@ export function Artifacts() {
   const { setBreadcrumbs } = useBreadcrumbs();
   const [searchParams, setSearchParams] = useSearchParams();
   const { enabled: v1 } = useArtifactsV1Enabled();
-  const kind = parseKind(searchParams.get("kind"));
+  const parsedKind = parseKind(searchParams.get("kind"));
+  const kind: ArtifactPageKind = v1 ? parsedKind : parsedKind === "landing" ? "all" : parsedKind;
+  const isLandingView = kind === "landing";
+  const artifactKind: ArtifactKindFilter = isLandingView ? "all" : kind;
   const query = searchParams.get("q") ?? "";
   const urlGroupBy = parseGroupBy(searchParams.get("groupBy"));
   // Artifacts V1 has one row of views: a kind is always a flat view, so a kind in the URL
   // overrides a grouping there — the view row then says what the page shows.
-  const groupBy: ArtifactGroupBy = !v1 ? urlGroupBy : kind !== "all" || urlGroupBy === "none" ? "none" : "task";
+  const groupBy: ArtifactGroupBy = isLandingView
+    ? "none"
+    : !v1
+      ? urlGroupBy
+      : kind !== "all" || urlGroupBy === "none"
+        ? "none"
+        : "task";
   const [layout, setLayout] = useState<ArtifactsLayout>(readStoredLayout);
   const selectLayout = useCallback((next: ArtifactsLayout) => {
     setLayout(next);
@@ -196,12 +209,12 @@ export function Artifacts() {
   );
 
   const artifactsQuery = useInfiniteQuery({
-    queryKey: queryKeys.artifacts.list(selectedCompanyId!, kind, query, groupBy, groupIssueId),
+    queryKey: queryKeys.artifacts.list(selectedCompanyId!, artifactKind, query, groupBy, groupIssueId),
     queryFn: ({ pageParam, signal }) =>
       artifactsApi.list(
         selectedCompanyId!,
         {
-          kind,
+          kind: artifactKind,
           q: query || undefined,
           groupBy,
           groupIssueId,
@@ -210,9 +223,16 @@ export function Artifacts() {
         },
         { signal },
       ),
-    enabled: !!selectedCompanyId,
+    enabled: !!selectedCompanyId && !isLandingView,
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
+  });
+  const landingQuery = useQuery({
+    queryKey: ["squadia", "landing-pages", selectedCompanyId],
+    queryFn: () => creativeLandingApi.list(selectedCompanyId!),
+    enabled: !!selectedCompanyId && isLandingView,
     staleTime: 30_000,
     refetchOnWindowFocus: false,
   });
@@ -224,16 +244,17 @@ export function Artifacts() {
     fetchNextPage,
   } = artifactsQuery;
   const artifactsView = useQueryView(artifactsQuery);
+  const landingViewState = useQueryView(landingQuery);
   usePageContentReady(
     !selectedCompanyId ||
-      isQueryViewSettled(artifactsView.kind),
+      isQueryViewSettled(isLandingView ? landingViewState.kind : artifactsView.kind),
     null,
     { enabled: Boolean(selectedCompanyId) },
   );
 
   useEffect(() => {
     const target = loadMoreRef.current;
-    if (!target || !hasNextPage || isFetching || isFetchingNextPage) return;
+    if (isLandingView || !target || !hasNextPage || isFetching || isFetchingNextPage) return;
     const observer = new IntersectionObserver((entries) => {
       if (entries.some((entry) => entry.isIntersecting)) {
         observer.disconnect();
@@ -242,7 +263,7 @@ export function Artifacts() {
     }, { rootMargin: "320px 0px" });
     observer.observe(target);
     return () => observer.disconnect();
-  }, [fetchNextPage, hasNextPage, isFetching, isFetchingNextPage]);
+  }, [fetchNextPage, hasNextPage, isFetching, isFetchingNextPage, isLandingView]);
 
   const artifacts = useMemo(() => data?.pages.flatMap((page) => page.artifacts) ?? [], [data]);
   const groups = useMemo(
@@ -252,6 +273,10 @@ export function Artifacts() {
   const selectedGroup = useMemo(
     () => data?.pages.map((page) => page.selectedGroup).find(Boolean) ?? null,
     [data],
+  );
+  const landingProjects = useMemo(
+    () => filterLandingProjects(landingQuery.data?.projects ?? [], query),
+    [landingQuery.data, query],
   );
   const searching = query.length > 0;
 
@@ -282,7 +307,7 @@ export function Artifacts() {
       ? "No artifacts match this search."
       : viewingSelectedStack
         ? "No artifacts in this stack match the current filters."
-        : kind === "all"
+        : artifactKind === "all"
           ? "No artifacts yet. Outputs attached to tasks will appear here."
           : "No artifacts of this type yet.";
 
@@ -293,13 +318,13 @@ export function Artifacts() {
         onQueryChange={setDraftQuery}
         groupBy={groupBy}
         onGroupByChange={selectGroupBy}
-        kind={kind}
+        kind={artifactKind}
         onKindChange={selectKind}
         filters={v1 ? <ArtifactsV1Filters view={artifactsV1View(groupBy, kind)} onViewChange={selectV1View} /> : undefined}
         viewControls={v1 ? <ArtifactLayoutToggle layout={layout} onLayoutChange={selectLayout} /> : undefined}
+        searchLabel={isLandingView ? "Search landing pages" : "Search artifacts"}
+        searchPlaceholder={isLandingView ? "Search landing pages…" : "Search artifacts…"}
       />
-
-      <LandingPagesArtifactsSection companyId={selectedCompanyId} />
 
       {viewingSelectedStack ? (
         <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -320,9 +345,30 @@ export function Artifacts() {
         </div>
       ) : null}
 
-      {/* Loaded artifacts stay on screen through a failed refetch; an outage
-          before the first load shows the skeleton, a real failure shows copy. */}
-      {artifactsView.kind === "loading" || artifactsView.kind === "reconnecting" ? (
+      {isLandingView ? (
+        landingViewState.kind === "loading" || landingViewState.kind === "reconnecting" ? (
+          <PageSkeleton variant="list" />
+        ) : landingViewState.kind === "error" ? (
+          <QueryErrorState
+            error={landingViewState.error}
+            action="load landing pages"
+            onRetry={landingViewState.retry}
+            retrying={landingViewState.isFetching}
+          />
+        ) : landingProjects.length === 0 ? (
+          <EmptyState
+            icon={Package}
+            message={
+              searching
+                ? "No landing pages match this search."
+                : "No landing pages yet. Create one in Creative Studio → Landing Pages."
+            }
+            graphic={<ArtifactEmptyGraphic kind="link" />}
+          />
+        ) : (
+          <LandingPagesArtifactsView projects={landingProjects} layout={layout} />
+        )
+      ) : artifactsView.kind === "loading" || artifactsView.kind === "reconnecting" ? (
         <PageSkeleton variant="list" />
       ) : artifactsView.kind === "error" ? (
         <QueryErrorState
@@ -333,13 +379,13 @@ export function Artifacts() {
         />
       ) : items.length === 0 ? (
         <EmptyState icon={showGroupCards ? Layers : Package} message={emptyMessage}
-          graphic={<ArtifactEmptyGraphic stack={showGroupCards} kind={kind === "all" ? "file" : kind === "text" ? "code" : kind} />} />
+          graphic={<ArtifactEmptyGraphic stack={showGroupCards} kind={artifactKind === "all" ? "file" : artifactKind === "text" ? "code" : artifactKind} />} />
       ) : v1 ? (
         <>
           {/* Artifacts V1 (doc/plans/2026-10-22-artifacts-mvp-v1.md): a task with several artifacts is a stack
               whose newest artifact is the first page; a task with one, and every flat view, is a single tile. */}
           {layout === "list" ? (
-            <ArtifactsListView companyId={selectedCompanyId} groups={showGroupCards ? groups : null} artifacts={artifacts} kind={kind} query={query} openTarget={preview.openTarget} />
+            <ArtifactsListView companyId={selectedCompanyId} groups={showGroupCards ? groups : null} artifacts={artifacts} kind={artifactKind} query={query} openTarget={preview.openTarget} />
           ) : (
             <ArtifactTileGrid layout={layout}>
               {showGroupCards
