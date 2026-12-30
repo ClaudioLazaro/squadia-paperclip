@@ -1482,8 +1482,8 @@ importers:
         specifier: workspace:*
         version: link:../packages/plugins/sdk
       '@storybook/addon-a11y':
-        specifier: 11.0.7
-        version: 11.0.7(storybook@11.0.7(@types/react@19.2.18)(react@19.2.8))
+        specifier: 11.1.0
+        version: 11.1.0(storybook@11.0.7(@types/react@19.2.18)(react@19.2.8))
       '@storybook/addon-docs':
         specifier: 11.0.7
         version: 11.0.7(@types/react@19.2.18)(storybook@11.0.7(@types/react@19.2.18)(react@19.2.8))
@@ -5498,10 +5498,10 @@ packages:
   '@statsig/js-client@3.31.0':
     resolution: {integrity: sha512-LFa5E0LjT6sTfZv3sNGoyRLSZ1078+agdgOA+Vm1ecjG+KbSOfBLTW7hMwimrJ29slRwbYDzbtKaPJo/R37N2g==}
 
-  '@storybook/addon-a11y@11.0.7':
-    resolution: {integrity: sha512-jIkuC/nZZA5CvjLA690KO9ynRaUO8nfb5ci8Ph/nPchPTw4grRTrO4tFieB16P/lbwL1WFLwPwxsdZgeFkJx7w==}
+  '@storybook/addon-a11y@11.1.0':
+    resolution: {integrity: sha512-DquxTVZjr5xiQKYGNw49f6qukULRs3FKt8SaPNyF/D49YlPU1ivoI02ZKAU6SGKkadC2wklXCwRBkceCnmTmqw==}
     peerDependencies:
-      storybook: ^11.0.7
+      storybook: ^11.1.0
 
   '@storybook/addon-docs@11.0.7':
     resolution: {integrity: sha512-r+6/ww+RZRhfbQbT1BOxA8w4yLlvtqleNyNF65g3Yi7/Ih9vOoxcQmwj2Yy5ZEPVH5mNlTzxUDJKiRFQCbQD3w==}
@@ -6299,6 +6299,10 @@ packages:
 
   axe-core@4.13.0:
     resolution: {integrity: sha512-UzGt8zg7Ny8djbYMhxl2zuEevVa7r2gJjYY5Lwr1xM7+XU2nd6CkIWFTVcCIbAP63vSz71NaVyyuSk9lHKcy0A==}
+    engines: {node: '>=4'}
+
+  axe-core@4.14.1:
+    resolution: {integrity: sha512-FHfa+lmNjQZfJz1q8wKqIDwC6DExcHt/pkjNQb09a3NPjCKg2rhu5qb2S4r76ASyFNNtuFooJpZe37OgudVGtQ==}
     engines: {node: '>=4'}
 
   axios@1.20.0:
@@ -13582,9 +13586,9 @@ snapshots:
     dependencies:
       '@statsig/client-core': 3.31.0
 
-  '@storybook/addon-a11y@11.0.7(storybook@11.0.7(@types/react@19.2.18)(react@19.2.8))':
+  '@storybook/addon-a11y@11.1.0(storybook@11.0.7(@types/react@19.2.18)(react@19.2.8))':
     dependencies:
-      axe-core: 4.13.0
+      axe-core: 4.14.1
       storybook: 11.0.7(@types/react@19.2.18)(react@19.2.8)
 
   '@storybook/addon-docs@11.0.7(@types/react@19.2.18)(storybook@11.0.7(@types/react@19.2.18)(react@19.2.8))':
@@ -14270,6 +14274,8 @@ snapshots:
   aws4fetch@1.0.20: {}
 
   axe-core@4.13.0: {}
+
+  axe-core@4.14.1: {}
 
   axios@1.20.0:
     dependencies:
