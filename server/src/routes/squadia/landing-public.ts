@@ -388,6 +388,10 @@ async function handleLead(req: Request, res: Response, db?: Db): Promise<void> {
       name,
       email,
       phone,
+      attribution: {
+        channel: utm.utm_source, page: slug, campaignId: utm.utm_campaign,
+        adSetId: utm.utm_term, adId: utm.utm_content, variant: variant ?? undefined,
+      },
       source: `landing:${slug}`,
       message: summaryParts.join(" · ").slice(0, 1000),
     });

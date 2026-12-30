@@ -112,7 +112,7 @@ const manifest: PaperclipPluginManifestV1 = {
                 name: "meta_get_insights",
                 displayName: "Métricas Meta Ads",
                 description:
-                  "Retorna investimento, impressões, cliques, CTR, CPC, leads/conversas e CPL para um período.",
+                  "Retorna investimento, impressões, cliques, CTR, CPC, leads, conversas, compras e CPL separado para um período.",
                 risk: "read",
                 parametersSchema: {
                   type: "object",
@@ -152,15 +152,15 @@ const manifest: PaperclipPluginManifestV1 = {
               },
               {
                 name: "meta_set_campaign_status",
-                displayName: "Ativar/pausar campanha Meta Ads",
+                displayName: "Pausar campanha Meta Ads",
                 description:
-                  "Altera o status de uma campanha entre ACTIVE e PAUSED. Ativar inicia gasto real e exige aprovação do usuário.",
+                  "Pausa a campanha. O usuário deve confirmar a ativação na tela Campanhas.",
                 risk: "write",
                 parametersSchema: {
                   type: "object",
                   properties: {
                     campaignId: { type: "string", description: "ID da campanha." },
-                    active: { type: "boolean", description: "true para ativar, false para pausar." },
+                    active: { type: "boolean", description: "Use false para pausar. Ative somente pela interface." },
                   },
                   required: ["campaignId", "active"],
                   additionalProperties: false,
@@ -168,8 +168,8 @@ const manifest: PaperclipPluginManifestV1 = {
               },
               {
                 name: "meta_set_campaign_budget",
-                displayName: "Alterar orçamento diário Meta Ads",
-                description: "Altera o orçamento diário de uma campanha (mínimo R$ 5,00).",
+                displayName: "Propor orçamento diário Meta Ads",
+                description: "Calcula a proposta em centavos. O usuário aplica em Campanhas (mínimo R$ 5,00).",
                 risk: "write",
                 parametersSchema: {
                   type: "object",

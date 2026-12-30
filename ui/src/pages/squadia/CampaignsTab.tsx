@@ -73,9 +73,9 @@ export function CampaignsTab({ squadia }: { squadia: SquadiaController }) {
 
   return (
     <div className="space-y-6">
-      <div className={CARD_CLS}>
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-semibold">{tr("Criar Campanha na Meta Ads")}</h2>
+      <details className={CARD_CLS}>
+        <summary className="mb-4 cursor-pointer font-semibold">{tr("Avançado · criar apenas campanha pausada")}</summary>
+        <div>
           <span className="squadia-badge-published rounded-full px-2.5 py-1 text-xs font-medium">
             {tr("Criada sempre em PAUSADO por segurança")}
           </span>
@@ -113,7 +113,7 @@ export function CampaignsTab({ squadia }: { squadia: SquadiaController }) {
           </div>
           <Button type="submit">{tr("Criar em Pausado")}</Button>
         </form>
-      </div>
+      </details>
 
       <div className={CARD_CLS}>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -126,7 +126,7 @@ export function CampaignsTab({ squadia }: { squadia: SquadiaController }) {
             >
               <option value="last_7d">{tr("Últimos 7 dias")}</option>
               <option value="last_30d">{tr("Últimos 30 dias")}</option>
-              <option value="this_month">{tr("Este mês")}</option>
+              <option value="today">{tr("Hoje")}</option><option value="yesterday">{tr("Ontem")}</option><option value="this_month">{tr("Este mês")}</option>
             </select>
             <Button variant="outline" size="sm" onClick={() => void loadMeta(metaPeriod, false)}>
               {tr("Atualizar")}
@@ -164,7 +164,7 @@ export function CampaignsTab({ squadia }: { squadia: SquadiaController }) {
                             : "squadia-badge-pending"
                         }`}
                       >
-                        {c.status === "ACTIVE" ? tr("ATIVA") : tr("PAUSADA")}
+                        {c.effectiveStatus === "ACTIVE" ? tr("Ativa na Meta") : c.effectiveStatus === "PAUSED" ? tr("Pausada") : c.effectiveStatus}
                       </span>
                     </td>
                     <td className="py-2.5 pr-3 text-xs">
@@ -191,7 +191,7 @@ export function CampaignsTab({ squadia }: { squadia: SquadiaController }) {
                           </Button>
                         </form>
                       ) : (
-                        (c.dailyBudgetCents ? formatBRL(c.dailyBudgetCents / 100) : "Conjunto")
+                        (c.lifetimeBudgetCents ? formatBRL(c.lifetimeBudgetCents / 100)+" total" : c.dailyBudgetCents ? formatBRL(c.dailyBudgetCents / 100)+"/dia" : "Conjunto")
                       )}
                     </td>
                     <td className="py-2.5">
@@ -223,7 +223,7 @@ export function CampaignsTab({ squadia }: { squadia: SquadiaController }) {
                             {c.status === "ACTIVE" ? "Pausar" : "Ativar"}
                           </Button>
                         )}
-                        {editingBudgetId !== c.id && (
+                        {!c.lifetimeBudgetCents && editingBudgetId !== c.id && (
                           <Button
                             variant="outline"
                             size="sm"

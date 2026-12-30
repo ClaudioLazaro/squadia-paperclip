@@ -251,7 +251,10 @@ export interface MetaInsightsDto {
   ctr: number;
   cpc: number;
   leads: number;
-  cpl: number;
+  available: boolean;
+  conversations: number;
+  purchases: number;
+  cpl: number | null;
 }
 
 export const META_DATE_PRESETS = [
@@ -288,31 +291,27 @@ export async function fetchMetaInsights(rawPreset: string): Promise<MetaInsights
   const { accountId } = requireMeta(cfg);
   const preset = (META_DATE_PRESETS as readonly string[]).includes(rawPreset) ? rawPreset : "last_7d";
   const data = await metaFetchJson(
-    `${META_GRAPH_BASE}/${accountId}/insights?fields=spend,impressions,clicks,ctr,cpc,actions&date_preset=${preset}`,
+    `${META_GRAPH_BASE}/${accountId}/insights?fields=account_currency,spend,impressions,clicks,ctr,cpc,actions&date_preset=${preset}`,
     {},
     cfg,
   );
   const row = ((data.data as Array<Record<string, unknown>>) ?? [])[0];
   if (!row) {
-    return { datePreset: preset, spend: 0, impressions: 0, clicks: 0, ctr: 0, cpc: 0, leads: 0, cpl: 0 };
+    return { available: false, conversations: 0, purchases: 0, datePreset: preset, spend: 0, impressions: 0, clicks: 0, ctr: 0, cpc: 0, leads: 0, cpl: null };
   }
+  if(row.account_currency && row.account_currency !== "BRL") throw new SquadiaError(400,"Relatórios em reais exigem conta BRL.");
   const spend = Number(row.spend ?? 0);
   const impressions = Number(row.impressions ?? 0);
   const clicks = Number(row.clicks ?? 0);
   const ctr = Number(row.ctr ?? 0);
   const cpc = Number(row.cpc ?? 0);
   const actions = (row.actions as Array<{ action_type?: string; value?: string }>) ?? [];
-  let leads = 0;
-  for (const act of actions) {
-    if (
-      act.action_type === "lead" ||
-      act.action_type === "onsite_conversion.messaging_conversation_started_7d" ||
-      act.action_type === "omni_purchase"
-    ) {
-      leads += Number(act.value ?? 0);
-    }
-  }
-  return {
+  const count = (type: string) => actions.reduce((sum, act) =>
+      act.action_type === type ? sum + Number(act.value ?? 0) : sum, 0);
+    const leads = count("lead");
+    const conversations = count("onsite_conversion.messaging_conversation_started_7d");
+    const purchases = count("omni_purchase");
+  return { available: true, conversations, purchases,
     datePreset: preset,
     spend,
     impressions,
@@ -320,7 +319,7 @@ export async function fetchMetaInsights(rawPreset: string): Promise<MetaInsights
     ctr,
     cpc,
     leads,
-    cpl: leads > 0 ? spend / leads : 0,
+    cpl: leads > 0 ? spend / leads : null,
   };
 }
 
@@ -374,6 +373,10 @@ export async function setMetaCampaignStatus(id: string, active: boolean): Promis
 export async function setMetaCampaignBudget(id: string, dailyBudgetBrl: number): Promise<{ ok: true; dailyBudgetCents: number }> {
   const cfg = loadIntegrations();
   requireMeta(cfg);
+  const info=await metaFetchJson(META_GRAPH_BASE+"/"+encodeURIComponent(id)+"?fields=account_id,lifetime_budget",{},cfg);
+  const {accountId}=requireMeta(cfg);
+  const account=await metaFetchJson(META_GRAPH_BASE+"/"+accountId+"?fields=currency",{},cfg);
+  if("act_"+info.account_id!==accountId || account.currency!=="BRL" || Number(info.lifetime_budget)>0) throw new SquadiaError(409,"Verifique a conta, a moeda e o tipo de orçamento.");
   const cents = Math.round(Number(dailyBudgetBrl) * 100);
   if (!Number.isFinite(cents) || cents < 500) {
     throw new SquadiaError(400, "O orçamento diário mínimo sugerido é R$ 5,00.");

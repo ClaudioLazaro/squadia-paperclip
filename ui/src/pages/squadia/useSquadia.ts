@@ -221,13 +221,16 @@ export function useSquadia() {
   const loadMeta = useCallback(
     async (preset = metaPeriod, silent = true) => {
       try {
-        const [insights, list] = await Promise.all([
+        const [insights, list] = await Promise.allSettled([
           squadiaApi.getMetaInsights(preset),
           squadiaApi.listMetaCampaigns(),
         ]);
-        setMetaInsights(insights);
-        setMetaCampaigns(list.campaigns);
+        setMetaCampaigns(list.status==="fulfilled"?list.value.campaigns:[]);
+        if(insights.status==="rejected")throw insights.reason;
+        setMetaInsights(insights.value);
+        if(list.status==="rejected"&&!silent)flash("err",errorMessage(list.reason));
       } catch (err) {
+        setMetaInsights(null);
         if (!silent) flash("err", errorMessage(err));
       }
     },
@@ -242,7 +245,7 @@ export function useSquadia() {
     if (state?.integrationsStatus.metaConfigured) {
       void loadMeta(metaPeriod, true);
     }
-  }, [state?.integrationsStatus.metaConfigured, metaPeriod, loadMeta]);
+  }, [state?.integrationsStatus.metaConfigured, state?.maskedConfig.metaAdAccountId, metaPeriod, loadMeta]);
 
   async function handleSaveContext(event: FormEvent, goToNextStep = false) {
     event.preventDefault();
@@ -351,8 +354,8 @@ export function useSquadia() {
   async function handleToggleCampaign(campaign: MetaCampaign) {
     const activate = campaign.status !== "ACTIVE";
     try {
-      await squadiaApi.toggleMetaCampaign(campaign.id, activate);
-      flash("ok", activate ? "Campanha ativada!" : "Campanha pausada!");
+      await squadiaApi.toggleMetaCampaign(campaign.id, activate, activate ? campaign.lifetimeBudgetCents || campaign.dailyBudgetCents || undefined : undefined);
+      flash("ok", activate ? "Ativação solicitada. Confira a entrega em Resultados." : "Campanha pausada!");
       await loadMeta(metaPeriod, true);
     } catch (err) {
       flash("err", errorMessage(err));
@@ -364,6 +367,7 @@ export function useSquadia() {
       flash("err", "Informe um orçamento válido a partir de R$ 5,00.");
       return false;
     }
+    if (!window.confirm(`Aprovar R$ ${value.toFixed(2)} por dia para ${campaign.name}?`)) return false;
     try {
       await squadiaApi.updateMetaBudget(campaign.id, value);
       flash("ok", `Orçamento atualizado para ${new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(value)}/dia.`);
@@ -484,9 +488,9 @@ export function useSquadia() {
     }
   }
 
-  async function handleUpdateLeadStatus(id: string, status: LeadStatus) {
+  async function handleUpdateLeadStatus(id: string, status: LeadStatus, saleCents?: number, campaignId?: string) {
     try {
-      await squadiaApi.updateLeadStatus(id, status);
+      await squadiaApi.updateLeadStatus(id, status, saleCents, campaignId);
       await loadLeads();
     } catch (err) {
       flash("err", errorMessage(err));
@@ -560,6 +564,8 @@ export function useSquadia() {
   }
 
   return {
+    selectedCompanyId,
+    loadLeads,
     navigate,
     loading,
     state,

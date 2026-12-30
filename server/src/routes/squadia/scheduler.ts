@@ -1,3 +1,4 @@
+import { monitor } from "./monitor.js";
 import { publishInstagramPost } from "./providers.js";
 import { appendAudit, loadSchedules, recordError, saveSchedules } from "./storage.js";
 
@@ -47,6 +48,7 @@ export function startScheduler(): void {
   const raw = Number(process.env.SQUADIA_SCHEDULER_INTERVAL_MS ?? 30_000);
   const interval = Number.isFinite(raw) && raw >= 5_000 ? raw : 30_000;
   const timer = setInterval(() => {
+    void monitor().catch(err=>recordError("monitor",err));
     void processDueSchedules().catch((err) => recordError("scheduler", err));
   }, interval);
   timer.unref?.();

@@ -22,7 +22,7 @@ export const REPORTS_FILE = "squadia-reports.json";
 
 const ENC_PREFIX = "enc:v1:";
 const MAX_AUDIT_BYTES = 1_000_000;
-const MAX_LEADS = 2000;
+
 const MAX_SCHEDULES = 500;
 const MAX_REPORTS = 50;
 const MAX_RECENT_ERRORS = 50;
@@ -605,16 +605,19 @@ export function readRecentAudit(limit = 100): AuditEntry[] {
 // ---------------------------------------------------------------------------
 
 export function loadLeads(): Lead[] {
-  const list = readJsonFile<Lead[]>(dataFile(LEADS_FILE), []);
-  return Array.isArray(list) ? list : [];
+  const file=dataFile(LEADS_FILE);
+  if(!fs.existsSync(file)) return [];
+  const list:unknown=JSON.parse(fs.readFileSync(file,"utf8"));
+  if(!Array.isArray(list))throw new Error("Arquivo de contatos inválido.");
+  return list as Lead[];
 }
 
 export function saveLeads(leads: Lead[]): void {
-  writeFileAtomic(dataFile(LEADS_FILE), JSON.stringify(leads.slice(-MAX_LEADS), null, 2), 0o600);
+  writeFileAtomic(dataFile(LEADS_FILE), JSON.stringify(leads, null, 2), 0o600);
 }
 
 export function createLead(
-  input: { name?: string; phone?: string; email?: string; source?: string; message?: string },
+  input: { attribution?: Lead["attribution"]; name?: string; phone?: string; email?: string; source?: string; message?: string },
 ): Lead {
   const leads = loadLeads();
   const now = new Date().toISOString();
@@ -625,6 +628,7 @@ export function createLead(
     email: (input.email ?? "").trim(),
     source: (input.source ?? "manual").trim() || "manual",
     message: (input.message ?? "").trim(),
+    attribution: input.attribution,
     status: "novo",
     createdAt: now,
     updatedAt: now,
@@ -634,12 +638,21 @@ export function createLead(
   return lead;
 }
 
-export function updateLeadStatus(id: string, status: LeadStatus): Lead | null {
+export function updateLeadStatus(id: string, status: LeadStatus, saleCents?: number, campaignId?: string): Lead | null {
   const leads = loadLeads();
   const lead = leads.find((item) => item.id === id);
   if (!lead) return null;
+  const now = new Date().toISOString();
+  if (campaignId !== undefined && campaignId !== (lead.attribution?.campaignId ?? "")) {
+    lead.attribution = { channel: "manual", campaignId };
+  }
+  if (status === "qualificado") lead.qualifiedAt ??= now;
+  if (status === "ganho" && saleCents !== undefined) {
+    lead.sale = { cents: saleCents, at: lead.sale && !lead.sale.voidedAt ? lead.sale.at : now };
+  }
+  if (status !== "ganho" && lead.sale && !lead.sale.voidedAt) lead.sale.voidedAt = now;
   lead.status = status;
-  lead.updatedAt = new Date().toISOString();
+  lead.updatedAt = now;
   saveLeads(leads);
   return lead;
 }
