@@ -8,6 +8,7 @@ import {
   Link2,
   MonitorCog,
   Puzzle,
+  RotateCcw,
   Shield,
   SlidersHorizontal,
   Upload,
@@ -183,6 +184,12 @@ export function CompanySettingsSidebar() {
               icon={Cpu}
             />
           )}
+          <SidebarNavItem
+            to="/company/settings/reset"
+            label="Master Reset"
+            icon={RotateCcw}
+            end
+          />
         </div>
       </nav>
     </ContextualSidebarFrame>
