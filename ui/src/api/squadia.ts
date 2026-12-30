@@ -11,40 +11,60 @@
 const TOKEN_QUERY_PARAM = "__squadia_token";
 const TOKEN_STORAGE_KEY = "squadia.sessionToken";
 
-let tokenCaptured = false;
 let memoryToken = "";
 
+/**
+ * Reads the per-launch token from the URL on every call. Tauri can navigate to
+ * `/squadia?__squadia_token=...` after the first module evaluation (or reload
+ * the webview), so capturing only once leaves the UI stuck with a stale/empty
+ * token and every `/api/squadia` call fails with 401.
+ */
 function captureTokenFromUrl(): void {
   if (typeof window === "undefined") return;
   try {
     const url = new URL(window.location.href);
     const token = url.searchParams.get(TOKEN_QUERY_PARAM);
-    if (token) {
-      memoryToken = token;
-      try {
-        window.sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
-      } catch {
-        // sessionStorage may be unavailable; keep the in-memory copy.
-      }
-      url.searchParams.delete(TOKEN_QUERY_PARAM);
-      window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
+    if (!token) return;
+    memoryToken = token;
+    try {
+      window.sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
+    } catch {
+      // sessionStorage may be unavailable; localStorage/memory are fallbacks.
     }
+    try {
+      window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    } catch {
+      // localStorage may be unavailable (private mode/webview policy).
+    }
+    url.searchParams.delete(TOKEN_QUERY_PARAM);
+    window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
   } catch {
     // Ignore malformed URLs.
   }
 }
 
 export function getSquadiaSessionToken(): string {
-  if (!tokenCaptured) {
-    captureTokenFromUrl();
-    tokenCaptured = true;
-  }
+  captureTokenFromUrl();
   if (memoryToken) return memoryToken;
   try {
-    return window.sessionStorage.getItem(TOKEN_STORAGE_KEY) ?? "";
+    const stored = window.sessionStorage.getItem(TOKEN_STORAGE_KEY);
+    if (stored) {
+      memoryToken = stored;
+      return stored;
+    }
   } catch {
-    return "";
+    // Fall through to localStorage.
   }
+  try {
+    const stored = window.localStorage.getItem(TOKEN_STORAGE_KEY);
+    if (stored) {
+      memoryToken = stored;
+      return stored;
+    }
+  } catch {
+    // No storage available; requests rely on the server session cookie.
+  }
+  return "";
 }
 
 async function squadiaRequest<T>(method: string, path: string, body?: unknown): Promise<T> {

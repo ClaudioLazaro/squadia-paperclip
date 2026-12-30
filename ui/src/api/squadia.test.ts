@@ -53,6 +53,47 @@ describe("squadia api client", () => {
     expect((init.headers as Record<string, string>)["x-squadia-token"]).toBe("tok-abc");
   });
 
+  it("recaptures the token when the webview URL gains it after the first API call", async () => {
+    vi.resetModules();
+    const store = new Map<string, string>();
+    const local = new Map<string, string>();
+    const replaced: string[] = [];
+    let href = "http://127.0.0.1:4321/squadia";
+    const fakeWindow = {
+      location: {
+        get href() {
+          return href;
+        },
+      },
+      sessionStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v);
+        },
+      },
+      localStorage: {
+        getItem: (k: string) => local.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          local.set(k, v);
+        },
+      },
+      history: {
+        replaceState: (_state: unknown, _title: string, next: string) => {
+          replaced.push(next);
+          href = `http://127.0.0.1:4321${next}`;
+        },
+      },
+    };
+    vi.stubGlobal("window", fakeWindow);
+    const mod = await import("./squadia");
+    expect(mod.getSquadiaSessionToken()).toBe("");
+    href = "http://127.0.0.1:4321/squadia?__squadia_token=tok-late";
+    expect(mod.getSquadiaSessionToken()).toBe("tok-late");
+    expect(store.get("squadia.sessionToken")).toBe("tok-late");
+    expect(local.get("squadia.sessionToken")).toBe("tok-late");
+    expect(replaced.at(-1)).toBe("/squadia");
+  });
+
   it("builds an encoded lead webhook URL", () => {
     expect(buildLeadWebhookUrl("a b&c")).toBe(
       "http://127.0.0.1/api/squadia/webhooks/lead?key=a%20b%26c",

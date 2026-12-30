@@ -122,6 +122,7 @@ import {
 import { createPeerIpcRouter } from "./services/peer-ipc.js";
 import { companyRoutes } from "./routes/companies.js";
 import { squadiaRoutes } from "./routes/squadia.js";
+import { timingSafeEquals as timingSafeEqualsSquadia } from "./routes/squadia/routes-oauth.js";
 import { companySkillRoutes } from "./routes/company-skills.js";
 import { companySkillPolicyRoutes } from "./routes/company-skill-policy.js";
 import { inboxAgentPolicyRoutes } from "./routes/inbox-agent-policy.js";
@@ -1470,6 +1471,28 @@ export async function createApp(
 
   app.use(photonLinkPreviewRoutes(db, liveAuthPublicBaseUrl));
   if (opts.uiMode !== "none") app.use(sandboxedFrameRoutes());
+  // The desktop shell opens /squadia with the per-launch session token once.
+  // Persist it as an HttpOnly cookie so reloads/navigations of the webview
+  // keep authenticating /api/squadia requests even if JS storage is lost.
+  if (opts.uiMode !== "none") {
+    app.use((req, res, next) => {
+      if (req.method === "GET") {
+        try {
+          const parsed = new URL(req.url, "http://127.0.0.1");
+          if (parsed.pathname === "/squadia" || parsed.pathname.startsWith("/squadia/")) {
+            const expected = (process.env.SQUADIA_SESSION_TOKEN ?? "").trim();
+            const provided = (parsed.searchParams.get("__squadia_token") ?? "").trim();
+            if (expected && provided && timingSafeEqualsSquadia(provided, expected)) {
+              res.setHeader("Set-Cookie", `squadia_session=${encodeURIComponent(expected)}; Path=/api/squadia; HttpOnly; SameSite=Strict`);
+            }
+          }
+        } catch {
+          // Ignore malformed URLs; static middleware will handle the request.
+        }
+      }
+      next();
+    });
+  }
   app.use(staticUi);
   app.use(errorHandler);
 

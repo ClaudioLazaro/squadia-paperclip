@@ -302,6 +302,8 @@ describe("SquadIA API", () => {
       await request(app).get("/api/squadia/state").set("x-squadia-token", "wrong").expect(401);
       await request(app).get("/api/squadia/state").set("x-squadia-token", "tok-123").expect(200);
       await request(app).get("/api/squadia/state?token=tok-123").expect(200);
+      await request(app).get("/api/squadia/state").set("Cookie", "squadia_session=tok-123").expect(200);
+      await request(app).get("/api/squadia/state").set("Cookie", "squadia_session=wrong").expect(401);
 
       // Webhook path skips the session guard but still enforces its own key.
       await request(app)

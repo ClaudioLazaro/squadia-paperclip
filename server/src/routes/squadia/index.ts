@@ -25,11 +25,17 @@ function sessionTokenGuard(req: Request, res: Response, next: NextFunction): voi
     return;
   }
   let cookieToken = "";
+  const cookieHeader = String(req.headers.cookie ?? "");
+  const sessionMatch = /(?:^|;\s*)squadia_session=([^;]+)/.exec(cookieHeader);
+  if (sessionMatch) {
+    try { cookieToken = decodeURIComponent(sessionMatch[1]!); } catch { cookieToken = sessionMatch[1]!; }
+  }
   if (req.path.includes("/creative/hyperframes/")) {
-    const cookieHeader = String(req.headers.cookie ?? "");
-    const match = /(?:^|;\s*)squadia_hf_preview=([^;]+)/.exec(cookieHeader);
-    if (match) {
-      try { cookieToken = decodeURIComponent(match[1]!); } catch { cookieToken = match[1]!; }
+    const previewMatch = /(?:^|;\s*)squadia_hf_preview=([^;]+)/.exec(cookieHeader);
+    if (previewMatch) {
+      let previewToken = "";
+      try { previewToken = decodeURIComponent(previewMatch[1]!); } catch { previewToken = previewMatch[1]!; }
+      if (!cookieToken) cookieToken = previewToken;
     }
   }
   const provided = String(req.get("x-squadia-token") ?? req.query.token ?? cookieToken ?? "").trim();
