@@ -16,7 +16,6 @@ import {
   toolConnectionInstalls,
   toolConnections,
 } from "@paperclipai/db";
-import type { TestDatabase } from "./helpers/embedded-postgres.js";
 import {
   COMPANY_DEFAULT_AI_RUNTIME_MARKER_KEY,
   applyCompanyDefaultAiRuntime,

@@ -130,10 +130,11 @@ import { connectionIntentDeliveryService } from "./services/connection-intent-de
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import type { Server, RequestListener } from "node:http";
 import { createPaperclipHttpServer } from "./http/server.js";
-import { resolve } from "node:path";
+import { configureWorkspaceAcpxProviderRoot } from "./services/acpx-provider-root.js";
+import { dirname, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Request as ExpressRequest, RequestHandler } from "express";
 import { warnIfUnsupportedNodeVersion } from "@paperclipai/shared/node-version";
 import { and, eq } from "drizzle-orm";
@@ -439,6 +440,9 @@ export async function startServer(): Promise<StartedServer> {
 async function startServerWithDatabaseTeardown(
   startupDatabase: StartupDatabaseTeardown,
 ): Promise<StartedServer> {
+  configureWorkspaceAcpxProviderRoot({
+    serverDir: resolve(dirname(fileURLToPath(import.meta.url)), ".."),
+  });
   setStartupRecoveryPhase("starting");
   markServerEnvironment();
   setRemoteCommandEnvironmentReporter((entry) => logger.warn(entry, "Removed inherited settings from a remote command"));
