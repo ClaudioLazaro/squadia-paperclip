@@ -305,6 +305,18 @@ export interface SquadiaDiagnostics {
   counts: { leads: number; schedules: number; reports: number };
   recentErrors: RecentError[];
   recentAudit: AuditEntry[];
+  runs?: {
+    total: number;
+    succeeded: number;
+    failed: number;
+    interrupted: number;
+    timedOut: number;
+    cancelled: number;
+    active: number;
+    failureRate: number | null;
+    avgDurationSeconds: number | null;
+    latestRunAt: string | null;
+  } | null;
 }
 
 export interface LeadInput {

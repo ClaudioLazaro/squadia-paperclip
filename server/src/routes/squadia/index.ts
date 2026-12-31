@@ -68,7 +68,7 @@ export function squadiaRoutes(db?: Db) {
     router.use(squadiaCompanyContextMiddleware(db));
   }
   registerLandingSummaryRoutes(router);
-  registerCoreRoutes(router, { allowLegacyWebhook: !db });
+  registerCoreRoutes(router, { allowLegacyWebhook: !db, db });
   registerOAuthRoutes(router);
   registerMarketingRoutes(router);
   registerStudioRoutes(router, db);

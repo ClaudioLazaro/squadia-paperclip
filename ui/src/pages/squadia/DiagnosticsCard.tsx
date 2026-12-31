@@ -61,6 +61,36 @@ export function DiagnosticsCard({ squadia }: { squadia: SquadiaController }) {
             </div>
           </div>
 
+          {diagnostics.runs && (
+            <div>
+              <h3 className="mb-1 font-semibold">{tr("Execuções de agentes (últimas 200)")}</h3>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <div className="rounded-lg border border-border/60 p-2">
+                  <div className="text-muted-foreground">{tr("Total")}</div>
+                  <div className="font-medium">{diagnostics.runs.total}</div>
+                </div>
+                <div className="rounded-lg border border-border/60 p-2">
+                  <div className="text-muted-foreground">{tr("Concluídas")}</div>
+                  <div className="font-medium">{diagnostics.runs.succeeded}</div>
+                </div>
+                <div className="rounded-lg border border-border/60 p-2">
+                  <div className="text-muted-foreground">{tr("Falhas / interrupções")}</div>
+                  <div className="font-medium">
+                    {diagnostics.runs.failed + diagnostics.runs.interrupted + diagnostics.runs.timedOut}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-border/60 p-2">
+                  <div className="text-muted-foreground">{tr("Duração média")}</div>
+                  <div className="font-medium">
+                    {diagnostics.runs.avgDurationSeconds === null
+                      ? "—"
+                      : formatUptime(diagnostics.runs.avgDurationSeconds)}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
           <div className="space-y-1">
             <div className="text-muted-foreground">{tr("Diretório de dados")}</div>
             <code className="block break-all rounded-lg bg-muted px-2 py-1">{diagnostics.app.dataDir}</code>
