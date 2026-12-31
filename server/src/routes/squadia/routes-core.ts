@@ -356,15 +356,80 @@ interface CompanyRunSummary {
   failureRate: number | null;
   avgDurationSeconds: number | null;
   latestRunAt: string | null;
+  p50DurationSeconds?: number | null;
+  p95DurationSeconds?: number | null;
+  p99DurationSeconds?: number | null;
+  avgQueueSeconds?: number | null;
+  totalInputTokens?: number;
+  totalOutputTokens?: number;
+  totalCachedInputTokens?: number;
+  totalCostUsd?: number | null;
+  avgCostUsdPerTask?: number | null;
+  costKnownTasks?: number;
+  activeProcessCount?: number;
+  pendingDependencies?: number | null;
+  topFailureReasons?: Array<{ code: string; count: number }>;
+  activeRuns?: Array<{
+    id: string;
+    agentId: string;
+    issueId: string | null;
+    status: string;
+    stage: string;
+    startedAt: string | null;
+    lastActivityAt: string | null;
+    elapsedSeconds: number | null;
+    failureReason: string | null;
+  }>;
+}
+
+function finiteNonNegative(value: unknown): number | null {
+  const parsed = typeof value === "number" ? value : typeof value === "string" ? Number(value) : Number.NaN;
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
+
+function percentile(sorted: readonly number[], rank: number): number | null {
+  if (sorted.length === 0) return null;
+  const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil(rank * sorted.length) - 1));
+  return Math.round(sorted[index]!);
+}
+
+async function countPendingDependencies(db: Db, companyId: string): Promise<number | null> {
+  try {
+    const result = await db.execute(sql`
+      select count(*)::int as count
+      from issue_relations relation
+      inner join issues blocked on blocked.id = relation.related_issue_id
+      inner join issues blocker on blocker.id = relation.issue_id
+      where relation.company_id = ${companyId}::uuid
+        and relation.type = 'blocks'
+        and blocked.status not in ('done', 'cancelled')
+        and blocker.status not in ('done', 'cancelled')
+    `);
+    const row = (Array.isArray(result) ? result[0] : (result as { rows?: unknown[] }).rows?.[0]) as { count?: unknown } | undefined;
+    return finiteNonNegative(row?.count) ?? 0;
+  } catch {
+    return null;
+  }
 }
 
 async function summarizeCompanyRuns(db: Db, companyId: string): Promise<CompanyRunSummary | null> {
   try {
     const rows = await db
       .select({
+        id: heartbeatRuns.id,
+        agentId: heartbeatRuns.agentId,
+        issueId: heartbeatRuns.issueId,
         status: heartbeatRuns.status,
+        errorCode: heartbeatRuns.errorCode,
         startedAt: heartbeatRuns.startedAt,
         finishedAt: heartbeatRuns.finishedAt,
+        createdAt: heartbeatRuns.createdAt,
+        updatedAt: heartbeatRuns.updatedAt,
+        lastOutputAt: heartbeatRuns.lastOutputAt,
+        executionStage: heartbeatRuns.executionStage,
+        nativePhase: heartbeatRuns.nativePhase,
+        processPid: heartbeatRuns.processPid,
+        usageJson: heartbeatRuns.usageJson,
       })
       .from(heartbeatRuns)
       .where(eq(heartbeatRuns.companyId, companyId))
@@ -381,13 +446,45 @@ async function summarizeCompanyRuns(db: Db, companyId: string): Promise<CompanyR
       failureRate: null,
       avgDurationSeconds: null,
       latestRunAt: null,
+      p50DurationSeconds: null,
+      p95DurationSeconds: null,
+      p99DurationSeconds: null,
+      avgQueueSeconds: null,
+      totalInputTokens: 0,
+      totalOutputTokens: 0,
+      totalCachedInputTokens: 0,
+      totalCostUsd: null,
+      avgCostUsdPerTask: null,
+      costKnownTasks: 0,
+      activeProcessCount: 0,
+      topFailureReasons: [],
+      activeRuns: [],
     };
     let durationSamples = 0;
     let durationSeconds = 0;
+    const durations: number[] = [];
+    const queueDurations: number[] = [];
+    const failureCounts = new Map<string, number>();
+    let totalCostUsd = 0;
+    let costKnownTasks = 0;
+    const activeRuns: NonNullable<CompanyRunSummary["activeRuns"]> = [];
     for (const row of rows) {
       const started = row.startedAt ? new Date(row.startedAt).getTime() : null;
+      const createdAt = row.createdAt ? new Date(row.createdAt).getTime() : null;
       if (started && Number.isFinite(started) && !summary.latestRunAt) {
         summary.latestRunAt = new Date(started).toISOString();
+      }
+      if (started && createdAt && Number.isFinite(started) && Number.isFinite(createdAt) && started >= createdAt) {
+        queueDurations.push((started - createdAt) / 1000);
+      }
+      const usage = row.usageJson && typeof row.usageJson === "object" ? row.usageJson as Record<string, unknown> : {};
+      summary.totalInputTokens = (summary.totalInputTokens ?? 0) + (finiteNonNegative(usage.inputTokens) ?? 0);
+      summary.totalOutputTokens = (summary.totalOutputTokens ?? 0) + (finiteNonNegative(usage.outputTokens) ?? 0);
+      summary.totalCachedInputTokens = (summary.totalCachedInputTokens ?? 0) + (finiteNonNegative(usage.cachedInputTokens) ?? 0);
+      const costUsd = finiteNonNegative(usage.costUsd) ?? finiteNonNegative(usage.costUsdExact) ?? finiteNonNegative(usage.cost);
+      if (costUsd !== null) {
+        totalCostUsd += costUsd;
+        costKnownTasks += 1;
       }
       switch (row.status) {
         case "succeeded": summary.succeeded += 1; break;
@@ -397,13 +494,39 @@ async function summarizeCompanyRuns(db: Db, companyId: string): Promise<CompanyR
         case "cancelled": summary.cancelled += 1; break;
         case "running":
         case "queued":
-        case "scheduled_retry": summary.active += 1; break;
+        case "scheduled_retry": {
+          summary.active += 1;
+          if (row.processPid) summary.activeProcessCount = (summary.activeProcessCount ?? 0) + 1;
+          const now = Date.now();
+          activeRuns.push({
+            id: row.id,
+            agentId: row.agentId,
+            issueId: row.issueId ?? null,
+            status: row.status,
+            stage: row.executionStage ?? row.nativePhase ?? row.status,
+            startedAt: row.startedAt ? new Date(row.startedAt).toISOString() : null,
+            lastActivityAt: row.lastOutputAt
+              ? new Date(row.lastOutputAt).toISOString()
+              : row.updatedAt ? new Date(row.updatedAt).toISOString() : null,
+            elapsedSeconds: started && Number.isFinite(started)
+              ? Math.max(0, Math.round((now - started) / 1000))
+              : null,
+            failureReason: row.errorCode ?? null,
+          });
+          break;
+        }
         default: break;
+      }
+      if (["failed", "interrupted", "timed_out"].includes(row.status)) {
+        const code = (row.errorCode || "unclassified").slice(0, 100);
+        failureCounts.set(code, (failureCounts.get(code) ?? 0) + 1);
       }
       if (started && row.finishedAt) {
         const finished = new Date(row.finishedAt).getTime();
         if (Number.isFinite(finished) && finished >= started) {
-          durationSeconds += (finished - started) / 1000;
+          const seconds = (finished - started) / 1000;
+          durationSeconds += seconds;
+          durations.push(seconds);
           durationSamples += 1;
         }
       }
@@ -412,6 +535,21 @@ async function summarizeCompanyRuns(db: Db, companyId: string): Promise<CompanyR
     const unsuccessful = summary.failed + summary.interrupted + summary.timedOut;
     summary.failureRate = terminal > 0 ? unsuccessful / terminal : null;
     summary.avgDurationSeconds = durationSamples > 0 ? Math.round(durationSeconds / durationSamples) : null;
+    durations.sort((a, b) => a - b);
+    summary.p50DurationSeconds = percentile(durations, 0.5);
+    summary.p95DurationSeconds = percentile(durations, 0.95);
+    summary.p99DurationSeconds = percentile(durations, 0.99);
+    summary.avgQueueSeconds = queueDurations.length > 0
+      ? Math.round(queueDurations.reduce((sum, value) => sum + value, 0) / queueDurations.length)
+      : null;
+    summary.totalCostUsd = costKnownTasks > 0 ? Number(totalCostUsd.toFixed(4)) : null;
+    summary.avgCostUsdPerTask = costKnownTasks > 0 ? Number((totalCostUsd / costKnownTasks).toFixed(4)) : null;
+    summary.costKnownTasks = costKnownTasks;
+    summary.topFailureReasons = [...failureCounts.entries()]
+      .map(([code, count]) => ({ code, count }))
+      .sort((left, right) => right.count - left.count || left.code.localeCompare(right.code))
+      .slice(0, 5);
+    summary.activeRuns = activeRuns.slice(0, 10);
     return summary;
   } catch {
     // Diagnostics must stay available even if a partial schema/host cannot query runs.
@@ -517,10 +655,12 @@ export function registerCoreRoutes(
     try {
       const cfg = loadIntegrations();
       const companyId = currentSquadiaCompanyId();
-      const [runs, creative] = await Promise.all([
+      const [runs, creative, pendingDependencies] = await Promise.all([
         options.db && companyId ? summarizeCompanyRuns(options.db, companyId) : Promise.resolve(null),
         options.db && companyId ? summarizeCreativeObservability(options.db, companyId) : Promise.resolve(null),
+        options.db && companyId ? countPendingDependencies(options.db, companyId) : Promise.resolve(null),
       ]);
+      if (runs) runs.pendingDependencies = pendingDependencies;
       const deliverables = listAgencyDeliverables();
       const pendingDeliverables = pendingDeliverablesReport();
       const projects = listAgencyProjectsRaw();

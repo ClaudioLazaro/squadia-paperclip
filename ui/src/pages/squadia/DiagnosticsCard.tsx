@@ -182,7 +182,77 @@ export function DiagnosticsCard({ squadia }: { squadia: SquadiaController }) {
                       : formatUptime(diagnostics.runs.avgDurationSeconds)}
                   </div>
                 </div>
+                <div className="rounded-lg border border-border/60 p-2">
+                  <div className="text-muted-foreground">{tr("Latência P50 / P95 / P99")}</div>
+                  <div className="font-medium">
+                    {[diagnostics.runs.p50DurationSeconds, diagnostics.runs.p95DurationSeconds, diagnostics.runs.p99DurationSeconds]
+                      .map((value) => (value === null || value === undefined ? "—" : formatUptime(value)))
+                      .join(" / ")}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-border/60 p-2">
+                  <div className="text-muted-foreground">{tr("Fila média / processos ativos")}</div>
+                  <div className="font-medium">
+                    {diagnostics.runs.avgQueueSeconds === null || diagnostics.runs.avgQueueSeconds === undefined
+                      ? "—"
+                      : formatUptime(diagnostics.runs.avgQueueSeconds)}
+                    {" · "}
+                    {diagnostics.runs.activeProcessCount ?? 0}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-border/60 p-2">
+                  <div className="text-muted-foreground">{tr("Tokens entrada / saída / cache")}</div>
+                  <div className="font-medium">
+                    {(diagnostics.runs.totalInputTokens ?? 0).toLocaleString("pt-BR")}
+                    {" / "}
+                    {(diagnostics.runs.totalOutputTokens ?? 0).toLocaleString("pt-BR")}
+                    {" / "}
+                    {(diagnostics.runs.totalCachedInputTokens ?? 0).toLocaleString("pt-BR")}
+                  </div>
+                  <div className="text-muted-foreground">
+                    {tr("Custo médio/tarefa")}: {diagnostics.runs.avgCostUsdPerTask === null || diagnostics.runs.avgCostUsdPerTask === undefined
+                      ? "—"
+                      : `US$ ${diagnostics.runs.avgCostUsdPerTask.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`}
+                    {" · "}
+                    {tr("Dependências pendentes")}: {diagnostics.runs.pendingDependencies ?? "—"}
+                  </div>
+                </div>
               </div>
+              {(diagnostics.runs.topFailureReasons?.length ?? 0) > 0 && (
+                <div className="mt-2">
+                  <h4 className="mb-1 font-semibold">{tr("Principais falhas")}</h4>
+                  <ul className="flex flex-wrap gap-2">
+                    {diagnostics.runs.topFailureReasons!.map((reason) => (
+                      <li key={reason.code} className="rounded border border-border/60 px-2 py-1">
+                        <code>{reason.code}</code> · {reason.count}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {(diagnostics.runs.activeRuns?.length ?? 0) > 0 && (
+                <div className="mt-2">
+                  <h4 className="mb-1 font-semibold">{tr("Execuções ativas")}</h4>
+                  <ul className="space-y-1">
+                    {diagnostics.runs.activeRuns!.map((run) => (
+                      <li key={run.id} className="rounded-lg border border-border/60 p-2">
+                        <div className="flex flex-wrap justify-between gap-2">
+                          <span className="font-medium">{run.stage}</span>
+                          <span className="text-muted-foreground">
+                            {run.status}
+                            {run.elapsedSeconds !== null ? ` · ${formatUptime(run.elapsedSeconds)}` : ""}
+                          </span>
+                        </div>
+                        <div className="text-muted-foreground">
+                          {tr("Tarefa")}: {run.issueId ?? "—"}
+                          {run.lastActivityAt ? ` · ${tr("última atividade")} ${new Date(run.lastActivityAt).toLocaleTimeString("pt-BR")}` : ""}
+                          {run.failureReason ? ` · ${tr("motivo")}: ${run.failureReason}` : ""}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </div>
           )}
 
