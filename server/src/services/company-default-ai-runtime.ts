@@ -1,4 +1,4 @@
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   agents,
@@ -27,6 +27,7 @@ import { DEFAULT_CLAUDE_LOCAL_MODEL } from "@paperclipai/adapter-claude-local";
  * someone configured by hand.
  */
 export const COMPANY_DEFAULT_AI_RUNTIME_MARKER_KEY = "companyDefaultAiRuntime";
+export const COMPANY_DEFAULT_AI_RUNTIME_DIAGNOSTIC_KEY = "companyDefaultAiRuntimeDiagnostic";
 
 const INHERITED_AUTH_ENV_KEYS = new Set<string>([
   ...Object.values(OPENCODE_PROVIDER_CREDENTIAL_ENV_KEYS).flat(),
@@ -81,6 +82,27 @@ export interface ResolvedCompanyDefaultAiRuntime {
   metadata: AiConnectionMetadata;
   routing?: AiProviderRouting;
 }
+
+export type CompanyDefaultAiRuntimeUnavailableCode =
+  | "connection_missing"
+  | "grant_missing"
+  | "grant_not_shared"
+  | "grant_inactive"
+  | "connection_disabled"
+  | "connection_unhealthy"
+  | "connection_incompatible"
+  | "connection_not_installed";
+
+export type CompanyDefaultAiRuntimeInspection =
+  | { status: "unconfigured" }
+  | {
+      status: "unavailable";
+      code: CompanyDefaultAiRuntimeUnavailableCode;
+      message: string;
+      connectionId?: string | null;
+      grantId?: string | null;
+    }
+  | { status: "active"; runtime: ResolvedCompanyDefaultAiRuntime };
 
 export interface CompanyDefaultAiRuntimeAgentInput {
   adapterType?: string | null;
@@ -276,64 +298,105 @@ export function applyCompanyDefaultAiRuntime(
     runnerProvider: asNonEmptyString(adapterConfig.provider),
     acpxAgent: asNonEmptyString(adapterConfig.acpxAgent),
   };
+  const nextMetadata: Record<string, unknown> = {
+    ...metadata,
+    [COMPANY_DEFAULT_AI_RUNTIME_MARKER_KEY]: marker,
+  };
+  delete nextMetadata[COMPANY_DEFAULT_AI_RUNTIME_DIAGNOSTIC_KEY];
   return {
     adapterType,
     adapterConfig: { ...adapterConfig, model },
     runtimeConfig: { ...runtimeConfig, aiConnection: binding },
-    metadata: { ...metadata, [COMPANY_DEFAULT_AI_RUNTIME_MARKER_KEY]: marker },
+    metadata: nextMetadata,
   };
 }
 
 /**
- * Resolve the company default AI runtime from the shared connection configured
- * in Settings → Connections → Fast response. Only an active organization-wide
- * grant on a healthy API-key connection installed for the whole company is
- * eligible, mirroring fast-response admission without user impersonation.
+ * Inspect the company default AI runtime configured in Settings → Connections
+ * → Fast response. Returns an explicit diagnostic when a configured default is
+ * no longer usable so inherited agents can explain why they are unavailable.
  */
-export async function resolveCompanyDefaultAiRuntime(
+export async function inspectCompanyDefaultAiRuntime(
   db: Db,
   companyId: string,
-): Promise<ResolvedCompanyDefaultAiRuntime | null> {
-  const rows = await db
-    .select({
-      fast: companyFastResponses,
-      connection: toolConnections,
-      grant: connectionGrants,
-    })
+): Promise<CompanyDefaultAiRuntimeInspection> {
+  const [fast] = await db
+    .select()
     .from(companyFastResponses)
-    .innerJoin(
-      toolConnections,
-      and(
-        eq(toolConnections.id, companyFastResponses.connectionId),
-        eq(toolConnections.companyId, companyFastResponses.companyId),
-      ),
-    )
-    .innerJoin(
-      connectionGrants,
-      and(
-        eq(connectionGrants.id, companyFastResponses.grantId),
-        eq(connectionGrants.companyId, companyFastResponses.companyId),
-        eq(connectionGrants.connectionId, toolConnections.id),
-      ),
-    )
-    .where(and(eq(companyFastResponses.companyId, companyId), eq(companyFastResponses.enabled, true)))
+    .where(eq(companyFastResponses.companyId, companyId))
     .limit(1);
-  const row = rows[0];
-  if (!row) return null;
-  const { fast, connection, grant } = row;
-  if (!fast.connectionId || !fast.grantId) return null;
+  if (!fast || !fast.enabled || !fast.connectionId || !fast.grantId) {
+    return { status: "unconfigured" };
+  }
   const model = asNonEmptyString(fast.model);
-  if (!model) return null;
-  if (connection.connectionPurpose !== "ai") return null;
-  if (grant.kind !== "organization") return null;
-  if (grant.status !== "active") return null;
-  if (!connection.enabled || connection.status !== "active" || connection.healthStatus !== "ok") return null;
+  if (!model) {
+    return {
+      status: "unavailable",
+      code: "connection_incompatible",
+      message: "A Resposta rápida da empresa está sem modelo configurado.",
+      connectionId: fast.connectionId,
+      grantId: fast.grantId,
+    };
+  }
+  const unavailable = (
+    code: CompanyDefaultAiRuntimeUnavailableCode,
+    message: string,
+  ): CompanyDefaultAiRuntimeInspection => ({
+    status: "unavailable",
+    code,
+    message,
+    connectionId: fast.connectionId,
+    grantId: fast.grantId,
+  });
+  const [connection] = await db
+    .select()
+    .from(toolConnections)
+    .where(and(eq(toolConnections.companyId, companyId), eq(toolConnections.id, fast.connectionId)))
+    .limit(1);
+  if (!connection) {
+    return unavailable("connection_missing", "A conexão de IA configurada não existe mais.");
+  }
+  const [grant] = await db
+    .select()
+    .from(connectionGrants)
+    .where(and(
+      eq(connectionGrants.companyId, companyId),
+      eq(connectionGrants.id, fast.grantId),
+      eq(connectionGrants.connectionId, connection.id),
+    ))
+    .limit(1);
+  if (!grant) {
+    return unavailable("grant_missing", "A autorização da conexão de IA não existe mais.");
+  }
+  if (connection.connectionPurpose !== "ai") {
+    return unavailable("connection_incompatible", "A conexão configurada não é uma conexão de IA.");
+  }
+  if (grant.kind !== "organization") {
+    return unavailable("grant_not_shared", "A conexão padrão precisa ser compartilhada com toda a empresa.");
+  }
+  if (grant.status !== "active") {
+    return unavailable("grant_inactive", "A autorização da conexão de IA foi revogada ou está inativa.");
+  }
+  if (!connection.enabled || connection.status !== "active") {
+    return unavailable("connection_disabled", "A conexão de IA está desabilitada ou inativa.");
+  }
+  if (connection.healthStatus !== "ok") {
+    return unavailable("connection_unhealthy", "A conexão de IA está expirada, desconectada ou precisa ser reconectada.");
+  }
   const parsedMetadata = aiConnectionMetadataSchema.safeParse(connection.config.ai);
-  if (!parsedMetadata.success) return null;
+  if (!parsedMetadata.success) {
+    return unavailable("connection_incompatible", "Os metadados da conexão de IA são inválidos.");
+  }
   const metadata = parsedMetadata.data;
-  if (metadata.method !== "api_key") return null;
-  if (metadata.routing?.kind === "plugin" || metadata.routing?.kind === "microsoft-foundry") return null;
-  if (fast.provider && metadata.provider !== fast.provider) return null;
+  if (metadata.method !== "api_key") {
+    return unavailable("connection_incompatible", "A conexão padrão precisa usar autenticação por API key.");
+  }
+  if (metadata.routing?.kind === "plugin" || metadata.routing?.kind === "microsoft-foundry") {
+    return unavailable("connection_incompatible", "Este tipo de conexão não pode ser herdado automaticamente.");
+  }
+  if (fast.provider && metadata.provider !== fast.provider) {
+    return unavailable("connection_incompatible", "O provedor da conexão não corresponde à configuração da Resposta rápida.");
+  }
   const [companyInstall] = await db
     .select({ id: toolConnectionInstalls.id })
     .from(toolConnectionInstalls)
@@ -346,16 +409,29 @@ export async function resolveCompanyDefaultAiRuntime(
       ),
     )
     .limit(1);
-  if (!companyInstall) return null;
+  if (!companyInstall) {
+    return unavailable("connection_not_installed", "A conexão de IA não está instalada para os agentes da empresa.");
+  }
   return {
-    companyId,
-    connectionId: connection.id,
-    grantId: grant.id,
-    connectionName: connection.name,
-    model,
-    metadata,
-    routing: metadata.routing,
+    status: "active",
+    runtime: {
+      companyId,
+      connectionId: connection.id,
+      grantId: grant.id,
+      connectionName: connection.name,
+      model,
+      metadata,
+      routing: metadata.routing,
+    },
   };
+}
+
+export async function resolveCompanyDefaultAiRuntime(
+  db: Db,
+  companyId: string,
+): Promise<ResolvedCompanyDefaultAiRuntime | null> {
+  const inspection = await inspectCompanyDefaultAiRuntime(db, companyId);
+  return inspection.status === "active" ? inspection.runtime : null;
 }
 
 function appliedMatchesCurrentAgent(
@@ -385,6 +461,7 @@ function appliedMatchesCurrentAgent(
   const currentMarker = parseMarker(agent.metadata);
   const nextMarker = parseMarker(applied.metadata);
   if (!currentMarker || !nextMarker) return false;
+  if (asRecord(agent.metadata)?.[COMPANY_DEFAULT_AI_RUNTIME_DIAGNOSTIC_KEY] !== undefined) return false;
   return (
     currentMarker.source === nextMarker.source
     && currentMarker.connectionId === nextMarker.connectionId
@@ -403,13 +480,106 @@ export interface ReconcileCompanyDefaultAiRuntimesResult {
   scanned: number;
   updated: number;
   skipped: number;
+  diagnosed: number;
   errors: number;
+}
+
+function diagnosticMatches(metadata: unknown, diagnostic: Record<string, unknown>): boolean {
+  const current = asRecord(asRecord(metadata)?.[COMPANY_DEFAULT_AI_RUNTIME_DIAGNOSTIC_KEY]);
+  return Boolean(
+    current
+    && current.state === diagnostic.state
+    && current.code === diagnostic.code
+    && current.message === diagnostic.message,
+  );
+}
+
+async function reconcileCompanyLocked(
+  tx: Db,
+  companyId: string,
+  inspection: CompanyDefaultAiRuntimeInspection,
+  result: ReconcileCompanyDefaultAiRuntimesResult,
+): Promise<void> {
+  const agentRows = await tx
+    .select({
+      id: agents.id,
+      adapterType: agents.adapterType,
+      adapterConfig: agents.adapterConfig,
+      runtimeConfig: agents.runtimeConfig,
+      metadata: agents.metadata,
+      lifecycleState: agents.lifecycleState,
+      lifecycleHolds: agents.lifecycleHolds,
+    })
+    .from(agents)
+    .where(and(eq(agents.companyId, companyId), ne(agents.status, "terminated")));
+  for (const agent of agentRows) {
+    result.scanned += 1;
+    if (
+      agent.lifecycleHolds?.includes("setup")
+      || agent.lifecycleState === "terminated"
+      || agent.lifecycleState === "rejected"
+      || agent.lifecycleState === "terminating"
+      || agent.lifecycleState === "cleaning_up"
+    ) {
+      continue;
+    }
+    if (inspection.status === "unavailable") {
+      const marker = parseMarker(agent.metadata);
+      if (!marker || marker.connectionId !== inspection.connectionId || marker.grantId !== inspection.grantId) {
+        continue;
+      }
+      const diagnostic = {
+        state: "unavailable",
+        code: inspection.code,
+        message: inspection.message,
+      };
+      if (diagnosticMatches(agent.metadata, diagnostic)) continue;
+      const metadata = asRecord(agent.metadata) ?? {};
+      await tx
+        .update(agents)
+        .set({
+          metadata: { ...metadata, [COMPANY_DEFAULT_AI_RUNTIME_DIAGNOSTIC_KEY]: diagnostic },
+          updatedAt: new Date(),
+        })
+        .where(and(eq(agents.id, agent.id), eq(agents.companyId, companyId)));
+      result.diagnosed += 1;
+      continue;
+    }
+    if (inspection.status !== "active") continue;
+    if (!shouldApplyCompanyDefaultAiRuntime(agent)) continue;
+    const applied = applyCompanyDefaultAiRuntime(agent, inspection.runtime);
+    if (!applied) {
+      result.skipped += 1;
+      continue;
+    }
+    const current = {
+      adapterType: agent.adapterType,
+      adapterConfig: asRecord(agent.adapterConfig) ?? {},
+      runtimeConfig: asRecord(agent.runtimeConfig) ?? {},
+      metadata: asRecord(agent.metadata),
+    };
+    if (appliedMatchesCurrentAgent(current, applied)) continue;
+    await tx
+      .update(agents)
+      .set({
+        adapterConfig: applied.adapterConfig,
+        runtimeConfig: applied.runtimeConfig,
+        metadata: applied.metadata,
+        harnessVerifiedDigest: null,
+        harnessVerifiedAt: null,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(agents.id, agent.id), eq(agents.companyId, companyId)));
+    result.updated += 1;
+  }
 }
 
 /**
  * Idempotently assign the company fast-response connection/model to every
  * unconfigured agent (and follow later default changes for agents that still
  * carry the inherited marker). Explicit harness/runtime choices are untouched.
+ * Reconciliation is serialized per company with a transaction-scoped advisory
+ * lock so startup, settings saves and concurrent requests cannot race.
  */
 export async function reconcileCompanyDefaultAiRuntimes(
   db: Db,
@@ -420,70 +590,21 @@ export async function reconcileCompanyDefaultAiRuntimes(
     scanned: 0,
     updated: 0,
     skipped: 0,
+    diagnosed: 0,
     errors: 0,
   };
   const fastRows = await db
     .select({ companyId: companyFastResponses.companyId })
     .from(companyFastResponses)
-    .where(
-      options.companyId
-        ? and(eq(companyFastResponses.enabled, true), eq(companyFastResponses.companyId, options.companyId))
-        : eq(companyFastResponses.enabled, true),
-    );
+    .where(options.companyId ? eq(companyFastResponses.companyId, options.companyId) : undefined);
   for (const { companyId } of fastRows) {
     result.companies += 1;
     try {
-      const resolved = await resolveCompanyDefaultAiRuntime(db, companyId);
-      if (!resolved) continue;
-      const agentRows = await db
-        .select({
-          id: agents.id,
-          adapterType: agents.adapterType,
-          adapterConfig: agents.adapterConfig,
-          runtimeConfig: agents.runtimeConfig,
-          metadata: agents.metadata,
-          lifecycleState: agents.lifecycleState,
-          lifecycleHolds: agents.lifecycleHolds,
-        })
-        .from(agents)
-        .where(and(eq(agents.companyId, companyId), ne(agents.status, "terminated")));
-      for (const agent of agentRows) {
-        result.scanned += 1;
-        if (
-          agent.lifecycleHolds?.includes("setup")
-          || agent.lifecycleState === "terminated"
-          || agent.lifecycleState === "rejected"
-          || agent.lifecycleState === "terminating"
-          || agent.lifecycleState === "cleaning_up"
-        ) {
-          continue;
-        }
-        if (!shouldApplyCompanyDefaultAiRuntime(agent)) continue;
-        const applied = applyCompanyDefaultAiRuntime(agent, resolved);
-        if (!applied) {
-          result.skipped += 1;
-          continue;
-        }
-        const current = {
-          adapterType: agent.adapterType,
-          adapterConfig: asRecord(agent.adapterConfig) ?? {},
-          runtimeConfig: asRecord(agent.runtimeConfig) ?? {},
-          metadata: asRecord(agent.metadata),
-        };
-        if (appliedMatchesCurrentAgent(current, applied)) continue;
-        await db
-          .update(agents)
-          .set({
-            adapterConfig: applied.adapterConfig,
-            runtimeConfig: applied.runtimeConfig,
-            metadata: applied.metadata,
-            harnessVerifiedDigest: null,
-            harnessVerifiedAt: null,
-            updatedAt: new Date(),
-          })
-          .where(and(eq(agents.id, agent.id), eq(agents.companyId, companyId)));
-        result.updated += 1;
-      }
+      await db.transaction(async (tx) => {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`squadia-company-default-ai:${companyId}`}))`);
+        const inspection = await inspectCompanyDefaultAiRuntime(tx as unknown as Db, companyId);
+        await reconcileCompanyLocked(tx as unknown as Db, companyId, inspection, result);
+      });
     } catch (error) {
       result.errors += 1;
       console.error(
