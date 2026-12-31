@@ -2,7 +2,8 @@ import { executive } from "./monitor.js";
 import {fetchPerformance} from "./media-plan.js";
 import { spawn } from "node:child_process";
 import type { Request, Response, Router } from "express";
-import { desc, eq } from "drizzle-orm";
+import { desc, eq, sql } from "drizzle-orm";
+import { accessSync, constants as fsConstants, statfsSync } from "node:fs";
 import { heartbeatRuns, type Db } from "@paperclipai/db";
 import { SquadiaError, asSquadiaError, requireHttpUrl, sendError } from "./errors.js";
 import {
@@ -61,6 +62,12 @@ import {
   updateSecret,
 } from "./storage.js";
 import type { IntegrationsConfig, ReportSnapshot } from "./types.js";
+import { listAgencyDeliverables, pendingDeliverablesReport } from "./deliverables.js";
+import { listAgencyProjectsRaw } from "./projects.js";
+import { listAgencyApprovals } from "./approvals.js";
+import { listAgencyMemory } from "./memory.js";
+import { listAgencyExperiments } from "./experiments.js";
+import { listAgencyOperations, operationPendingReport } from "./operations.js";
 
 function applyGoogleValues(
   target: { accessToken: string; refreshToken: string; tokenExpiresAt: number },
@@ -160,6 +167,182 @@ function formatBRL(value: number): string {
   return new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(
     Number(value || 0),
   );
+}
+
+function sqlRows(value: unknown): Array<Record<string, unknown>> {
+  if (Array.isArray(value)) return value as Array<Record<string, unknown>>;
+  const record = value as { rows?: unknown } | null;
+  return Array.isArray(record?.rows) ? (record!.rows as Array<Record<string, unknown>>) : [];
+}
+
+function numberOrZero(value: unknown): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+interface CreativeObservability {
+  jobs: {
+    total: number;
+    queued: number;
+    running: number;
+    succeeded: number;
+    failed: number;
+    cancelled: number;
+    timedOut: number;
+    failureRate: number | null;
+    avgDurationSeconds: number | null;
+  };
+  artifacts: { total: number; totalBytes: number; reviewStates: Record<string, number> };
+  costs: { providerUsageCents: number; productionRunCents: number; totalCents: number };
+  productionRuns: { total: number; succeeded: number; failed: number; running: number; avgDurationSeconds: number | null };
+  recentJobs: Array<{
+    id: string;
+    toolName: string;
+    kind: string;
+    status: string;
+    projectId: string | null;
+    durationSeconds: number | null;
+    createdAt: string | null;
+  }>;
+}
+
+async function summarizeCreativeObservability(db: Db, companyId: string): Promise<CreativeObservability | null> {
+  try {
+    const jobRows = sqlRows(await db.execute(sql`
+      select id, tool_name, kind, status, project_id, started_at, finished_at, created_at
+      from plugin_squadia_creative_55108a1ae6.creative_jobs
+      where company_id = ${companyId}::uuid
+      order by created_at desc
+      limit 200
+    `));
+    const artifactRows = sqlRows(await db.execute(sql`
+      select count(*)::int as total, coalesce(sum(byte_size), 0)::bigint as total_bytes
+      from plugin_squadia_creative_55108a1ae6.creative_artifacts
+      where company_id = ${companyId}::uuid
+    `));
+    const reviewRows = sqlRows(await db.execute(sql`
+      select review_state, count(*)::int as total
+      from plugin_squadia_creative_55108a1ae6.creative_artifacts
+      where company_id = ${companyId}::uuid
+      group by review_state
+    `));
+    const usageRows = sqlRows(await db.execute(sql`
+      select coalesce(sum(cost_cents), 0)::bigint as total
+      from plugin_squadia_creative_55108a1ae6.creative_provider_usage
+      where company_id = ${companyId}::uuid
+    `));
+    const productionRows = sqlRows(await db.execute(sql`
+      select status, cost_cents, started_at, finished_at
+      from plugin_squadia_creative_55108a1ae6.creative_production_runs
+      where company_id = ${companyId}::uuid
+      order by created_at desc
+      limit 200
+    `));
+    const jobs = {
+      total: jobRows.length,
+      queued: 0, running: 0, succeeded: 0, failed: 0, cancelled: 0, timedOut: 0,
+      failureRate: null as number | null,
+      avgDurationSeconds: null as number | null,
+    };
+    let durationSamples = 0;
+    let durationSeconds = 0;
+    const recentJobs: CreativeObservability["recentJobs"] = [];
+    for (const row of jobRows.slice(0, 20)) {
+      const started = row.started_at ? Date.parse(String(row.started_at)) : Number.NaN;
+      const finished = row.finished_at ? Date.parse(String(row.finished_at)) : Number.NaN;
+      recentJobs.push({
+        id: String(row.id),
+        toolName: String(row.tool_name ?? ""),
+        kind: String(row.kind ?? ""),
+        status: String(row.status ?? "unknown"),
+        projectId: row.project_id ? String(row.project_id) : null,
+        durationSeconds: Number.isFinite(started) && Number.isFinite(finished) && finished >= started ? Math.round((finished - started) / 1000) : null,
+        createdAt: row.created_at ? new Date(String(row.created_at)).toISOString() : null,
+      });
+    }
+    for (const row of jobRows) {
+      const status = String(row.status ?? "");
+      if (status === "queued") jobs.queued += 1;
+      else if (status === "running") jobs.running += 1;
+      else if (status === "succeeded") jobs.succeeded += 1;
+      else if (status === "failed") jobs.failed += 1;
+      else if (status === "cancelled") jobs.cancelled += 1;
+      else if (status === "timed_out") jobs.timedOut += 1;
+      const started = row.started_at ? Date.parse(String(row.started_at)) : Number.NaN;
+      const finished = row.finished_at ? Date.parse(String(row.finished_at)) : Number.NaN;
+      if (Number.isFinite(started) && Number.isFinite(finished) && finished >= started) {
+        durationSeconds += (finished - started) / 1000;
+        durationSamples += 1;
+      }
+    }
+    const terminal = jobs.succeeded + jobs.failed + jobs.cancelled + jobs.timedOut;
+    jobs.failureRate = terminal > 0 ? (jobs.failed + jobs.timedOut) / terminal : null;
+    jobs.avgDurationSeconds = durationSamples > 0 ? Math.round(durationSeconds / durationSamples) : null;
+    const artifact = artifactRows[0] ?? {};
+    const reviewStates: Record<string, number> = {};
+    for (const row of reviewRows) reviewStates[String(row.review_state ?? "unknown")] = numberOrZero(row.total);
+    const providerUsageCents = numberOrZero(usageRows[0]?.total);
+    let productionRunCents = 0;
+    let productionDuration = 0;
+    let productionSamples = 0;
+    const productionRuns = { total: productionRows.length, succeeded: 0, failed: 0, running: 0, avgDurationSeconds: null as number | null };
+    for (const row of productionRows) {
+      productionRunCents += numberOrZero(row.cost_cents);
+      const status = String(row.status ?? "");
+      if (status === "succeeded" || status === "completed") productionRuns.succeeded += 1;
+      else if (status === "failed" || status === "timed_out") productionRuns.failed += 1;
+      else if (status === "running" || status === "queued") productionRuns.running += 1;
+      const started = row.started_at ? Date.parse(String(row.started_at)) : Number.NaN;
+      const finished = row.finished_at ? Date.parse(String(row.finished_at)) : Number.NaN;
+      if (Number.isFinite(started) && Number.isFinite(finished) && finished >= started) {
+        productionDuration += (finished - started) / 1000;
+        productionSamples += 1;
+      }
+    }
+    productionRuns.avgDurationSeconds = productionSamples > 0 ? Math.round(productionDuration / productionSamples) : null;
+    return {
+      jobs,
+      artifacts: {
+        total: numberOrZero(artifact.total),
+        totalBytes: numberOrZero(artifact.total_bytes),
+        reviewStates,
+      },
+      costs: { providerUsageCents, productionRunCents, totalCents: providerUsageCents + productionRunCents },
+      productionRuns,
+      recentJobs,
+    };
+  } catch {
+    // Plugin schema may be absent on a fresh/host-only install.
+    return null;
+  }
+}
+
+function systemResources(dataDir: string) {
+  const memory = process.memoryUsage();
+  let diskFreeBytes: number | null = null;
+  let diskTotalBytes: number | null = null;
+  try {
+    const stats = statfsSync(dataDir);
+    diskFreeBytes = Number(stats.bavail) * Number(stats.bsize);
+    diskTotalBytes = Number(stats.blocks) * Number(stats.bsize);
+  } catch {
+    // Statfs is not available on every platform/filesystem.
+  }
+  let dataDirWritable = false;
+  try {
+    accessSync(dataDir, fsConstants.W_OK);
+    dataDirWritable = true;
+  } catch {
+    dataDirWritable = false;
+  }
+  return {
+    rssBytes: memory.rss,
+    heapUsedBytes: memory.heapUsed,
+    heapTotalBytes: memory.heapTotal,
+    diskFreeBytes,
+    diskTotalBytes,
+    dataDirWritable,
+  };
 }
 
 interface CompanyRunSummary {
@@ -334,9 +517,16 @@ export function registerCoreRoutes(
     try {
       const cfg = loadIntegrations();
       const companyId = currentSquadiaCompanyId();
-      const runs = options.db && companyId
-        ? await summarizeCompanyRuns(options.db, companyId)
-        : null;
+      const [runs, creative] = await Promise.all([
+        options.db && companyId ? summarizeCompanyRuns(options.db, companyId) : Promise.resolve(null),
+        options.db && companyId ? summarizeCreativeObservability(options.db, companyId) : Promise.resolve(null),
+      ]);
+      const deliverables = listAgencyDeliverables();
+      const pendingDeliverables = pendingDeliverablesReport();
+      const projects = listAgencyProjectsRaw();
+      const approvals = listAgencyApprovals();
+      const operations = listAgencyOperations();
+      const operationSummary = operationPendingReport();
       res.json({
         app: {
           version: process.env.SQUADIA_APP_VERSION?.trim() || "1.0.0",
@@ -350,11 +540,26 @@ export function registerCoreRoutes(
           envSyncEnabled: process.env.SQUADIA_SYNC_ENV === "1",
         },
         integrations: summarizeStatus(cfg),
+        resources: systemResources(resolveSquadiaDataDir()),
         counts: {
           leads: loadLeads().length,
           schedules: loadSchedules().length,
           reports: loadReports().length,
+          projects: projects.length,
+          activeProjects: projects.filter((project) => project.status === "active").length,
+          deliverables: deliverables.length,
+          pendingDeliverables: pendingDeliverables.total,
+          approvalsPending: approvals.filter((approval) => approval.status === "pending").length,
+          memoryEntries: listAgencyMemory().length,
+          experimentsRunning: listAgencyExperiments().filter((experiment) => experiment.status === "running").length,
+          operations: operations.length,
         },
+        operations: {
+          requested: operationSummary.pending.length,
+          unknown: operationSummary.unknown.length,
+          failed: operationSummary.failed.length,
+        },
+        creative,
         recentErrors: getRecentErrors(),
         recentAudit: readRecentAudit(15),
         runs,
@@ -418,10 +623,10 @@ export function registerCoreRoutes(
 
   router.patch("/leads/:id", (req: Request, res: Response) => {
     try {
-      const { status, saleCents, campaignId } = parseBody(leadStatusSchema, req.body);
-      const lead = updateLeadStatus(String(req.params.id), status, saleCents, campaignId);
+      const { status, saleCents, campaignId, refundedCents, canceled } = parseBody(leadStatusSchema, req.body);
+      const lead = updateLeadStatus(String(req.params.id), status, saleCents, campaignId, { refundedCents, canceled });
       if (!lead) throw new SquadiaError(404, "Lead não encontrado.");
-      appendAudit("lead.status", { id: lead.id, status, saleCents, campaignId });
+      appendAudit("lead.status", { id: lead.id, status, saleCents, campaignId, refundedCents, canceled });
       res.json({ lead });
     } catch (err) {
       sendError(res, err);

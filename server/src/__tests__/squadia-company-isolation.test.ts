@@ -267,6 +267,31 @@ describe("SquadIA request company scoping", () => {
       .set("x-squadia-company-id", COMPANY_A)
       .expect(200);
     expect(after.body.leads).toBe(1);
+
+    // New per-company published layout is found only for its owning company.
+    const nestedDir = path.join(creativeDir, "landing-published", COMPANY_B, "clinica-site");
+    fs.mkdirSync(nestedDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(nestedDir, "site.json"),
+      JSON.stringify({
+        schema: "squadia.landing.site.v1",
+        slug: "clinica-site",
+        companyId: COMPANY_B,
+        projectId: "proj-2",
+        name: "Clínica",
+      }),
+    );
+    await request(app)
+      .get("/api/squadia/creative/landing/sites/clinica-site/summary")
+      .set("x-squadia-token", "local-session-token")
+      .set("x-squadia-company-id", COMPANY_A)
+      .expect(404);
+    const nestedOk = await request(app)
+      .get("/api/squadia/creative/landing/sites/clinica-site/summary")
+      .set("x-squadia-token", "local-session-token")
+      .set("x-squadia-company-id", COMPANY_B)
+      .expect(200);
+    expect(nestedOk.body.site.companyId).toBe(COMPANY_B);
   });
 
   it("auto-selects the sole company for legacy single-company installs", async () => {

@@ -95,6 +95,17 @@ export const providerTestSchema = z.object({
   provider: z.string().min(1),
 });
 
+export const leadTouchpointSchema = z.object({
+  at: z.string().max(60).optional(),
+  channel: z.string().max(100).optional(),
+  campaignId: z.string().max(300).optional(),
+  adSetId: z.string().max(300).optional(),
+  adId: z.string().max(300).optional(),
+  creativeId: z.string().max(300).optional(),
+  variant: z.string().max(40).optional(),
+  page: z.string().max(300).optional(),
+});
+
 export const leadInputSchema = z
   .object({
     name: z.string().max(200).optional(),
@@ -109,8 +120,18 @@ export const leadInputSchema = z
         variant: z.string().max(40).optional(),
         channel: z.string().max(100).optional(),
         page: z.string().max(300).optional(),
+        projectId: z.string().max(120).optional(),
+        siteSlug: z.string().max(120).optional(),
+        utmSource: z.string().max(120).optional(),
+        utmMedium: z.string().max(120).optional(),
+        utmCampaign: z.string().max(200).optional(),
+        utmContent: z.string().max(200).optional(),
+        utmTerm: z.string().max(200).optional(),
+        gclid: z.string().max(200).optional(),
+        fbclid: z.string().max(200).optional(),
       })
       .optional(),
+    touchpoints: z.array(leadTouchpointSchema).max(30).optional(),
     source: z.string().max(100).optional(),
     message: z.string().max(2000).optional(),
   })
@@ -121,6 +142,8 @@ export const leadInputSchema = z
 export const leadStatusSchema = z.object({
   saleCents: z.number().int().positive().max(100000000000).optional(),
   campaignId: z.string().max(300).optional(),
+  refundedCents: z.number().int().min(0).max(100000000000).optional(),
+  canceled: z.boolean().optional(),
   status: z.enum(["novo", "em_atendimento", "qualificado", "ganho", "perdido"]),
 });
 
@@ -128,27 +151,39 @@ export const metaCampaignSchema = z.object({
   name: z.string().trim().min(1, "Informe um nome para a campanha.").max(200),
   objective: z.string().max(60).optional(),
   dailyBudgetBrl: z.number().nonnegative().optional(),
+  idempotencyKey: z.string().min(1).max(240).optional(),
+  projectId: z.string().max(120).optional(),
 });
 
 export const campaignStatusSchema = z.object({
   active: z.boolean(),
   approvedCents: z.number().int().positive().optional(),
+  approvalId: z.string().max(120).optional(),
+  idempotencyKey: z.string().min(1).max(240).optional(),
 });
 
 export const campaignBudgetSchema = z.object({
-  dailyBudgetBrl: z.number(),
+  dailyBudgetBrl: z.number().min(5, "O orçamento diário mínimo sugerido é R$ 5,00."),
   approvedCents: z.number().int().positive(),
+  approvalId: z.string().max(120).optional(),
+  idempotencyKey: z.string().min(1).max(240).optional(),
 });
 
+const publicImageUrl = z.string().min(1, "Informe uma URL pública http(s) válida para a imagem.").refine((value) => /^https?:\/\//i.test(value.trim()), "Informe uma URL pública http(s) válida para a imagem.");
+
 export const instagramPublishSchema = z.object({
-  imageUrl: z.string().min(1, "Informe uma URL pública válida para a imagem."),
+  imageUrl: publicImageUrl,
   caption: z.string().max(2200).optional(),
+  approvalId: z.string().max(120).optional(),
+  idempotencyKey: z.string().min(1).max(240).optional(),
 });
 
 export const instagramScheduleSchema = z.object({
-  imageUrl: z.string().min(1, "Informe uma URL pública válida para a imagem."),
+  imageUrl: publicImageUrl,
   caption: z.string().max(2200).optional(),
   scheduledAt: z.string().min(1, "Informe data e hora do agendamento."),
+  approvalId: z.string().max(120).optional(),
+  idempotencyKey: z.string().min(1).max(240).optional(),
 });
 
 export const whatsappSendSchema = z.object({
@@ -156,6 +191,8 @@ export const whatsappSendSchema = z.object({
   message: z.string().max(4096).optional(),
   templateName: z.string().nullable().optional(),
   languageCode: z.string().optional(),
+  approvalId: z.string().max(120).optional(),
+  idempotencyKey: z.string().min(1).max(240).optional(),
 });
 
 export const reportGenerateSchema = z.object({

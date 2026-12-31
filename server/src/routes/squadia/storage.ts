@@ -94,6 +94,43 @@ export function resolveSquadiaContextDir(): string {
   if (companyId) return path.join(companySquadiaDataDir(companyId), "context");
   return legacyContextDir();
 }
+/** Mirrors a context file for already-running agents only on single-company installs. */
+export function mirrorContextFileForSingleCompany(name: string, content: string): void {
+  const context = currentSquadiaCompanyContext();
+  if (!context?.singleCompany) return;
+  if (!/^[a-z0-9._-]+$/i.test(name)) return;
+  const legacyDir = legacyContextDir();
+  try {
+    fs.mkdirSync(legacyDir, { recursive: true });
+    writeFileAtomic(path.join(legacyDir, name), content, 0o600);
+  } catch {
+    // Mirror is best-effort; the company-scoped copy is authoritative.
+  }
+}
+
+/** Ensures every company has its own context directory with baseline files. */
+export function ensureCompanyContextDir(companyId: string): string {
+  const dir = path.join(companySquadiaDataDir(companyId), "context");
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
+/** Creates baseline context files for a company without copying another workspace. */
+export function initializeCompanyContextDir(companyId: string): void {
+  const dir = ensureCompanyContextDir(companyId);
+  const businessFile = path.join(dir, "business.md");
+  if (fs.existsSync(businessFile)) return;
+  const form = normalizeBusinessContext({});
+  const { businessMd, audienceMd, offersMd } = renderContextMarkdown(form);
+  const companyDir = companySquadiaDataDir(companyId);
+  fs.mkdirSync(companyDir, { recursive: true, mode: 0o700 });
+  const jsonFile = path.join(companyDir, CONTEXT_JSON_FILE);
+  if (!fs.existsSync(jsonFile)) {
+    writeFileAtomic(jsonFile, JSON.stringify(form, null, 2), 0o600);
+  }
+  writeFileAtomic(businessFile, businessMd, 0o600);
+  writeFileAtomic(path.join(dir, "audience.md"), audienceMd, 0o600);
+  writeFileAtomic(path.join(dir, "offers.md"), offersMd, 0o600);
+}
 
 function dataFile(name: string): string {
   return path.join(resolveSquadiaDataDir(), name);
@@ -816,7 +853,15 @@ export function saveLeads(leads: Lead[]): void {
 }
 
 export function createLead(
-  input: { attribution?: Lead["attribution"]; name?: string; phone?: string; email?: string; source?: string; message?: string },
+  input: {
+    attribution?: Lead["attribution"];
+    touchpoints?: Lead["touchpoints"];
+    name?: string;
+    phone?: string;
+    email?: string;
+    source?: string;
+    message?: string;
+  },
 ): Lead {
   const leads = loadLeads();
   const now = new Date().toISOString();
@@ -828,6 +873,7 @@ export function createLead(
     source: (input.source ?? "manual").trim() || "manual",
     message: (input.message ?? "").trim(),
     attribution: input.attribution,
+    ...(input.touchpoints && input.touchpoints.length > 0 ? { touchpoints: input.touchpoints } : {}),
     status: "novo",
     createdAt: now,
     updatedAt: now,
@@ -837,19 +883,53 @@ export function createLead(
   return lead;
 }
 
-export function updateLeadStatus(id: string, status: LeadStatus, saleCents?: number, campaignId?: string): Lead | null {
+export function updateLeadStatus(
+  id: string,
+  status: LeadStatus,
+  saleCents?: number,
+  campaignId?: string,
+  options: { refundedCents?: number; canceled?: boolean } = {},
+): Lead | null {
   const leads = loadLeads();
   const lead = leads.find((item) => item.id === id);
   if (!lead) return null;
   const now = new Date().toISOString();
   if (campaignId !== undefined && campaignId !== (lead.attribution?.campaignId ?? "")) {
-    lead.attribution = { channel: "manual", campaignId };
+    // Preserve remaining attribution fields (ad, creative, variant, UTMs) while
+    // recording that the campaign origin was set/corrected manually.
+    lead.attribution = { ...(lead.attribution ?? {}), channel: lead.attribution?.channel ?? "manual", campaignId };
   }
   if (status === "qualificado") lead.qualifiedAt ??= now;
   if (status === "ganho" && saleCents !== undefined) {
-    lead.sale = { cents: saleCents, at: lead.sale && !lead.sale.voidedAt ? lead.sale.at : now };
+    const existing = lead.sale && !lead.sale.voidedAt && !lead.sale.canceledAt ? lead.sale : null;
+    lead.sale = {
+      cents: saleCents,
+      at: existing ? existing.at : now,
+      ...(existing?.refundedCents ? { refundedCents: Math.min(existing.refundedCents, saleCents), refundedAt: existing.refundedAt } : {}),
+    };
+  }
+  if (lead.sale) {
+    if (options.refundedCents !== undefined) {
+      const clamped = Math.max(0, Math.min(lead.sale.cents, Math.round(options.refundedCents)));
+      if (clamped > 0) {
+        lead.sale.refundedCents = clamped;
+        lead.sale.refundedAt = now;
+      } else {
+        delete lead.sale.refundedCents;
+        delete lead.sale.refundedAt;
+      }
+    }
+    if (options.canceled === true) {
+      lead.sale.canceledAt = now;
+    } else if (options.canceled === false) {
+      delete lead.sale.canceledAt;
+    }
   }
   if (status !== "ganho" && lead.sale && !lead.sale.voidedAt) lead.sale.voidedAt = now;
+  if (status === "ganho" && lead.sale?.voidedAt) {
+    // Reopening a previously voided sale requires a fresh confirmation via saleCents.
+    if (saleCents === undefined) delete lead.sale.voidedAt;
+  }
   lead.status = status;
   lead.updatedAt = now;
   saveLeads(leads);
@@ -873,6 +953,7 @@ export function createSchedule(input: {
   imageUrl: string;
   caption: string;
   scheduledAt: string;
+  approvalId?: string | null;
 }): ScheduledPost {
   const list = loadSchedules();
   const post: ScheduledPost = {
@@ -885,6 +966,10 @@ export function createSchedule(input: {
     processedAt: null,
     resultId: null,
     error: null,
+    attempts: 0,
+    nextAttemptAt: null,
+    approvalId: input.approvalId ?? null,
+    operationId: null,
   };
   list.push(post);
   saveSchedules(list);
@@ -894,7 +979,7 @@ export function createSchedule(input: {
 export function cancelSchedule(id: string): ScheduledPost | null {
   const list = loadSchedules();
   const post = list.find((item) => item.id === id);
-  if (!post || post.status !== "pendente") return null;
+  if (!post || (post.status !== "pendente" && post.status !== "erro")) return null;
   post.status = "cancelado";
   post.processedAt = new Date().toISOString();
   saveSchedules(list);
