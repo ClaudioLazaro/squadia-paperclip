@@ -51,9 +51,16 @@ async function account() {
   return { cfg, base, zone: String(info.timezone_name || "") };
 }
 
-export async function fetchPerformance(preset: string) {
+export async function fetchPerformance(
+  preset: string,
+  options: { touchModel?: "first" | "last"; attributionWindowDays?: number } = {},
+) {
   if (!(META_DATE_PRESETS as readonly string[]).includes(preset))
     throw new SquadiaError(400, "Período inválido.");
+  const touchModel = options.touchModel === "first" ? "first" : "last";
+  const attributionWindowDays = options.attributionWindowDays && Number.isFinite(options.attributionWindowDays)
+    ? Math.max(1, Math.min(180, Math.trunc(options.attributionWindowDays)))
+    : undefined;
   const { cfg, base, zone } = await account();
   if (!zone) throw new SquadiaError(502, "Fuso da conta indisponível.");
   const url =
@@ -68,7 +75,7 @@ export async function fetchPerformance(preset: string) {
       paging?: { next?: string; cursors?: { after?: string } };
     }>(url + cursor, {}, cfg);
     rows.push(...page.data);
-    if (!page.paging?.next) return performance(rows, loadLeads(), zone);
+    if (!page.paging?.next) return performance(rows, loadLeads(), zone, { touchModel, attributionWindowDays });
     if (!page.paging.cursors?.after) break;
     cursor = "&after=" + encodeURIComponent(page.paging.cursors.after);
   }

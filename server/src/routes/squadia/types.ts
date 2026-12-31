@@ -111,18 +111,41 @@ export interface BusinessContextForm {
 
 export type LeadStatus = "novo" | "em_atendimento" | "qualificado" | "ganho" | "perdido";
 
+export interface LeadAttribution {
+  campaignId?: string;
+  adSetId?: string;
+  adId?: string;
+  creativeId?: string;
+  variant?: string;
+  channel?: string;
+  page?: string;
+  projectId?: string;
+  siteSlug?: string;
+  utmSource?: string;
+  utmMedium?: string;
+  utmCampaign?: string;
+  utmContent?: string;
+  utmTerm?: string;
+  gclid?: string;
+  fbclid?: string;
+}
+
+export interface LeadTouchpoint extends LeadAttribution {
+  at?: string;
+}
+
 export interface Lead {
-  attribution?: {
-    campaignId?: string;
-    adSetId?: string;
-    adId?: string;
-    creativeId?: string;
-    variant?: string;
-    channel?: string;
-    page?: string;
-  };
+  attribution?: LeadAttribution;
+  touchpoints?: LeadTouchpoint[];
   qualifiedAt?: string;
-  sale?: { cents: number; at: string; voidedAt?: string };
+  sale?: {
+    cents: number;
+    at: string;
+    voidedAt?: string;
+    canceledAt?: string;
+    refundedCents?: number;
+    refundedAt?: string;
+  };
   id: string;
   name: string;
   phone: string;
@@ -146,6 +169,10 @@ export interface ScheduledPost {
   processedAt: string | null;
   resultId: string | null;
   error: string | null;
+  attempts?: number;
+  nextAttemptAt?: string | null;
+  approvalId?: string | null;
+  operationId?: string | null;
 }
 
 export interface ReportSnapshot {

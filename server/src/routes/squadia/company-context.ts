@@ -4,6 +4,7 @@ import type { Db } from "@paperclipai/db";
 import { companies } from "@paperclipai/db";
 import { assertCompanyAccess } from "../authz.js";
 import {
+  initializeCompanyContextDir,
   migrateLegacySquadiaData,
   resolveSquadiaBaseDataDir,
   runWithSquadiaCompany,
@@ -85,7 +86,10 @@ export function squadiaCompanyContextMiddleware(db: Db) {
           companyId,
         });
       }
-      runWithSquadiaCompany(companyId, () => next(), { singleCompany });
+      runWithSquadiaCompany(companyId, () => {
+        initializeCompanyContextDir(companyId);
+        next();
+      }, { singleCompany });
     } catch (err) {
       next(err);
     }
