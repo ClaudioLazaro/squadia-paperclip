@@ -2421,6 +2421,49 @@ describe("PaperclipRunnerToolAuthority", () => {
       blockedBy: [expect.objectContaining({ id: prerequisiteId })],
     });
 
+    // Incremental updates preserve existing blockers and remove only what was named.
+    const dependentId = (dependent as { task: { id: string } }).task.id;
+    await authority.execute({
+      tool: "set_dependencies",
+      callId: "add-second-blocker",
+      arguments: {
+        idempotencyKey: "source-adds-second-blocker",
+        addBlockedByTaskIds: [dependentId],
+      },
+    });
+    await expect(
+      issueService(db).getRelationSummaries(issueId),
+    ).resolves.toMatchObject({
+      blockedBy: expect.arrayContaining([
+        expect.objectContaining({ id: prerequisiteId }),
+        expect.objectContaining({ id: dependentId }),
+      ]),
+    });
+    await authority.execute({
+      tool: "set_dependencies",
+      callId: "remove-second-blocker",
+      arguments: {
+        idempotencyKey: "source-removes-second-blocker",
+        removeBlockedByTaskIds: [dependentId],
+      },
+    });
+    await expect(
+      issueService(db).getRelationSummaries(issueId),
+    ).resolves.toMatchObject({
+      blockedBy: [expect.objectContaining({ id: prerequisiteId })],
+    });
+    await expect(
+      authority.execute({
+        tool: "set_dependencies",
+        callId: "invalid-mixed-dependency-update",
+        arguments: {
+          idempotencyKey: "source-mixed-invalid",
+          blockedByTaskIds: [prerequisiteId],
+          addBlockedByTaskIds: [dependentId],
+        },
+      }),
+    ).rejects.toThrow(/paperclip_runner_tool_input_invalid/);
+
     await issueService(db).update(prerequisiteId, {
       status: "done",
       actorAgentId: agentId,

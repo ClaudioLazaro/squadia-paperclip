@@ -441,13 +441,23 @@ class PaperclipRouteSemanticPort {
         return this.success(command, [`task:${taskId}`, `interaction:${String(response.body.id)}`]);
       }
       case "set_dependencies": {
-        const response = await this.patch(`/api/issues/${taskId}`, {
-          blockedByIssueIds: command.blockedByTaskIds,
-        });
+        let blockedByIssueIds = command.blockedByTaskIds;
+        if (blockedByIssueIds === undefined) {
+          const current = await this.get(`/api/issues/${taskId}`);
+          const existing = Array.isArray(current.body?.blockedBy)
+            ? current.body.blockedBy.map((relation: { id: string }) => relation.id)
+            : [];
+          const removeSet = new Set(command.removeBlockedByTaskIds ?? []);
+          blockedByIssueIds = [...new Set([
+            ...existing.filter((id: string) => !removeSet.has(id)),
+            ...(command.addBlockedByTaskIds ?? []),
+          ])];
+        }
+        const response = await this.patch(`/api/issues/${taskId}`, { blockedByIssueIds });
         if (!isSuccess(response.status)) return this.routeDenial(command, response.status, response.body);
         return this.success(command, [
           `task:${taskId}`,
-          ...command.blockedByTaskIds.map((id) => `blocker:${id}`),
+          ...blockedByIssueIds.map((id) => `blocker:${id}`),
         ]);
       }
       case "finish_task": {
@@ -514,6 +524,10 @@ class PaperclipRouteSemanticPort {
       stateRevision: this.#state.revision,
       error: { code, message, retryable },
     };
+  }
+
+  private get(path: string) {
+    return request(this.app).get(path).set("X-Paperclip-Run-Id", this.binding.runId);
   }
 
   private post(path: string, body: object) {

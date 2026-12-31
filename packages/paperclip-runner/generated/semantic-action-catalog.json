@@ -2006,13 +2006,23 @@
       "standard",
       "skill_test"
     ],
-    "description": "Replace the active task's first-class blocker set.",
+    "description": "Update the active task's first-class blockers. Prefer addBlockedByTaskIds/removeBlockedByTaskIds to preserve existing blockers; blockedByTaskIds replaces the full set only when explicitly intended. Do not combine replacement with add/remove.",
     "effect": "write",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "addBlockedByTaskIds": {
+          "description": "Blocker task identifiers to add while preserving existing blockers.",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 200,
+          "type": "array",
+          "uniqueItems": true
+        },
         "blockedByTaskIds": {
-          "description": "Replacement blocker task identifiers.",
+          "description": "Full replacement blocker task identifiers (only when intentionally replacing the whole set).",
           "items": {
             "minLength": 1,
             "type": "string"
@@ -2026,11 +2036,20 @@
           "maxLength": 240,
           "minLength": 1,
           "type": "string"
+        },
+        "removeBlockedByTaskIds": {
+          "description": "Blocker task identifiers to remove explicitly.",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 200,
+          "type": "array",
+          "uniqueItems": true
         }
       },
       "required": [
-        "idempotencyKey",
-        "blockedByTaskIds"
+        "idempotencyKey"
       ],
       "type": "object"
     },
