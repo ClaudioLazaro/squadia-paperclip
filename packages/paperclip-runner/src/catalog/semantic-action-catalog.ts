@@ -541,7 +541,7 @@ const descriptors: readonly PaperclipSemanticActionDescriptor[] = [
   descriptor({
     operationId: "set_dependencies",
     title: "Set task dependencies",
-    description: "Replace the active task's first-class blocker set.",
+    description: "Update the active task's first-class blockers. Prefer addBlockedByTaskIds/removeBlockedByTaskIds to preserve existing blockers; blockedByTaskIds replaces the full set only when explicitly intended. Do not combine replacement with add/remove.",
     placement: "optional",
     effect: "write",
     requiredClaims: ["dependencies:write"],
@@ -549,9 +549,11 @@ const descriptors: readonly PaperclipSemanticActionDescriptor[] = [
     inputSchema: object(
       {
         ...idempotency,
-        blockedByTaskIds: stringArray("Replacement blocker task identifiers."),
+        blockedByTaskIds: stringArray("Full replacement blocker task identifiers (only when intentionally replacing the whole set)."),
+        addBlockedByTaskIds: stringArray("Blocker task identifiers to add while preserving existing blockers."),
+        removeBlockedByTaskIds: stringArray("Blocker task identifiers to remove explicitly."),
       },
-      ["idempotencyKey", "blockedByTaskIds"],
+      ["idempotencyKey"],
     ),
     outputSchema: operationReceipt,
   }),

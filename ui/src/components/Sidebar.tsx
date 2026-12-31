@@ -123,11 +123,11 @@ function SquadiaAgencySidebar() {
   }> = [
     { to: "/squadia?tab=hoje", label: "Início", icon: Home, active: onAgency && agencyTab === "hoje" },
     { to: "/squadia?tab=agencia", label: "Minha agência", icon: Sparkles, active: onAgency && agencyTab === "agencia" },
-    { to: "/projects", label: "Projetos", icon: FolderOpen, active: on("/projects") },
+    { to: "/squadia?tab=projetos", label: "Projetos", icon: FolderOpen, active: onAgency && agencyTab === "projetos" },
     { to: "/squadia?tab=campanhas", label: "Campanhas", icon: Megaphone, active: onAgency && agencyTab === "campanhas" },
     { to: "/studio", label: "Materiais", icon: Palette, active: on("/studio") },
     { to: "/squadia?tab=whatsapp", label: "Clientes", icon: Users, active: onAgency && agencyTab === "whatsapp" },
-    { to: "/approvals", label: "Aprovações", icon: ShieldCheck, active: on("/approvals") },
+    { to: "/squadia?tab=aprovacoes", label: "Aprovações", icon: ShieldCheck, active: onAgency && agencyTab === "aprovacoes" },
     { to: "/squadia?tab=resultados", label: "Resultados", icon: BarChart3, active: onAgency && agencyTab === "resultados" },
     { to: "/squadia?tab=conexoes", label: "Configurações", icon: Settings, active: onAgency && agencyTab === "conexoes" },
   ];

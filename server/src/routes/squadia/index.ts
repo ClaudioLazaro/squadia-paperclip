@@ -2,6 +2,7 @@ import { Router, type NextFunction, type Request, type Response } from "express"
 import type { Db } from "@paperclipai/db";
 import { registerCoreRoutes } from "./routes-core.js";
 import { registerMarketingRoutes } from "./routes-marketing.js";
+import { registerAgencyRoutes } from "./routes-agency.js";
 import { registerOAuthRoutes, timingSafeEquals } from "./routes-oauth.js";
 import { registerStudioRoutes } from "./routes-studio.js";
 import { registerLandingPublicRoutes, registerLandingSummaryRoutes } from "./landing-public.js";
@@ -69,6 +70,7 @@ export function squadiaRoutes(db?: Db) {
   }
   registerLandingSummaryRoutes(router);
   registerCoreRoutes(router, { allowLegacyWebhook: !db, db });
+  registerAgencyRoutes(router);
   registerOAuthRoutes(router);
   registerMarketingRoutes(router);
   registerStudioRoutes(router, db);

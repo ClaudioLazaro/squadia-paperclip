@@ -242,8 +242,11 @@ async function ensureConnection(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
+        // Agents may only inspect Meta/WhatsApp/Instagram data through the
+        // connector. Every external effect (spend, publish, send) must go
+        // through the central SquadIA approvals API and its UI.
         enabledCatalogEntryIds: readIds,
-        askFirstCatalogEntryIds: askFirstIds,
+        askFirstCatalogEntryIds: [],
         access: "all_agents",
       }),
     },

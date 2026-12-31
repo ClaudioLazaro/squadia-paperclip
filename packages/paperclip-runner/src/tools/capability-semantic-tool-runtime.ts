@@ -1592,7 +1592,7 @@ function commandForOperation(
     case "reassign_task":
       return { kind: "reassign_task", targetTaskId: requireString(input.taskId), assigneeActorId: requireString(input.assigneeActorId), expectedAssigneeActorId: input.expectedAssigneeActorId === null ? null : requireString(input.expectedAssigneeActorId), expectedStatusVersion: Number(input.expectedStatusVersion), reason: requireString(input.reason) };
     case "set_dependencies":
-      return { kind: "set_dependencies", blockedByTaskIds: optionalStringArray(input.blockedByTaskIds) ?? [] };
+      return { kind: "set_dependencies", blockedByTaskIds: optionalStringArray(input.blockedByTaskIds), addBlockedByTaskIds: optionalStringArray(input.addBlockedByTaskIds), removeBlockedByTaskIds: optionalStringArray(input.removeBlockedByTaskIds) };
     case "request_approval":
       return { kind: "request_approval", approvalType: requireString(input.approvalType), payload: input.payload ?? {} };
     case "decide_approval":

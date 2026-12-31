@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { appendFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { copyFileSync, existsSync, mkdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -78,12 +78,56 @@ function asString(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-function publishedDir(slug: string): string {
+function publishedDir(slug: string, companyId?: string | null): string {
   if (!SLUG_RE.test(slug)) throw new SquadiaError(400, "Identificador de site inválido.");
   const base = path.join(resolveCreativeDataDir(), "landing-published");
-  const dir = path.resolve(base, slug);
+  const root = companyId
+    ? path.join(base, /^[0-9a-f-]{8,64}$/i.test(companyId) ? companyId : "_unassigned")
+    : base;
+  const dir = path.resolve(root, slug);
   if (!dir.startsWith(path.resolve(base) + path.sep)) throw new SquadiaError(400, "Identificador de site inválido.");
   return dir;
+}
+
+async function readSiteMetaFromDir(dir: string): Promise<SiteMeta | null> {
+  const raw = await readFile(path.join(dir, "site.json"), "utf8").catch(() => null);
+  if (!raw) return null;
+  try {
+    const parsed = asRecord(JSON.parse(raw));
+    if (parsed.schema !== "squadia.landing.site.v1") return null;
+    return parsed as unknown as SiteMeta;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Finds a published site in the new per-company layout first and falls back to
+ * the legacy instance-wide slug directory, verifying that a nested directory
+ * matches the company declared in its metadata.
+ */
+async function findPublishedSite(slug: string): Promise<{ dir: string; meta: SiteMeta } | null> {
+  if (!SLUG_RE.test(slug)) throw new SquadiaError(400, "Identificador de site inválido.");
+  const base = path.join(resolveCreativeDataDir(), "landing-published");
+  const candidates: Array<{ dir: string; companyId: string | null }> = [];
+  try {
+    for (const entry of await readdir(base, { withFileTypes: true })) {
+      if (entry.isDirectory() && /^[0-9a-f-]{8,64}$/i.test(entry.name)) {
+        candidates.push({ dir: path.join(base, entry.name, slug), companyId: entry.name });
+      }
+    }
+  } catch {
+    // Legacy directory may not exist yet.
+  }
+  candidates.push({ dir: path.join(base, slug), companyId: null });
+  for (const candidate of candidates) {
+    const meta = await readSiteMetaFromDir(candidate.dir);
+    if (!meta) continue;
+    if (candidate.companyId && meta.companyId !== candidate.companyId) continue;
+    if (!SLUG_RE.test(meta.slug)) continue;
+    return { dir: candidate.dir, meta };
+  }
+  return null;
 }
 
 function contentTypeForStatic(rel: string): string | null {
@@ -160,16 +204,7 @@ interface SiteMeta {
 }
 
 async function loadSiteMeta(slug: string): Promise<SiteMeta | null> {
-  const dir = publishedDir(slug);
-  const raw = await readFile(path.join(dir, "site.json"), "utf8").catch(() => null);
-  if (!raw) return null;
-  try {
-    const parsed = asRecord(JSON.parse(raw));
-    if (parsed.schema !== "squadia.landing.site.v1") return null;
-    return parsed as unknown as SiteMeta;
-  } catch {
-    return null;
-  }
+  return (await findPublishedSite(slug))?.meta ?? null;
 }
 
 function safeCompanySegment(companyId: string): string {
@@ -422,7 +457,17 @@ async function handleLead(req: Request, res: Response, db?: Db): Promise<void> {
           phone,
           attribution: {
             channel: utm.utm_source, page: slug, campaignId: utm.utm_campaign,
-            adSetId: utm.utm_term, adId: utm.utm_content, variant: variant ?? undefined,
+            adSetId: utm.utm_term, adId: utm.utm_content, creativeId: utm.utm_content,
+            variant: variant ?? undefined,
+            projectId: meta.projectId,
+            siteSlug: slug,
+            utmSource: utm.utm_source,
+            utmMedium: utm.utm_medium,
+            utmCampaign: utm.utm_campaign,
+            utmContent: utm.utm_content,
+            utmTerm: utm.utm_term,
+            gclid: utm.gclid,
+            fbclid: utm.fbclid,
           },
           source: `landing:${slug}`,
           message: summaryParts.join(" · ").slice(0, 1000),
@@ -614,9 +659,9 @@ export function registerLandingPublicRoutes(router: Router, db?: Db): void {
       if (rel.includes("..") || rel.includes("\0") || rel.includes("\\")) throw new SquadiaError(400, "Caminho inválido.");
       const contentType = contentTypeForStatic(rel);
       if (!contentType) throw new SquadiaError(404, "Arquivo não encontrado no site publicado.");
-      const dir = publishedDir(slug);
-      const meta = await loadSiteMeta(slug);
-      if (!meta) throw new SquadiaError(404, "Site publicado não encontrado.");
+      const published = await findPublishedSite(slug);
+      if (!published) throw new SquadiaError(404, "Site publicado não encontrado.");
+      const dir = published.dir;
       const filePath = path.resolve(dir, rel);
       if (!filePath.startsWith(dir + path.sep)) throw new SquadiaError(400, "Caminho inválido.");
       const info = await stat(filePath).catch(() => null);

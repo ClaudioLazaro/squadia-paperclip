@@ -27,7 +27,7 @@ export const setDependenciesAction = {
   },
   "documentation": {
     "title": "Set task dependencies",
-    "description": "Replace the active task's first-class blocker set.",
+    "description": "Update the active task's first-class blocker set. Prefer addBlockedByTaskIds/removeBlockedByTaskIds to preserve existing blockers; blockedByTaskIds replaces the full set.",
     "note": null
   },
   "examples": {
@@ -72,7 +72,7 @@ export const setDependenciesAction = {
       "operationId": "set_dependencies",
       "version": 1,
       "title": "Set task dependencies",
-      "description": "Replace the active task's first-class blocker set.",
+      "description": "Update the active task's first-class blocker set. Prefer addBlockedByTaskIds/removeBlockedByTaskIds to preserve existing blockers; blockedByTaskIds replaces the full set.",
       "exposure": "optional",
       "requiredClaims": [
         "dependencies:write"
@@ -92,7 +92,27 @@ export const setDependenciesAction = {
           },
           "blockedByTaskIds": {
             "type": "array",
-            "description": "Replacement blocker task ids.",
+            "description": "Full replacement blocker task ids; only when intentionally replacing the whole set.",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "maxItems": 200,
+            "uniqueItems": true
+          },
+          "addBlockedByTaskIds": {
+            "type": "array",
+            "description": "Blocker task ids to add while preserving existing blockers.",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "maxItems": 200,
+            "uniqueItems": true
+          },
+          "removeBlockedByTaskIds": {
+            "type": "array",
+            "description": "Blocker task ids to remove explicitly.",
             "items": {
               "type": "string",
               "minLength": 1
@@ -102,8 +122,7 @@ export const setDependenciesAction = {
           }
         },
         "required": [
-          "idempotencyKey",
-          "blockedByTaskIds"
+          "idempotencyKey"
         ],
         "additionalProperties": false
       },

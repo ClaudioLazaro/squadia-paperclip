@@ -238,10 +238,30 @@ export interface Ga4Summary {
 
 export type LeadStatus = "novo" | "em_atendimento" | "qualificado" | "ganho" | "perdido";
 
+export interface LeadAttribution {
+  campaignId?: string;
+  adSetId?: string;
+  adId?: string;
+  creativeId?: string;
+  variant?: string;
+  channel?: string;
+  page?: string;
+  projectId?: string;
+  siteSlug?: string;
+  utmSource?: string;
+  utmMedium?: string;
+  utmCampaign?: string;
+  utmContent?: string;
+  utmTerm?: string;
+  gclid?: string;
+  fbclid?: string;
+}
+
 export interface Lead {
-  attribution?: { campaignId?: string; adSetId?: string; adId?: string; creativeId?: string; variant?: string; channel?: string; page?: string };
+  attribution?: LeadAttribution;
+  touchpoints?: Array<LeadAttribution & { at?: string }>;
   qualifiedAt?: string;
-  sale?: { cents: number; at: string; voidedAt?: string };
+  sale?: { cents: number; at: string; voidedAt?: string; canceledAt?: string; refundedCents?: number; refundedAt?: string };
   id: string;
   name: string;
   phone: string;
@@ -265,6 +285,10 @@ export interface ScheduledPost {
   processedAt: string | null;
   resultId: string | null;
   error: string | null;
+  attempts?: number;
+  nextAttemptAt?: string | null;
+  approvalId?: string | null;
+  operationId?: string | null;
 }
 
 export interface ReportSnapshot {
@@ -302,7 +326,53 @@ export interface SquadiaDiagnostics {
     envSyncEnabled: boolean;
   };
   integrations: SquadiaIntegrationsStatus;
-  counts: { leads: number; schedules: number; reports: number };
+  resources?: {
+    rssBytes: number;
+    heapUsedBytes: number;
+    heapTotalBytes: number;
+    diskFreeBytes: number | null;
+    diskTotalBytes: number | null;
+    dataDirWritable: boolean;
+  };
+  counts: {
+    leads: number;
+    schedules: number;
+    reports: number;
+    projects?: number;
+    activeProjects?: number;
+    deliverables?: number;
+    pendingDeliverables?: number;
+    approvalsPending?: number;
+    memoryEntries?: number;
+    experimentsRunning?: number;
+    operations?: number;
+  };
+  operations?: { requested: number; unknown: number; failed: number };
+  creative?: {
+    jobs: {
+      total: number;
+      queued: number;
+      running: number;
+      succeeded: number;
+      failed: number;
+      cancelled: number;
+      timedOut: number;
+      failureRate: number | null;
+      avgDurationSeconds: number | null;
+    };
+    artifacts: { total: number; totalBytes: number; reviewStates: Record<string, number> };
+    costs: { providerUsageCents: number; productionRunCents: number; totalCents: number };
+    productionRuns: { total: number; succeeded: number; failed: number; running: number; avgDurationSeconds: number | null };
+    recentJobs: Array<{
+      id: string;
+      toolName: string;
+      kind: string;
+      status: string;
+      projectId: string | null;
+      durationSeconds: number | null;
+      createdAt: string | null;
+    }>;
+  } | null;
   recentErrors: RecentError[];
   recentAudit: AuditEntry[];
   runs?: {
@@ -335,6 +405,261 @@ export function buildLeadWebhookUrl(key: string): string {
   return `${origin}/api/squadia/webhooks/lead?key=${encodeURIComponent(key)}`;
 }
 
+export type AgencyObjectiveKey =
+  | "sales" | "leads" | "appointments" | "awareness" | "retention"
+  | "promotion" | "launch" | "traffic" | "authority" | "recurring_revenue";
+
+export interface AgencyObjective {
+  key: AgencyObjectiveKey;
+  label: string;
+  guidance: string;
+}
+
+export interface AgencyProject {
+  id: string;
+  companyId: string | null;
+  name: string;
+  objective: AgencyObjectiveKey;
+  context: { offer: string; audience: string; location: string; promise?: string };
+  investmentCents: number;
+  days: number;
+  startDate: string | null;
+  deadline: string | null;
+  ownerAgentKey: string;
+  status: "draft" | "awaiting_approval" | "planned" | "active" | "paused" | "in_review" | "completed" | "cancelled";
+  issueId: string | null;
+  issueIdentifier: string | null;
+  campaignName: string | null;
+  campaignId: string | null;
+  planSummary: string;
+  timeline: Array<{ id: string; at: string; type: string; title: string; detail?: string; actor?: string }>;
+  createdAt: string;
+  updatedAt: string;
+  version: number;
+  progress?: {
+    total: number;
+    approved: number;
+    inProduction: number;
+    pendingApproval: number;
+    blocked: number;
+    percent: number;
+  };
+  nextAction?: { key: string; label: string } | null;
+}
+
+export type DeliverableType =
+  | "briefing" | "research" | "strategy" | "copy" | "visual_direction"
+  | "creative" | "video" | "landing" | "media_plan" | "tracking" | "report" | "recommendation";
+
+export interface AgencyDeliverable {
+  id: string;
+  companyId: string | null;
+  projectId: string | null;
+  title: string;
+  type: DeliverableType;
+  version: number;
+  status: "draft" | "in_production" | "blocked" | "in_review" | "changes_requested" | "approved" | "rejected" | "superseded";
+  producerAgentKey: string | null;
+  producerAgentId: string | null;
+  brief: string;
+  content: {
+    summary: string;
+    body: string;
+    artifactIds: string[];
+    urls: string[];
+    fields: Record<string, unknown>;
+  };
+  contract: Record<string, unknown>;
+  dependsOn: string[];
+  acceptanceCriteria: string[];
+  evidence: Record<string, unknown>;
+  validation: {
+    status: "pending" | "passed" | "failed";
+    checkedAt: string | null;
+    checks: Array<{ id: string; label: string; passed: boolean; detail?: string }>;
+    notes: string | null;
+  };
+  qa: { attempts: number; maxAttempts: number; costCents: number; maxCostCents: number; lastFailureReason: string | null };
+  statusHistory: Array<{ at: string; from: string | null; to: string; actor: string; reason?: string }>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PendingDeliverableReport {
+  projectId: string | null;
+  generatedAt: string;
+  total: number;
+  pending: Array<{
+    id: string;
+    title: string;
+    type: DeliverableType;
+    status: string;
+    reason: string;
+    failedChecks: string[];
+    pendingDependencies: string[];
+    attempts: number;
+    maxAttempts: number;
+  }>;
+}
+
+export type AgencyApprovalType =
+  | "strategy" | "budget" | "creative" | "video" | "landing" | "publication"
+  | "campaign_activation" | "spend_change" | "automation" | "deliverable";
+
+export interface AgencyApproval {
+  id: string;
+  companyId: string | null;
+  type: AgencyApprovalType;
+  title: string;
+  objective: string;
+  ownerAgentId: string | null;
+  ownerAgentKey: string | null;
+  resourceType: string;
+  resourceId: string;
+  version: number;
+  status: "pending" | "approved" | "rejected" | "changes_requested" | "invalidated" | "expired" | "cancelled";
+  impact: string;
+  costCents: number | null;
+  currency: string;
+  deadline: string | null;
+  preview: Record<string, unknown>;
+  conditions: Record<string, unknown>;
+  fingerprint: string;
+  comments: Array<{ id: string; author: string; body: string; createdAt: string }>;
+  decisions: Array<{ at: string; decision: string; note: string | null; actor: string }>;
+  consumedAt: string | null;
+  consumedBy: string | null;
+  invalidatedAt: string | null;
+  invalidationReason: string | null;
+  expiresAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AgencyMemoryEntry {
+  id: string;
+  companyId: string | null;
+  kind: string;
+  title: string;
+  content: string;
+  source: string;
+  tags: string[];
+  artifactRefs: string[];
+  status: "active" | "archived";
+  version: number;
+  history: Array<{ version: number; title: string; content: string; tags: string[]; kind: string; at: string; action: string; actor: string }>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AgencyExperiment {
+  id: string;
+  companyId: string | null;
+  name: string;
+  hypothesis: string;
+  projectId: string | null;
+  page: string | null;
+  primaryMetric: "sale_rate" | "qualified_rate" | "revenue_per_contact";
+  variants: Array<{ key: string; label: string; isControl: boolean; weightPercent: number }>;
+  successCriteria: {
+    minimumSamplePerVariant: number;
+    minimumDays: number;
+    maximumDays: number;
+    confidenceThreshold: number;
+    minimumRelativeLift: number;
+  };
+  status: "draft" | "running" | "stopped" | "completed";
+  startAt: string | null;
+  endAt: string | null;
+  stopReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AgencyExperimentEvaluation {
+  experimentId: string;
+  evaluatedAt: string;
+  status: AgencyExperiment["status"];
+  elapsedDays: number;
+  minimumSampleReached: boolean;
+  minimumDaysReached: boolean;
+  variants: Array<{
+    key: string;
+    label: string;
+    isControl: boolean;
+    weightPercent: number;
+    contacts: number;
+    qualified: number;
+    sales: number;
+    revenueCents: number;
+    metricValue: number | null;
+    liftVsControl: number | null;
+    confidenceVsControl: number | null;
+    pValueVsControl: number | null;
+    isWinner: boolean;
+  }>;
+  decision: "not_started" | "collecting" | "winner" | "no_difference" | "inconclusive" | "invalid";
+  winnerKey: string | null;
+  recommendation: { action: string; reason: string; evidence: string[]; risk: string; confidence: number | null };
+}
+
+export interface AgencyOverview {
+  generatedAt: string;
+  projects: {
+    total: number;
+    active: number;
+    awaitingApproval: number;
+    paused: number;
+    inReview: number;
+    recent: Array<{ id: string; name: string; objective: string; status: string; progress: { percent: number; total: number; approved: number; blocked: number }; nextAction: { key: string; label: string } | null; updatedAt: string }>;
+  };
+  approvals: { pending: number; changesRequested: number; approved: number; recentPending: AgencyApproval[] };
+  deliverables: { pending: number; blocked: number; failed: number; items: PendingDeliverableReport["pending"] };
+  operations: { requested: number; unknown: number; failed: number };
+  memory: { total: number };
+}
+
+export interface AgencyOperation {
+  id: string;
+  action: string;
+  provider: string;
+  resourceType: string;
+  resourceId: string | null;
+  state: "requested" | "confirmed" | "failed" | "unknown" | "reconciled";
+  requestSummary: Record<string, unknown>;
+  response: unknown;
+  error: string | null;
+  attempts: number;
+  createdAt: string;
+  updatedAt: string;
+  confirmedAt: string | null;
+  reconciledAt: string | null;
+}
+
+async function createAndApproveAgencyApproval(input: {
+  type: AgencyApprovalType;
+  title: string;
+  objective?: string;
+  resourceType: string;
+  resourceId: string;
+  impact?: string;
+  costCents?: number | null;
+  conditions: Record<string, unknown>;
+  preview?: Record<string, unknown>;
+  ownerAgentKey?: string | null;
+}): Promise<string> {
+  const created = await squadiaRequest<{ approval: AgencyApproval }>("POST", "/agency/approvals", input);
+  const approved = await squadiaRequest<{ approval: AgencyApproval }>(
+    "POST",
+    `/agency/approvals/${encodeURIComponent(created.approval.id)}/decide`,
+    { decision: "approve", note: "Confirmado explicitamente na interface." },
+  );
+  if (approved.approval.status !== "approved") {
+    throw new Error("Não foi possível registrar a aprovação para esta operação.");
+  }
+  return approved.approval.id;
+}
+
 export const squadiaApi = {
   getState: () => squadiaRequest<SquadiaState>("GET", "/state"),
   saveContext: (form: Partial<SquadiaBusinessContext>) =>
@@ -360,37 +685,202 @@ export const squadiaApi = {
       "/meta/campaigns",
       payload,
     ),
-  toggleMetaCampaign: (id: string, active: boolean, approvedCents?: number) =>
-    squadiaRequest<{ status: string }>("POST", `/meta/campaigns/${encodeURIComponent(id)}/status`, {
-      active, approvedCents,
-    }),
-  updateMetaBudget: (id: string, dailyBudgetBrl: number) =>
-    squadiaRequest<{ ok: boolean; dailyBudgetCents: number }>(
+  getAgencyOverview: () => squadiaRequest<AgencyOverview>("GET", "/agency/overview"),
+  getCapabilities: () => squadiaRequest<Record<string, unknown>>("GET", "/system/capabilities"),
+  listProjects: () => squadiaRequest<{ projects: AgencyProject[]; objectives: AgencyObjective[] }>("GET", "/agency/projects"),
+  getProject: (id: string) =>
+    squadiaRequest<{ project: AgencyProject; deliverables: AgencyDeliverable[]; approvals: AgencyApproval[]; experiments: AgencyExperiment[] }>("GET", `/agency/projects/${encodeURIComponent(id)}`),
+  createProject: (payload: Record<string, unknown>) =>
+    squadiaRequest<{ project: AgencyProject }>("POST", "/agency/projects", payload),
+  patchProject: (id: string, payload: Record<string, unknown>) =>
+    squadiaRequest<{ project: AgencyProject }>("PATCH", `/agency/projects/${encodeURIComponent(id)}`, payload),
+  transitionProject: (id: string, action: string, note?: string) =>
+    squadiaRequest<{ project: AgencyProject }>("POST", `/agency/projects/${encodeURIComponent(id)}/transition`, { action, note }),
+  duplicateProject: (id: string) =>
+    squadiaRequest<{ project: AgencyProject }>("POST", `/agency/projects/${encodeURIComponent(id)}/duplicate`, {}),
+  listDeliverables: (params: { projectId?: string; type?: string; status?: string } = {}) => {
+    const search = new URLSearchParams();
+    if (params.projectId) search.set("projectId", params.projectId);
+    if (params.type) search.set("type", params.type);
+    if (params.status) search.set("status", params.status);
+    return squadiaRequest<{ deliverables: AgencyDeliverable[] }>("GET", `/agency/deliverables${search.toString() ? `?${search}` : ""}`);
+  },
+  createDeliverable: (payload: Record<string, unknown>) =>
+    squadiaRequest<{ deliverable: AgencyDeliverable }>("POST", "/agency/deliverables", payload),
+  patchDeliverable: (id: string, payload: Record<string, unknown>) =>
+    squadiaRequest<{ deliverable: AgencyDeliverable }>("PATCH", `/agency/deliverables/${encodeURIComponent(id)}`, payload),
+  validateDeliverable: (id: string, notes?: string) =>
+    squadiaRequest<{ deliverable: AgencyDeliverable }>("POST", `/agency/deliverables/${encodeURIComponent(id)}/validate`, { notes }),
+  submitDeliverable: (id: string) =>
+    squadiaRequest<{ deliverable: AgencyDeliverable }>("POST", `/agency/deliverables/${encodeURIComponent(id)}/submit`, {}),
+  approveDeliverable: (id: string) =>
+    squadiaRequest<{ deliverable: AgencyDeliverable; unblocked: AgencyDeliverable[] }>("POST", `/agency/deliverables/${encodeURIComponent(id)}/approve`, {}),
+  requestDeliverableChanges: (id: string, reason: string) =>
+    squadiaRequest<{ deliverable: AgencyDeliverable; impactedDependents: string[] }>("POST", `/agency/deliverables/${encodeURIComponent(id)}/request-changes`, { reason }),
+  getPendingDeliverables: (projectId?: string) =>
+    squadiaRequest<PendingDeliverableReport>("GET", `/agency/deliverables/pending-report${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ""}`),
+  listApprovals: (params: { status?: string; resourceType?: string; resourceId?: string } = {}) => {
+    const search = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) if (value) search.set(key, value);
+    return squadiaRequest<{ approvals: AgencyApproval[] }>("GET", `/agency/approvals${search.toString() ? `?${search}` : ""}`);
+  },
+  createApproval: (payload: Record<string, unknown>) =>
+    squadiaRequest<{ approval: AgencyApproval }>("POST", "/agency/approvals", payload),
+  decideApproval: (id: string, decision: "approve" | "reject" | "request_changes" | "cancel", note?: string) =>
+    squadiaRequest<{ approval: AgencyApproval }>("POST", `/agency/approvals/${encodeURIComponent(id)}/decide`, { decision, note }),
+  invalidateApproval: (id: string, reason?: string) =>
+    squadiaRequest<{ approval: AgencyApproval; invalidated: number }>("POST", `/agency/approvals/${encodeURIComponent(id)}/invalidate`, { reason }),
+  commentApproval: (id: string, body: string) =>
+    squadiaRequest<{ approval: AgencyApproval }>("POST", `/agency/approvals/${encodeURIComponent(id)}/comments`, { body }),
+  compareApprovals: (left: string, right: string) =>
+    squadiaRequest<{ left: AgencyApproval; right: AgencyApproval; differences: Array<{ field: string; left: unknown; right: unknown }> }>("GET", `/agency/approvals/compare?left=${encodeURIComponent(left)}&right=${encodeURIComponent(right)}`),
+  listMemory: (params: { kind?: string; q?: string; includeArchived?: boolean } = {}) => {
+    const search = new URLSearchParams();
+    if (params.kind) search.set("kind", params.kind);
+    if (params.q) search.set("q", params.q);
+    if (params.includeArchived) search.set("includeArchived", "true");
+    return squadiaRequest<{ entries: AgencyMemoryEntry[]; kinds: string[] }>("GET", `/agency/memory${search.toString() ? `?${search}` : ""}`);
+  },
+  createMemory: (payload: Record<string, unknown>) =>
+    squadiaRequest<{ entry: AgencyMemoryEntry }>("POST", "/agency/memory", payload),
+  updateMemory: (id: string, payload: Record<string, unknown>) =>
+    squadiaRequest<{ entry: AgencyMemoryEntry }>("PATCH", `/agency/memory/${encodeURIComponent(id)}`, payload),
+  deleteMemory: (id: string) =>
+    squadiaRequest<{ ok: boolean }>("DELETE", `/agency/memory/${encodeURIComponent(id)}`),
+  restoreMemory: (id: string, version: number) =>
+    squadiaRequest<{ entry: AgencyMemoryEntry }>("POST", `/agency/memory/${encodeURIComponent(id)}/restore`, { version }),
+  listExperiments: () =>
+    squadiaRequest<{ experiments: AgencyExperiment[]; metrics: string[] }>("GET", "/agency/experiments"),
+  createExperiment: (payload: Record<string, unknown>) =>
+    squadiaRequest<{ experiment: AgencyExperiment }>("POST", "/agency/experiments", payload),
+  startExperiment: (id: string) =>
+    squadiaRequest<{ experiment: AgencyExperiment }>("POST", `/agency/experiments/${encodeURIComponent(id)}/start`, {}),
+  stopExperiment: (id: string, reason?: string) =>
+    squadiaRequest<{ experiment: AgencyExperiment }>("POST", `/agency/experiments/${encodeURIComponent(id)}/stop`, { reason }),
+  evaluateExperiment: (id: string) =>
+    squadiaRequest<{ evaluation: AgencyExperimentEvaluation }>("GET", `/agency/experiments/${encodeURIComponent(id)}/evaluate`),
+  completeExperiment: (id: string) =>
+    squadiaRequest<{ experiment: AgencyExperiment; evaluation: AgencyExperimentEvaluation }>("POST", `/agency/experiments/${encodeURIComponent(id)}/complete`, {}),
+  listOperations: (state?: string) =>
+    squadiaRequest<{ operations: AgencyOperation[] }>("GET", `/agency/operations${state ? `?state=${encodeURIComponent(state)}` : ""}`),
+  reconcileOperation: (id: string) =>
+    squadiaRequest<{ operation: AgencyOperation }>("POST", `/agency/operations/${encodeURIComponent(id)}/reconcile`, {}),
+
+  approveAction: createAndApproveAgencyApproval,
+
+  toggleMetaCampaign: async (id: string, active: boolean, approvedCents?: number) => {
+    let approvalId: string | undefined;
+    if (active && approvedCents) {
+      approvalId = await createAndApproveAgencyApproval({
+        type: "campaign_activation",
+        title: "Ativar campanha com orçamento aprovado",
+        objective: "Confirmar orçamento e ativação de campanha pausada.",
+        resourceType: "meta_campaign",
+        resourceId: id,
+        impact: "Inicia gasto real na Meta dentro do orçamento aprovado.",
+        costCents: approvedCents,
+        conditions: { mode: "activate", campaignId: id, active: true, approvedCents },
+        preview: { campaignId: id, approvedCents },
+      });
+    }
+    return squadiaRequest<{ status: string }>("POST", `/meta/campaigns/${encodeURIComponent(id)}/status`, {
+      active, approvedCents, approvalId, idempotencyKey: crypto.randomUUID(),
+    });
+  },
+  updateMetaBudget: async (id: string, dailyBudgetBrl: number) => {
+    const approvedCents = Math.round(dailyBudgetBrl * 100);
+    const approvalId = await createAndApproveAgencyApproval({
+      type: "spend_change",
+      title: "Alterar orçamento diário da campanha",
+      objective: "Confirmar novo limite diário de investimento.",
+      resourceType: "meta_campaign",
+      resourceId: id,
+      impact: "Altera o gasto diário real na Meta.",
+      costCents: approvedCents,
+      conditions: { mode: "budget", campaignId: id, approvedCents, dailyBudgetBrl },
+      preview: { campaignId: id, dailyBudgetBrl, approvedCents },
+    });
+    return squadiaRequest<{ ok: boolean; dailyBudgetCents: number }>(
       "POST",
       `/meta/campaigns/${encodeURIComponent(id)}/budget`,
-      { dailyBudgetBrl, approvedCents:Math.round(dailyBudgetBrl*100) },
-    ),
+      { dailyBudgetBrl, approvedCents, approvalId, idempotencyKey: crypto.randomUUID() },
+    );
+  },
 
-  publishInstagram: (imageUrl: string, caption: string) =>
-    squadiaRequest<{ id: string }>("POST", "/instagram/publish", { imageUrl, caption }),
+  publishInstagram: async (imageUrl: string, caption: string) => {
+    const normalizedImage = imageUrl.trim();
+    const normalizedCaption = caption.trim();
+    const approvalId = await createAndApproveAgencyApproval({
+      type: "publication",
+      title: "Publicar post no Instagram",
+      objective: "Publicação externa no feed do Instagram.",
+      resourceType: "instagram_post",
+      resourceId: "feed",
+      impact: "Publica conteúdo visível para o público.",
+      conditions: { mode: "publish", imageUrl: normalizedImage, caption: normalizedCaption },
+      preview: { imageUrl: normalizedImage, caption: normalizedCaption },
+    });
+    return squadiaRequest<{ id: string }>("POST", "/instagram/publish", {
+      imageUrl: normalizedImage,
+      caption: normalizedCaption,
+      approvalId,
+      idempotencyKey: crypto.randomUUID(),
+    });
+  },
   listSchedules: () => squadiaRequest<{ schedules: ScheduledPost[] }>("GET", "/instagram/schedules"),
-  createSchedule: (payload: { imageUrl: string; caption: string; scheduledAt: string }) =>
-    squadiaRequest<{ schedule: ScheduledPost }>("POST", "/instagram/schedules", payload),
+  createSchedule: async (payload: { imageUrl: string; caption: string; scheduledAt: string }) => {
+    const normalizedImage = payload.imageUrl.trim();
+    const normalizedCaption = payload.caption.trim();
+    const scheduledAt = new Date(payload.scheduledAt).toISOString();
+    const approvalId = await createAndApproveAgencyApproval({
+      type: "publication",
+      title: "Agendar publicação no Instagram",
+      objective: "Agendamento de publicação externa.",
+      resourceType: "instagram_schedule",
+      resourceId: "schedule",
+      impact: "Agenda uma publicação automática no Instagram.",
+      conditions: { mode: "schedule", imageUrl: normalizedImage, caption: normalizedCaption, scheduledAt },
+      preview: { imageUrl: normalizedImage, caption: normalizedCaption, scheduledAt },
+    });
+    return squadiaRequest<{ schedule: ScheduledPost }>("POST", "/instagram/schedules", {
+      ...payload,
+      scheduledAt,
+      approvalId,
+      idempotencyKey: crypto.randomUUID(),
+    });
+  },
   cancelSchedule: (id: string) =>
     squadiaRequest<{ schedule: ScheduledPost }>("DELETE", `/instagram/schedules/${encodeURIComponent(id)}`),
   runDueSchedules: () => squadiaRequest<{ processed: number }>("POST", "/instagram/schedules/run-due"),
 
-  sendWhatsApp: (payload: {
+  sendWhatsApp: async (payload: {
     to: string;
     message?: string;
     templateName?: string | null;
     languageCode?: string;
-  }) =>
-    squadiaRequest<{ provider: string; to: string; messageId: string }>(
+  }) => {
+    const normalized = {
+      to: payload.to.trim(),
+      message: (payload.message ?? "").trim(),
+      templateName: payload.templateName ?? null,
+      languageCode: payload.languageCode ?? "",
+    };
+    const approvalId = await createAndApproveAgencyApproval({
+      type: "publication",
+      title: "Enviar mensagem de WhatsApp",
+      objective: "Envio de mensagem externa para cliente.",
+      resourceType: "whatsapp_message",
+      resourceId: "send",
+      impact: "Envia mensagem real ao contato informado.",
+      conditions: { mode: "send", ...normalized },
+      preview: normalized,
+    });
+    return squadiaRequest<{ provider: string; to: string; messageId: string }>(
       "POST",
       "/whatsapp/send",
-      payload,
-    ),
+      { ...payload, approvalId, idempotencyKey: crypto.randomUUID() },
+    );
+  },
   listWhatsAppTemplates: () =>
     squadiaRequest<{ templates: WhatsAppTemplate[] }>("GET", "/whatsapp/templates"),
 
@@ -400,8 +890,16 @@ export const squadiaApi = {
   listLeads: () => squadiaRequest<{ leads: Lead[] }>("GET", "/leads"),
   createLead: (payload: LeadInput) =>
     squadiaRequest<{ lead: Lead }>("POST", "/leads", payload),
-  updateLeadStatus: (id: string, status: LeadStatus, saleCents?: number, campaignId?: string) =>
-    squadiaRequest<{ lead: Lead }>("PATCH", `/leads/${encodeURIComponent(id)}`, { status, saleCents, campaignId }),
+  updateLeadStatus: (
+    id: string,
+    status: LeadStatus,
+    saleCents?: number,
+    campaignId?: string,
+    options: { refundedCents?: number; canceled?: boolean } = {},
+  ) =>
+    squadiaRequest<{ lead: Lead }>("PATCH", `/leads/${encodeURIComponent(id)}`, {
+      status, saleCents, campaignId, ...options,
+    }),
 
   listReports: () => squadiaRequest<{ reports: ReportSnapshot[] }>("GET", "/reports"),
   generateReport: (datePreset: string) =>

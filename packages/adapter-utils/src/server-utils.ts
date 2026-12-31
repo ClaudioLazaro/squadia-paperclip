@@ -3515,6 +3515,23 @@ export function buildAgentIdentityEnv(identity?: AgentRuntimeIdentity): Record<s
   } : {};
 }
 
+/**
+ * SquadIA stores business context per company. When the desktop shell sets
+ * SQUADIA_DATA_DIR, every agent process must receive its own company's context
+ * directory instead of the legacy instance-wide path, otherwise a multi-company
+ * install would leak one workspace's context into another.
+ */
+function buildSquadiaCompanyContextEnv(agent: { companyId: string }): Record<string, string> {
+  const base = process.env.SQUADIA_DATA_DIR?.trim();
+  const companyId = agent.companyId?.trim();
+  if (!base || !companyId || !/^[0-9a-f-]{8,64}$/i.test(companyId)) return {};
+  const resolvedBase = path.resolve(base);
+  return {
+    SQUADIA_DATA_DIR: resolvedBase,
+    SQUADIA_CONTEXT_DIR: path.join(resolvedBase, "squadia", "companies", companyId, "context"),
+  };
+}
+
 export function buildPaperclipEnv(agent: {
   id: string;
   companyId: string;
@@ -3530,6 +3547,7 @@ export function buildPaperclipEnv(agent: {
     PAPERCLIP_AGENT_ID: agent.id,
     PAPERCLIP_COMPANY_ID: agent.companyId,
     ...buildAgentIdentityEnv(identity),
+    ...buildSquadiaCompanyContextEnv(agent),
   };
   const runtimeHost = resolveHostForUrl(
     process.env.PAPERCLIP_LISTEN_HOST ?? process.env.HOST ?? "localhost",

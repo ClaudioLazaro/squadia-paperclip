@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { CARD_CLS, QUICK_PLAYBOOKS, SPECIALISTS } from "./constants";
 import type { SquadiaController } from "./useSquadia";
 import { useSquadiaText } from "@/i18n/squadia-text";
+import { MemoryPanel } from "./MemoryPanel";
 
 export function TodayTab({ squadia, reportsOnly }: { squadia: SquadiaController; reportsOnly?: boolean }) {
   const tr = useSquadiaText();
@@ -79,6 +80,8 @@ export function TodayTab({ squadia, reportsOnly }: { squadia: SquadiaController;
               ))}
             </div>
           </section>
+
+          <MemoryPanel />
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
             <div className={`${CARD_CLS} lg:col-span-2`}>

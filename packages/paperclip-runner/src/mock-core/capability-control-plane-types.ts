@@ -403,7 +403,7 @@ export type CapabilitySemanticCommand =
       title: string;
     })
   | (CapabilityBaseCommand & { kind: "reassign_task"; targetTaskId: string; assigneeActorId: string; expectedAssigneeActorId: string | null; expectedStatusVersion: number; reason: string })
-  | (CapabilityBaseCommand & { kind: "set_dependencies"; blockedByTaskIds: string[] })
+  | (CapabilityBaseCommand & { kind: "set_dependencies"; blockedByTaskIds?: string[]; addBlockedByTaskIds?: string[]; removeBlockedByTaskIds?: string[] })
   | (CapabilityBaseCommand & {
       kind: "create_task";
       status?: "backlog" | "todo";

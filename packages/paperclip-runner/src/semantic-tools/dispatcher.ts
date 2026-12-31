@@ -444,7 +444,7 @@ export class CapabilitySemanticDispatcher {
         command = { kind: "reassign_task", taskId, targetTaskId: requiredString(input.taskId), assigneeActorId: requiredString(input.assigneeActorId), expectedAssigneeActorId: input.expectedAssigneeActorId === null ? null : requiredString(input.expectedAssigneeActorId), expectedStatusVersion: Number(input.expectedStatusVersion), reason: requiredString(input.reason) };
         break;
       case "set_dependencies":
-        command = { kind: "set_dependencies", taskId, blockedByTaskIds: optionalStringArray(input.blockedByTaskIds) };
+        command = { kind: "set_dependencies", taskId, blockedByTaskIds: optionalStringArray(input.blockedByTaskIds), addBlockedByTaskIds: optionalStringArray(input.addBlockedByTaskIds), removeBlockedByTaskIds: optionalStringArray(input.removeBlockedByTaskIds) };
         break;
       case "create_task":
         command = {

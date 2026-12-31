@@ -42,6 +42,30 @@ function stubFetch(handler: (call: FetchCall) => Response | Promise<Response>) {
   return calls;
 }
 
+
+async function approvedAction(
+  app: express.Express,
+  input: {
+    type: string;
+    title: string;
+    resourceType: string;
+    resourceId: string;
+    conditions: Record<string, unknown>;
+    costCents?: number;
+  },
+): Promise<string> {
+  const created = await request(app)
+    .post("/api/squadia/agency/approvals")
+    .send(input)
+    .expect(201);
+  const id = created.body.approval.id as string;
+  await request(app)
+    .post(`/api/squadia/agency/approvals/${id}/decide`)
+    .send({ decision: "approve", note: "aprovação de teste" })
+    .expect(200);
+  return id;
+}
+
 describe("SquadIA API", () => {
   let tmpDir: string;
 
@@ -461,9 +485,17 @@ describe("SquadIA API", () => {
         objective: "OUTCOME_LEADS",
       });
 
+      const activationApproval = await approvedAction(app, {
+        type: "campaign_activation",
+        title: "Ativar campanha 4401",
+        resourceType: "meta_campaign",
+        resourceId: "4401",
+        costCents: 5000,
+        conditions: { mode: "activate", campaignId: "4401", active: true, approvedCents: 5000 },
+      });
       await request(app)
         .post("/api/squadia/meta/campaigns/4401/status")
-        .send({ active: true, approvedCents: 5000 })
+        .send({ active: true, approvedCents: 5000, approvalId: activationApproval })
         .expect(200)
         .expect({ status: "ACTIVE" });
 
@@ -471,9 +503,17 @@ describe("SquadIA API", () => {
         .post("/api/squadia/meta/campaigns/4401/budget")
         .send({ dailyBudgetBrl: 1, approvedCents: 100 })
         .expect(400);
+      const budgetApproval = await approvedAction(app, {
+        type: "spend_change",
+        title: "Orçamento 4401",
+        resourceType: "meta_campaign",
+        resourceId: "4401",
+        costCents: 8000,
+        conditions: { mode: "budget", campaignId: "4401", approvedCents: 8000, dailyBudgetBrl: 80 },
+      });
       await request(app)
         .post("/api/squadia/meta/campaigns/4401/budget")
-        .send({ dailyBudgetBrl: 80, approvedCents: 8000 })
+        .send({ dailyBudgetBrl: 80, approvedCents: 8000, approvalId: budgetApproval })
         .expect(200)
         .expect({ ok: true, dailyBudgetCents: 8000 });
     });
@@ -501,9 +541,16 @@ describe("SquadIA API", () => {
       });
       const calls = stubFetch(() => jsonResponse({ messages: [{ id: "wamid.1" }] }));
       const app = makeApp();
+      const approvalId = await approvedAction(app, {
+        type: "publication",
+        title: "Mensagem WhatsApp",
+        resourceType: "whatsapp_message",
+        resourceId: "send",
+        conditions: { mode: "send", to: "(11) 99999-8888", message: "Olá!", templateName: null, languageCode: "" },
+      });
       const res = await request(app)
         .post("/api/squadia/whatsapp/send")
-        .send({ to: "(11) 99999-8888", message: "Olá!" })
+        .send({ to: "(11) 99999-8888", message: "Olá!", approvalId })
         .expect(200);
       expect(res.body).toEqual({ provider: "cloud_api", to: "5511999998888", messageId: "wamid.1" });
       const body = JSON.parse(String(calls[0].init?.body));
@@ -526,9 +573,16 @@ describe("SquadIA API", () => {
       });
       const calls = stubFetch(() => jsonResponse({ key: { id: "EVO1" } }));
       const app = makeApp();
+      const approvalId = await approvedAction(app, {
+        type: "publication",
+        title: "Mensagem Evolution",
+        resourceType: "whatsapp_message",
+        resourceId: "send",
+        conditions: { mode: "send", to: "11999998888", message: "Oi", templateName: null, languageCode: "" },
+      });
       const res = await request(app)
         .post("/api/squadia/whatsapp/send")
-        .send({ to: "11999998888", message: "Oi" })
+        .send({ to: "11999998888", message: "Oi", approvalId })
         .expect(200);
       expect(res.body).toEqual({ provider: "evolution", to: "5511999998888", messageId: "EVO1" });
       expect(calls[0].url).toBe("https://evo.example.com/message/sendText/inst");
@@ -551,9 +605,16 @@ describe("SquadIA API", () => {
       });
       const app = makeApp();
 
+      const publishApproval = await approvedAction(app, {
+        type: "publication",
+        title: "Publicar post",
+        resourceType: "instagram_post",
+        resourceId: "feed",
+        conditions: { mode: "publish", imageUrl: "https://cdn.example.com/a.jpg", caption: "Novo post" },
+      });
       const published = await request(app)
         .post("/api/squadia/instagram/publish")
-        .send({ imageUrl: "https://cdn.example.com/a.jpg", caption: "Novo post" })
+        .send({ imageUrl: "https://cdn.example.com/a.jpg", caption: "Novo post", approvalId: publishApproval })
         .expect(200);
       expect(published.body).toEqual({ id: "media-1" });
 
@@ -563,22 +624,40 @@ describe("SquadIA API", () => {
         .expect(400);
       expect(bad.body.error).toMatch(/http/i);
 
+      const futureAt = new Date(Date.now() + 3600_000).toISOString();
+      const futureApproval = await approvedAction(app, {
+        type: "publication",
+        title: "Agendar post futuro",
+        resourceType: "instagram_schedule",
+        resourceId: "schedule",
+        conditions: { mode: "schedule", imageUrl: "https://cdn.example.com/later.jpg", caption: "Depois", scheduledAt: futureAt },
+      });
       const future = await request(app)
         .post("/api/squadia/instagram/schedules")
         .send({
           imageUrl: "https://cdn.example.com/later.jpg",
           caption: "Depois",
-          scheduledAt: new Date(Date.now() + 3600_000).toISOString(),
+          scheduledAt: futureAt,
+          approvalId: futureApproval,
         })
         .expect(201);
       expect(future.body.schedule.status).toBe("pendente");
 
+      const dueAt = new Date(Date.now() - 1000).toISOString();
+      const dueApproval = await approvedAction(app, {
+        type: "publication",
+        title: "Agendar post imediato",
+        resourceType: "instagram_schedule",
+        resourceId: "schedule",
+        conditions: { mode: "schedule", imageUrl: "https://cdn.example.com/due.jpg", caption: "Agora", scheduledAt: dueAt },
+      });
       const due = await request(app)
         .post("/api/squadia/instagram/schedules")
         .send({
           imageUrl: "https://cdn.example.com/due.jpg",
           caption: "Agora",
-          scheduledAt: new Date(Date.now() - 1000).toISOString(),
+          scheduledAt: dueAt,
+          approvalId: dueApproval,
         })
         .expect(201);
 
@@ -605,11 +684,20 @@ describe("SquadIA API", () => {
     it("marks scheduled posts as erro when publishing fails", async () => {
       stubFetch(() => jsonResponse({ error: { message: "image unavailable" } }, 400));
       const app = makeApp();
+      const brokenAt = new Date(Date.now() - 1000).toISOString();
+      const brokenApproval = await approvedAction(app, {
+        type: "publication",
+        title: "Agendar post com falha",
+        resourceType: "instagram_schedule",
+        resourceId: "schedule",
+        conditions: { mode: "schedule", imageUrl: "https://cdn.example.com/broken.jpg", caption: "", scheduledAt: brokenAt },
+      });
       const due = await request(app)
         .post("/api/squadia/instagram/schedules")
         .send({
           imageUrl: "https://cdn.example.com/broken.jpg",
-          scheduledAt: new Date(Date.now() - 1000).toISOString(),
+          scheduledAt: brokenAt,
+          approvalId: brokenApproval,
         })
         .expect(201);
       await request(app).post("/api/squadia/instagram/schedules/run-due").expect(200);

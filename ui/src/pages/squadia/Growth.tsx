@@ -1,10 +1,18 @@
 import { api } from "@/api/client";
 import { useEffect, useState } from "react";
-import { squadiaRequest } from "@/api/squadia";
+import {
+  squadiaApi,
+  squadiaRequest,
+  type AgencyApproval,
+  type AgencyDeliverable,
+  type AgencyOverview,
+  type AgencyProject,
+} from "@/api/squadia";
 import { Button } from "@/components/ui/button";
 import { useSquadiaText } from "@/i18n/squadia-text";
 import { CARD_CLS, INPUT_CLS, formatBRL } from "./constants";
 import type { SquadiaController } from "./useSquadia";
+import { ExperimentsPanel } from "./ExperimentsPanel";
 
 type Props = { squadia: SquadiaController; compact?: boolean };
 type Funnel = {
@@ -14,6 +22,11 @@ type Funnel = {
   missing: number;
   revenue: number;
   conversion: number | null;
+  canceled?: number;
+  refunds?: number;
+  refundedCents?: number;
+  grossRevenue?: number;
+  netRevenue?: number;
 };
 type Row = Funnel & {
   id: string;
@@ -29,11 +42,14 @@ type Snapshot = {
   start?: string;
   end?: string;
   timeZone: string;
+  currency?: string;
+  attribution?: { touchModel: "first" | "last"; windowDays: number | null };
   refreshedAt: string;
   campaigns: Row[];
   ads: Row[];
   missingAds: number;
   variants: (Funnel & { key: string; page?: string; campaignId: string; variant: string })[];
+  unknownOrigin?: { leadCount: number; leadIds: string[]; fullyUnknown: number };
   totals: Funnel & { spend: number; unmatched: number };
 };
 const money = (cents: number | null) => (cents === null ? "—" : formatBRL(cents / 100));
@@ -70,7 +86,10 @@ export function Results({ squadia: s, compact }: Props) {
   const [revision, refresh] = useState(0);
   const [mode, setMode] = useState<"campaigns" | "ads">("campaigns");
   const [objective, setObjective] = useState("");
+  const [touchModel, setTouchModel] = useState<"first" | "last">("last");
+  const [windowDays, setWindowDays] = useState("30");
   const [pendingApprovals, setPendingApprovals] = useState<number | null>(null);
+  const [overview, setOverview] = useState<AgencyOverview | null>(null);
   const period = s.metaPeriod;
   useEffect(() => {
     const companyId = s.selectedCompanyId;
@@ -80,18 +99,22 @@ export function Results({ squadia: s, compact }: Props) {
     }
     let live = true;
     const readApprovals = async () => {
-      if (typeof api.get !== "function") return;
       try {
-        const rows = await api.get<Array<{ status?: string }>>(
-          `/companies/${encodeURIComponent(companyId)}/approvals`,
-        );
+        const [response, overviewResponse] = await Promise.all([
+          squadiaRequest<{ approvals: Array<{ status?: string }> }>("GET", "/agency/approvals"),
+          squadiaRequest<AgencyOverview>("GET", "/agency/overview"),
+        ]);
         if (!live) return;
-        const list = Array.isArray(rows) ? rows : [];
+        const list = Array.isArray(response.approvals) ? response.approvals : [];
         setPendingApprovals(
-          list.filter((row) => row.status === "pending" || row.status === "revision_requested").length,
+          list.filter((row) => row.status === "pending" || row.status === "changes_requested").length,
         );
+        setOverview(overviewResponse);
       } catch {
-        if (live) setPendingApprovals(null);
+        if (live) {
+          setPendingApprovals(null);
+          setOverview(null);
+        }
       }
     };
     void readApprovals();
@@ -102,17 +125,19 @@ export function Results({ squadia: s, compact }: Props) {
       live = false;
       window.clearInterval(id);
     };
-  }, [compact, s.selectedCompanyId, revision]);
+  }, [compact, s.selectedCompanyId, revision, s.selectedCompanyId]);
   useEffect(() => {
     let live = true;
     setData(undefined);
     setFailure("");
     if (!connected) return;
+    const windowParam = Number(windowDays);
+    const windowQuery = Number.isInteger(windowParam) && windowParam >= 1 && windowParam <= 180 ? `&attributionWindowDays=${windowParam}` : "";
     const read = async () => {
       try {
         const snapshot = await squadiaRequest<Snapshot>(
           "GET",
-          "/meta/performance?datePreset=" + encodeURIComponent(period),
+          "/meta/performance?datePreset=" + encodeURIComponent(period) + `&touchModel=${touchModel}` + windowQuery,
         );
         if (live) {
           setData(snapshot);
@@ -141,6 +166,8 @@ export function Results({ squadia: s, compact }: Props) {
     period,
     connected,
     revision,
+    touchModel,
+    windowDays,
     s.loadMeta,
     s.loadLeads,
     s.selectedCompanyId,
@@ -148,9 +175,9 @@ export function Results({ squadia: s, compact }: Props) {
   ]);
   const totals = data?.start ? data.totals : null;
   const pending = s.leads.filter((l) => l.status === "novo").length;
-  const missing = s.leads.filter((l) => l.status === "ganho" && (!l.sale || l.sale.voidedAt)).length;
-  const confirmedSales = s.leads.filter((l) => l.status === "ganho" && l.sale && !l.sale.voidedAt);
-  const confirmedRevenue = confirmedSales.reduce((sum, lead) => sum + (lead.sale?.cents ?? 0), 0);
+  const missing = s.leads.filter((l) => l.status === "ganho" && (!l.sale || l.sale.voidedAt || l.sale.canceledAt)).length;
+  const confirmedSales = s.leads.filter((l) => l.status === "ganho" && l.sale && !l.sale.voidedAt && !l.sale.canceledAt);
+  const confirmedRevenue = confirmedSales.reduce((sum, lead) => sum + Math.max(0, (lead.sale?.cents ?? 0) - (lead.sale?.refundedCents ?? 0)), 0);
   const activeCampaigns = s.metaCampaigns.filter((campaign) => campaign.status === "ACTIVE");
   const rows = data?.[mode].filter((r) => !objective || r.objective === objective) ?? [];
   const best = rows[0];
@@ -237,6 +264,31 @@ export function Results({ squadia: s, compact }: Props) {
               {tr("Receita confirmada")} · {money(confirmedRevenue)}
             </p>
           )}
+          {overview && (
+            overview.projects.active + overview.projects.awaitingApproval + overview.deliverables.pending + overview.operations.unknown + overview.operations.failed > 0
+          ) && (
+            <div className="rounded-lg border bg-card p-3 text-sm">
+              <strong>{tr("O que a agência está fazendo")}</strong>
+              <p className="text-xs text-muted-foreground">
+                {overview.projects.active} {tr("projetos em execução")} · {overview.projects.awaitingApproval} {tr("aguardando aprovação")} · {overview.deliverables.pending} {tr("entregáveis pendentes")} · {overview.deliverables.blocked} {tr("bloqueados")}
+                {overview.operations.unknown > 0 ? ` · ${overview.operations.unknown} ${tr("operações aguardando reconciliação")}` : ""}
+              </p>
+              {overview.projects.recent.length > 0 && (
+                <ul className="mt-1 space-y-1 text-xs">
+                  {overview.projects.recent.slice(0, 3).map((project) => (
+                    <li key={project.id}>
+                      • {project.name} — {project.status} · {project.progress.percent}%{project.nextAction ? ` · ${tr(project.nextAction.label)}` : ""}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {overview.operations.unknown > 0 && (
+                <Button variant="outline" size="sm" className="mt-2" onClick={() => s.setTab("resultados")}>
+                  {tr("Revisar operações e resultados")}
+                </Button>
+              )}
+            </div>
+          )}
           {!needsProfile && connected && comparable && best && (
             <p className="text-sm">
               <strong>{tr("Melhor campanha observada")}</strong> · {best.name} ·{" "}
@@ -254,7 +306,7 @@ export function Results({ squadia: s, compact }: Props) {
                   s.setWizardStep(1);
                   s.setWizardOpen(true);
                 } else if (hasApprovals) {
-                  s.navigate("/approvals");
+                  s.setTab("aprovacoes");
                 } else s.setTab(hasContacts ? "whatsapp" : "campanhas");
               }}
             >
@@ -307,6 +359,30 @@ export function Results({ squadia: s, compact }: Props) {
                     </option>
                   ))}
                 </select>
+                <label className="text-xs">
+                  {tr("Modelo de atribuição")}
+                  <select
+                    aria-label={tr("Modelo de atribuição")}
+                    value={touchModel}
+                    onChange={(e) => setTouchModel(e.target.value as "first" | "last")}
+                    className="ml-1 rounded border bg-background p-2"
+                  >
+                    <option value="last">{tr("Último toque")}</option>
+                    <option value="first">{tr("Primeiro toque")}</option>
+                  </select>
+                </label>
+                <label className="text-xs">
+                  {tr("Janela (dias)")}
+                  <input
+                    aria-label={tr("Janela de atribuição em dias")}
+                    type="number"
+                    min={1}
+                    max={180}
+                    value={windowDays}
+                    onChange={(e) => setWindowDays(e.target.value)}
+                    className="ml-1 w-20 rounded border bg-background p-2"
+                  />
+                </label>
                 <Button
                   variant="outline"
                   onClick={() => {
@@ -394,6 +470,31 @@ export function Results({ squadia: s, compact }: Props) {
                     {data?.end?.split("-").reverse().join("/")} · {totals.unmatched}{" "}
                     {tr("sem correspondência")} · {totals.missing} {tr("vendas sem valor")}
                   </p>
+                  {(totals.refunds ?? 0) > 0 && (
+                    <p className="text-sm text-muted-foreground">
+                      {tr("Reembolsos")}: {totals.refunds} · {money(totals.refundedCents ?? 0)} ·{" "}
+                      {tr("Receita líquida")}: {money(totals.revenue)}
+                      {totals.grossRevenue !== undefined ? ` (${tr("bruta")}: ${money(totals.grossRevenue)})` : ""}
+                    </p>
+                  )}
+                  {(totals.canceled ?? 0) > 0 && (
+                    <p className="text-sm text-muted-foreground">
+                      {tr("Vendas canceladas (não contabilizadas)")}: {totals.canceled}
+                    </p>
+                  )}
+                  {data?.unknownOrigin && data.unknownOrigin.leadCount > 0 && (
+                    <p className="text-sm text-muted-foreground">
+                      {tr("Origem desconhecida")}: {data.unknownOrigin.leadCount}{" "}
+                      {tr("contatos fora das campanhas retornadas")} ·{" "}
+                      {data.unknownOrigin.fullyUnknown} {tr("sem nenhum canal/UTM")}
+                    </p>
+                  )}
+                  {data?.attribution && (
+                    <p className="text-xs text-muted-foreground">
+                      {tr("Atribuição")}: {data.attribution.touchModel === "first" ? tr("primeiro toque") : tr("último toque")}
+                      {data.attribution.windowDays ? ` · ${data.attribution.windowDays} ${tr("dias")}` : ""} · {data.timeZone} · {data.currency ?? "BRL"}
+                    </p>
+                  )}
                   {insights && (
                     <p className="text-sm">
                       Meta · {insights.clicks} {tr("cliques")} · {insights.leads} leads ·{" "}
@@ -546,23 +647,22 @@ export function Results({ squadia: s, compact }: Props) {
         </section>
       )}
       {connected && !compact && <Monitoring key={s.state?.maskedConfig.metaAdAccountId} squadia={s} />}
+      {!compact && <ExperimentsPanel />}
     </div>
   );
 }
 
 const goals = [
-  ["Vender mais", "Compare o custo por venda e a receita confirmada. Teste uma oferta com prova social."],
-  [
-    "Receber contatos",
-    "Ofereça um benefício claro com um formulário curto. Acompanhe os contatos qualificados.",
-  ],
-  ["Agendar atendimentos", "Apresente horários e uma confirmação. Acompanhe agendamentos confirmados."],
-  [
-    "Divulgar minha marca",
-    "Apresente seu diferencial. Compare alcance e frequência antes de repetir o anúncio.",
-  ],
-  ["Recuperar clientes", "Ofereça uma condição de retorno à base com consentimento. Meça recompras."],
-  ["Divulgar uma promoção", "Mostre preço, prazo e condição. Compare pedidos com o código da oferta."],
+  { key: "sales", name: "Vender mais", guidance: "Compare o custo por venda e a receita confirmada. Teste uma oferta com prova social." },
+  { key: "leads", name: "Receber contatos", guidance: "Ofereça um benefício claro com um formulário curto. Acompanhe os contatos qualificados." },
+  { key: "appointments", name: "Agendar atendimentos", guidance: "Apresente horários e uma confirmação. Acompanhe agendamentos confirmados." },
+  { key: "awareness", name: "Divulgar minha marca", guidance: "Apresente seu diferencial. Compare alcance e frequência antes de repetir o anúncio." },
+  { key: "retention", name: "Recuperar clientes", guidance: "Ofereça uma condição de retorno à base com consentimento. Meça recompras." },
+  { key: "promotion", name: "Divulgar uma promoção", guidance: "Mostre preço, prazo e condição. Compare pedidos com o código da oferta." },
+  { key: "launch", name: "Lançar produto ou serviço", guidance: "Pesquise, construa promessa e prova, prepare conteúdo e uma landing de espera lista." },
+  { key: "traffic", name: "Gerar visitas ao site ou loja", guidance: "Crie oferta de entrada, destino rastreável com UTMs e página rápida no celular." },
+  { key: "authority", name: "Fortalecer autoridade e conteúdo", guidance: "Defina pauta editorial, provas verificáveis e calendário de conteúdo orgânico." },
+  { key: "recurring_revenue", name: "Aumentar recompra e recorrência", guidance: "Estruture oferta de continuidade, onboarding e acompanhamento de retenção." },
 ] as const;
 export function Journey({ squadia: s }: Props) {
   const tr = useSquadiaText();
@@ -571,6 +671,8 @@ export function Journey({ squadia: s }: Props) {
     const initial = {
       issue: "",
       campaign: "",
+      projectId: "",
+      approvalId: "",
       goal: 0,
       name: s.bizForm.mainOfferName || "",
       amount: "",
@@ -604,6 +706,10 @@ export function Journey({ squadia: s }: Props) {
   const [review, showReview] = useState(!!plan.issue);
   const [media, showMedia] = useState(false);
   const [stage, setStage] = useState("");
+  const [project, setProject] = useState<AgencyProject | null>(null);
+  const [deliverables, setDeliverables] = useState<AgencyDeliverable[]>([]);
+  const [planApproval, setPlanApproval] = useState<AgencyApproval | null>(null);
+  const [projectError, setProjectError] = useState("");
   useEffect(() => {
     if (!plan.issue) return;
     let live = true;
@@ -626,6 +732,42 @@ export function Journey({ squadia: s }: Props) {
       window.clearInterval(interval);
     };
   }, [plan.issue, s.selectedCompanyId]);
+  useEffect(() => {
+    if (!plan.projectId) {
+      setProject(null);
+      setDeliverables([]);
+      setPlanApproval(null);
+      return;
+    }
+    let live = true;
+    const read = async () => {
+      try {
+        const [projectDetail, approvals] = await Promise.all([
+          squadiaApi.getProject(plan.projectId),
+          squadiaApi.listApprovals({ resourceType: "project", resourceId: plan.projectId }),
+        ]);
+        if (!live) return;
+        setProject(projectDetail.project);
+        setDeliverables(projectDetail.deliverables);
+        setPlanApproval(
+          approvals.approvals.find((approval) => approval.type === "strategy" && approval.status !== "invalidated" && approval.status !== "cancelled")
+          ?? approvals.approvals[0]
+          ?? null,
+        );
+        setProjectError("");
+      } catch (err) {
+        if (live) setProjectError(err instanceof Error ? err.message : String(err));
+      }
+    };
+    void read();
+    const interval = window.setInterval(() => {
+      if (!document.hidden) void read();
+    }, 15000);
+    return () => {
+      live = false;
+      window.clearInterval(interval);
+    };
+  }, [plan.projectId, plan.approvalId]);
   const status: Record<string, string> = {
     backlog: "Na fila",
     todo: "Na fila",
@@ -663,6 +805,8 @@ export function Journey({ squadia: s }: Props) {
     notify("");
     if (["amount", "days", "goal", "name"].some((k) => k in patch)) {
       next.issue = "";
+      next.projectId = "";
+      next.approvalId = "";
       showReview(false);
       showMedia(false);
       setStage("");
@@ -675,13 +819,13 @@ export function Journey({ squadia: s }: Props) {
   }
   const brief = [
     s.bizForm.businessName,
-    goal[0],
+    goal.name,
     plan.name,
     s.bizForm.idealCustomer,
     s.bizForm.location,
     money(cents),
     days + " dias",
-    goal[1],
+    goal.guidance,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -725,6 +869,8 @@ export function Journey({ squadia: s }: Props) {
               destination: "",
               campaign: "",
               issue: "",
+              projectId: "",
+              approvalId: "",
             });
           }}
         >
@@ -744,9 +890,9 @@ export function Journey({ squadia: s }: Props) {
               value={plan.goal}
               onChange={(e) => change({ goal: Number(e.target.value) })}
             >
-              {goals.map(([name], i) => (
-                <option key={name} value={i}>
-                  {tr(name)}
+              {goals.map((item, i) => (
+                <option key={item.key} value={i}>
+                  {tr(item.name)}
                 </option>
               ))}
             </select>
@@ -755,7 +901,7 @@ export function Journey({ squadia: s }: Props) {
           {field("amount", "Limite total em reais", "number")}
           {field("days", "Duração em dias", "number")}
         </div>
-        <p>{tr(goal[1])}</p>
+        <p>{tr(goal.guidance)}</p>
         {!valid && (
           <p className="text-sm text-muted-foreground">
             {tr("Informe uma oferta com pelo menos duas letras, de R$ 5 a R$ 1 milhão e de 1 a 90 dias.")}
@@ -771,7 +917,7 @@ export function Journey({ squadia: s }: Props) {
             <h3 className="font-semibold">{tr("2. Revise o plano e solicite os materiais")}</h3>
             <div className="agency-next space-y-2">
               <p className="font-semibold">
-                {tr(goal[0])} · {plan.name}
+                {tr(goal.name)} · {plan.name}
               </p>
               <p>
                 {money(cents)} {tr("no total")} · {days} {tr("dias")} · {money(cents / days)}{" "}
@@ -803,7 +949,29 @@ export function Journey({ squadia: s }: Props) {
                         "ceo-estrategista",
                         true,
                       );
-                      if (issue) change({ issue });
+                      if (issue) {
+                        try {
+                          const createdProject = await squadiaApi.createProject({
+                            name: plan.name.trim(),
+                            objective: goal.key,
+                            offer: plan.name.trim(),
+                            audience: s.bizForm.idealCustomer,
+                            location: s.bizForm.location,
+                            promise: s.bizForm.mainOfferPromise,
+                            investmentCents: cents,
+                            days,
+                            issueId: issue,
+                            issueIdentifier: issue,
+                            campaignName: plan.name.trim(),
+                            planSummary: goal.guidance,
+                            status: "awaiting_approval",
+                          });
+                          change({ issue, projectId: createdProject.project.id });
+                        } catch (projectCreateError) {
+                          change({ issue });
+                          notify(projectCreateError instanceof Error ? projectCreateError.message : String(projectCreateError));
+                        }
+                      }
                     } finally {
                       wait(false);
                     }
@@ -816,6 +984,115 @@ export function Journey({ squadia: s }: Props) {
                 {tr("Revisar materiais")}
               </Button>
             </div>
+            {plan.projectId && (
+              <div className="agency-next space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="font-semibold">{tr("3. Acompanhe o projeto e aprove o plano final")}</h3>
+                  <Button variant="outline" size="sm" onClick={() => s.setTab("projetos")}>
+                    {tr("Ver projeto completo")}
+                  </Button>
+                </div>
+                {projectError && <p role="alert" className="text-sm text-destructive">{projectError}</p>}
+                {project && (
+                  <>
+                    <p className="text-sm">
+                      <strong>{tr("Estado")}:</strong> {project.status} ·{" "}
+                      <strong>{tr("Progresso")}:</strong> {project.progress?.percent ?? 0}% ({project.progress?.approved ?? 0}/{project.progress?.total ?? 0} {tr("entregáveis aprovados")})
+                    </p>
+                    <div className="h-2 rounded-full bg-muted" aria-hidden>
+                      <div className="h-full rounded-full bg-primary" style={{ width: `${project.progress?.percent ?? 0}%` }} />
+                    </div>
+                    {deliverables.length > 0 && (
+                      <ul className="space-y-1 text-xs">
+                        {deliverables.map((deliverable) => (
+                          <li key={deliverable.id}>• {deliverable.title} — {deliverable.status} · QA {deliverable.validation.status}</li>
+                        ))}
+                      </ul>
+                    )}
+                    {project.status === "awaiting_approval" && !planApproval && (
+                      <Button
+                        disabled={busy}
+                        onClick={async () => {
+                          wait(true);
+                          try {
+                            const createdApproval = await squadiaApi.createApproval({
+                              type: "strategy",
+                              title: "Aprovar plano: " + project.name,
+                              objective: goal.guidance,
+                              ownerAgentKey: "ceo-estrategista",
+                              resourceType: "project",
+                              resourceId: project.id,
+                              impact: "Autoriza a execução do plano, a produção dos materiais e a preparação da campanha pausada. Não inicia gasto.",
+                              costCents: cents,
+                              deadline: project.deadline,
+                              preview: {
+                                objetivo: goal.name,
+                                oferta: plan.name,
+                                investimento: money(cents),
+                                dias: days,
+                                entregaveis: deliverables.map((item) => `${item.type}:${item.title}`),
+                              },
+                              conditions: {
+                                mode: "plan",
+                                projectId: project.id,
+                                name: plan.name,
+                                objective: goal.key,
+                                investmentCents: cents,
+                                days,
+                              },
+                            });
+                            change({ approvalId: createdApproval.approval.id });
+                            notify(tr("Plano enviado para aprovação. Revise e aprove em Aprovações."));
+                          } catch (approvalError) {
+                            notify(approvalError instanceof Error ? approvalError.message : String(approvalError));
+                          } finally {
+                            wait(false);
+                          }
+                        }}
+                      >
+                        {tr("Enviar plano para aprovação final")}
+                      </Button>
+                    )}
+                    {planApproval && planApproval.status === "pending" && (
+                      <Button onClick={() => s.setTab("aprovacoes")}>{tr("Revisar e aprovar plano em Aprovações")}</Button>
+                    )}
+                    {planApproval && planApproval.status === "changes_requested" && (
+                      <p role="alert" className="text-sm text-destructive">
+                        {tr("Ajustes solicitados")}: {planApproval.decisions[planApproval.decisions.length - 1]?.note || tr("veja em Aprovações")}
+                      </p>
+                    )}
+                    {planApproval && planApproval.status === "approved" && project.status === "planned" && (
+                      <Button
+                        disabled={busy}
+                        onClick={async () => {
+                          wait(true);
+                          try {
+                            await squadiaApi.transitionProject(project.id, "start");
+                            notify(tr("Execução iniciada. Acompanhe entregáveis, campanha e resultados."));
+                          } catch (startError) {
+                            notify(startError instanceof Error ? startError.message : String(startError));
+                          } finally {
+                            wait(false);
+                          }
+                        }}
+                      >
+                        {tr("Iniciar execução do plano aprovado")}
+                      </Button>
+                    )}
+                    {project.status === "active" && planApproval?.status === "approved" && (
+                      <p role="status" className="text-sm">
+                        {tr("Plano aprovado e em execução. Revise materiais e aprove a campanha separadamente antes de qualquer gasto.")}
+                      </p>
+                    )}
+                    {project.status === "planned" && planApproval?.status !== "approved" && (
+                      <p className="text-sm text-muted-foreground">
+                        {tr("O projeto só inicia após a aprovação final do plano.")}
+                      </p>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
             {!media && (
               <Button variant="outline" onClick={() => showMedia(true)}>
                 {tr("Já tenho os materiais")}
@@ -824,7 +1101,7 @@ export function Journey({ squadia: s }: Props) {
             {media && (
               <>
                 <h3 className="font-semibold">
-                  {tr("3. Prepare os anúncios e aprove a publicação separadamente")}
+                  {tr("4. Prepare os anúncios e aprove a publicação separadamente")}
                 </h3>
                 <p className="text-sm">
                   {tr(
@@ -853,6 +1130,12 @@ export function Journey({ squadia: s }: Props) {
                           approved,
                         });
                         change({ campaign: result.campaignId });
+                        if (plan.projectId) {
+                          await squadiaApi.patchProject(plan.projectId, {
+                            campaignId: result.campaignId,
+                            campaignName: plan.name,
+                          }).catch(() => undefined);
+                        }
                         approve(false);
                         await s.loadMeta(s.metaPeriod, false);
                       } catch (e) {
