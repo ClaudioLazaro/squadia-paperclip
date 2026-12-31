@@ -2590,7 +2590,10 @@ export function createLandingDocument(input: LandingBuildInput): LandingDocument
     }
     const enabledMap = rec(sectionOverrides.enabled);
     if (Object.keys(enabledMap).length > 0) {
-      sections = sections.map((s) => typeof enabledMap[s.id] === "boolean" ? { ...s, enabled: enabledMap[s.id] } : s);
+      sections = sections.map((s) => {
+        const enabled = enabledMap[s.id];
+        return typeof enabled === "boolean" ? { ...s, enabled } : s;
+      });
     }
   }
   sections = sections.filter((s) => s.enabled !== false).slice(0, LANDING_SECURITY_LIMITS.maxSections);

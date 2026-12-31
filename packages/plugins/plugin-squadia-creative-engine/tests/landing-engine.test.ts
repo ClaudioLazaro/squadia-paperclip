@@ -100,7 +100,7 @@ describe("Landing Page Engine — CreativeEngine integration", () => {
       const slug = String(published.publicSiteId);
       expect(slug).toMatch(/^[a-z0-9-]+$/);
       expect(published.url).toBe(`/api/squadia/creative/landing/sites/${slug}/`);
-      const siteDir = path.join(dataDir, "landing-published", slug);
+      const siteDir = path.join(dataDir, "landing-published", COMPANY_ID, slug);
       const indexHtml = await readFile(path.join(siteDir, "index.html"), "utf8");
       expect(indexHtml).toContain(`/api/squadia/creative/landing/sites/${slug}/leads`);
       expect(indexHtml).toContain("assets-data.js");
