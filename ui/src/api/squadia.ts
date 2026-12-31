@@ -386,6 +386,30 @@ export interface SquadiaDiagnostics {
     failureRate: number | null;
     avgDurationSeconds: number | null;
     latestRunAt: string | null;
+    p50DurationSeconds?: number | null;
+    p95DurationSeconds?: number | null;
+    p99DurationSeconds?: number | null;
+    avgQueueSeconds?: number | null;
+    totalInputTokens?: number;
+    totalOutputTokens?: number;
+    totalCachedInputTokens?: number;
+    totalCostUsd?: number | null;
+    avgCostUsdPerTask?: number | null;
+    costKnownTasks?: number;
+    activeProcessCount?: number;
+    pendingDependencies?: number | null;
+    topFailureReasons?: Array<{ code: string; count: number }>;
+    activeRuns?: Array<{
+      id: string;
+      agentId: string;
+      issueId: string | null;
+      status: string;
+      stage: string;
+      startedAt: string | null;
+      lastActivityAt: string | null;
+      elapsedSeconds: number | null;
+      failureReason: string | null;
+    }>;
   } | null;
 }
 
