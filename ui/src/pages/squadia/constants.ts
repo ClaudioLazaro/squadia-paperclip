@@ -1,6 +1,14 @@
 import type { SquadiaBusinessContext } from "@/api/squadia";
 
-export type AgencyTab = "agencia" | "resultados" | "hoje" | "campanhas" | "whatsapp" | "conexoes";
+export type AgencyTab =
+  | "agencia"
+  | "resultados"
+  | "hoje"
+  | "campanhas"
+  | "whatsapp"
+  | "conexoes"
+  | "projetos"
+  | "aprovacoes";
 
 export const EMPTY_CONTEXT: SquadiaBusinessContext = {
   isConfigured: false,

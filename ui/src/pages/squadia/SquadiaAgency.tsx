@@ -2,7 +2,9 @@ import { useEffect, useRef } from "react";
 import { Journey, Results } from "./Growth";
 import { MessageCircle, Settings2, Images } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ApprovalsTab } from "./ApprovalsTab";
 import { CampaignsTab } from "./CampaignsTab";
+import { ProjectsTab } from "./ProjectsTab";
 import { ConnectionsTab } from "./ConnectionsTab";
 import { TodayTab } from "./TodayTab";
 import { WhatsAppTab } from "./WhatsAppTab";
@@ -14,10 +16,12 @@ import "./agency.css";
 
 const tabs = [
   ["hoje", "Início"],
+  ["agencia", "Minha agência"],
+  ["projetos", "Projetos"],
   ["campanhas", "Campanhas"],
   ["whatsapp", "Clientes"],
+  ["aprovacoes", "Aprovações"],
   ["resultados", "Resultados"],
-  ["agencia", "Minha agência"],
   ["conexoes", "Configurações"],
 ] as const;
 
@@ -131,6 +135,8 @@ export function SquadiaAgency() {
               </>
             )}
             {tab === "agencia" && <TodayTab squadia={s} />}
+            {tab === "projetos" && <ProjectsTab metaConnected={Boolean(s.state?.integrationsStatus.metaConfigured)} />}
+            {tab === "aprovacoes" && <ApprovalsTab />}
             {tab === "campanhas" && (
               <>
                 <Journey key={s.selectedCompanyId} squadia={s} />
