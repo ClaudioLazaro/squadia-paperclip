@@ -138,6 +138,7 @@ import {
 
 import { AcpxTurnControlLedger, AcpxTurnSettledError, parseAcpxTurnControl } from "../drivers/acpx/turn-controls.js";
 import { createAcpxTurnDispatchJournal } from "../drivers/acpx/turn-dispatch-journal.js";
+import { createAcpxRuntimeDeltaCoalescer } from "./acpx-runtime-delta-coalescer.js";
 
 const turnControls = new AcpxTurnControlLedger();
 const MAX_PENDING_TOOLS = 512;
@@ -145,6 +146,21 @@ const MAX_PENDING_INPUTS = 16;
 const MAX_BUFFERED_OUTPUT_BYTES = 4 * ACPX_SIDECAR_MAX_FRAME_BYTES;
 const MAX_EVENT_PAYLOAD_BYTES = 256 * 1024;
 let outputFailed = false;
+const runtimeDeltaCoalescer = createAcpxRuntimeDeltaCoalescer({
+  emitFrame: (payload, eventTurnId) => emit("runtime.event", payload, eventTurnId),
+});
+function flushRuntimeDelta(): void {
+  if (!outputFailed) runtimeDeltaCoalescer.flush();
+  else runtimeDeltaCoalescer.dispose();
+}
+function emitRuntimeEvent(
+  payload: Record<string, unknown>,
+  eventTurnId: string | null,
+): void {
+  if (runtimeDeltaCoalescer.accept(payload, eventTurnId)) return;
+  flushRuntimeDelta();
+  emit("runtime.event", payload, eventTurnId);
+}
 process.stdout.on("error", () => {
   outputFailed = true;
   requestShutdown("ACPX sidecar output failed");
@@ -881,6 +897,9 @@ function createRuntimeEventStep(
     toolEvidence?.tool(raw);
     const event = projectToolEvent(raw);
     if (!event) return;
+    // Non-delta activity (hook, delegation, tool call) must not overtake text
+    // that is still buffered by the coalescer.
+    if (raw.type !== "text_delta") flushRuntimeDelta();
     // Claude hook lifecycle rides on session_info_update `_meta`; publish it
     // as schema-validated display activity rather than a raw status event.
     const hook = claudeHookCanonicalEvent(event);
@@ -923,7 +942,7 @@ function createRuntimeEventStep(
     );
     if (lineage?.paperclipParentToolCallId) sanitized.parentToolCallId = lineage.paperclipParentToolCallId;
     if (!lineage?.paperclipSuppressToolExecution) {
-      emit("runtime.event", sanitized, currentTurnId);
+      emitRuntimeEvent(sanitized, currentTurnId);
     }
     if (lineage?.paperclipSubagent || lineage?.paperclipSubagents?.length) {
       emitDelegationRichEvents(lineage, String(sanitized.toolCallId));
@@ -1058,6 +1077,7 @@ async function pumpTurn(
       if (usage) {
         const estimate = acpxUsageEstimateNotice(usage, `${currentTurnId}:usage-estimate`);
         if (estimate) { validateAcpxRichEvent(estimate); emit("runtime.rich_event", { ...estimate }, currentTurnId); }
+        flushRuntimeDelta();
         emit(
           "runtime.event",
           sanitizeRuntimeEvent(usage as unknown as AcpRuntimeEvent),
@@ -1123,6 +1143,7 @@ function emitTurnTerminal(
   activeHost: AcpxRuntimeHost,
   declinedPlan: boolean,
 ): void {
+  flushRuntimeDelta();
   // A terminal frame is also runnerd's permission to recycle this provider.
   // Publish it only after no callback can inherit this turn's mutable binding.
   // runnerd can settle this turn offline using the same observation as session.goal.get.
@@ -1235,7 +1256,10 @@ async function pumpProviderTurn(currentTurnId: string, cycles: AcpxProviderCycle
       : { status: "failed" as const, error: { code: CLAUDE_PROVIDER_TURN_CLOSED, message: "Claude's own turn ended without its result.", retryable: false } };
     if (result.status === "completed") {
       step.settle();
-      if (result.usage) emit("runtime.event", sanitizeRuntimeEvent(result.usage as unknown as AcpRuntimeEvent), currentTurnId);
+      if (result.usage) {
+        flushRuntimeDelta();
+        emit("runtime.event", sanitizeRuntimeEvent(result.usage as unknown as AcpRuntimeEvent), currentTurnId);
+      }
       terminal = { status: "completed", stopReason: result.stopReason };
     } else if (result.status === "cancelled") {
       terminal = { status: "cancelled", stopReason: result.stopReason };
@@ -2141,6 +2165,7 @@ function emit(
 function diagnostic(code: string, message: string): void {
   const safe = safeText(message);
   process.stderr.write(`[paperclip-acpx-sidecar] ${code}: ${safe}\n`);
+  flushRuntimeDelta();
   emit("runtime.diagnostic", { code: code.slice(0, 160), message: safe });
 }
 
@@ -2150,6 +2175,7 @@ function response(
   result?: Record<string, unknown>,
   error?: AcpxSidecarResponse["error"],
 ): void {
+  flushRuntimeDelta();
   writeFrame({
     protocolVersion: ACPX_SIDECAR_PROTOCOL_VERSION,
     id,
@@ -2300,6 +2326,7 @@ async function shutdown(reason: string): Promise<void> {
   if (closing) return;
   closing = true;
   if (turnId) rejectTurnWaiters(turnId, reason);
+  flushRuntimeDelta();
   const cleanupOwners: Array<{
     kind: "active_host" | "failed_admission";
     cleanup: Promise<void>;

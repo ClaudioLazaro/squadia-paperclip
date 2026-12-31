@@ -253,7 +253,7 @@ describe("qualified ACPX runtime sidecar", () => {
       "initializedAgent", "openParams", "acpxProfileActivity", "createAcpxToolEventNormalizer",
       "createCursorTaskSubagentTracker", "claudeHookCanonicalEvent", "validateAcpxRichEvent",
       "sanitizeRuntimeEvent", "withSidecarToolDetail", "boundRuntimeEventForNormalization",
-      "toolUseAdmission", "emit",
+      "toolUseAdmission", "emit", "emitRuntimeEvent", "flushRuntimeDelta",
       `${stripTypeScriptTypes(source.slice(start, end))}; return createRuntimeEventStep;`,
     );
     const createStep = buildStep(
@@ -262,6 +262,8 @@ describe("qualified ACPX runtime sidecar", () => {
       (e: unknown) => e, (e: unknown) => e, (e: unknown) => e,
       null,
       (kind: string, event: Record<string, unknown>, turnId: string) => emitted.push({ kind, event, turnId }),
+      (event: Record<string, unknown>, turnId: string) => emitted.push({ kind: "runtime.event", event, turnId }),
+      () => {},
     );
     const step = createStep("turn-1");
     const toolCallId = "0_tool_57cf4165-6295-4ada-b751-5588de3fb";
@@ -304,7 +306,7 @@ describe("qualified ACPX runtime sidecar", () => {
       "createCursorTaskSubagentTracker", "claudeHookCanonicalEvent", "validateAcpxRichEvent",
       "sanitizeRuntimeEvent", "withSidecarToolDetail", "boundRuntimeEventForNormalization",
       "boundedAcpMeta", "canonicalProviderEventsFromAcpxRuntimeEvent", "acpxOpaqueToolItemId",
-      "stableProviderIdentity", "toolUseAdmission", "emit",
+      "stableProviderIdentity", "toolUseAdmission", "emit", "emitRuntimeEvent", "flushRuntimeDelta",
       `${stripTypeScriptTypes(source.slice(withIdentityStart, withIdentityEnd))}\n${stripTypeScriptTypes(source.slice(start, end))}; return createRuntimeEventStep;`,
     );
     const createStep = buildStep(
@@ -315,6 +317,8 @@ describe("qualified ACPX runtime sidecar", () => {
       boundedAcpMeta, canonicalProviderEventsFromAcpxRuntimeEvent, acpxOpaqueToolItemId,
       (id: string) => id, null,
       (kind: string, event: Record<string, unknown>, turnId: string) => emitted.push({ kind, event, turnId }),
+      (event: Record<string, unknown>, turnId: string) => emitted.push({ kind: "runtime.event", event, turnId }),
+      () => {},
     );
     const step = createStep("turn-1");
     step.accept({
@@ -395,7 +399,7 @@ describe("qualified ACPX runtime sidecar", () => {
     expect(start).toBeGreaterThan(0); expect(end).toBeGreaterThan(start);
     const emitted: unknown[] = [], diagnostics: unknown[] = [];
     const after = { lastRequestId: "request-1", requestTokenUsage: { "prompt-1": { input_tokens: 12, output_tokens: 3 } } };
-    const project = new Function("readSidecarHostStatusWithin", "persistedCursorUsageNotice", "persistedAcpxTurnUsage", "acpxUsageEstimateNotice", "validateAcpxRichEvent", "emit", "diagnostic", `
+    const project = new Function("readSidecarHostStatusWithin", "persistedCursorUsageNotice", "persistedAcpxTurnUsage", "acpxUsageEstimateNotice", "validateAcpxRichEvent", "emit", "flushRuntimeDelta", "diagnostic", `
       return (async () => {
         const activeHost={}, currentTurnId="turn", runtimeTurn={requestId:"request-1"}, openParams={agent:"cursor"}, activity={usageNotice:persistedCursorUsageNotice};
         const usageBefore={requestTokenUsage:{}}, sanitizeRuntimeEvent=value=>value, safeMessage=()=>"fixture error";
@@ -410,6 +414,7 @@ describe("qualified ACPX runtime sidecar", () => {
         if (type === "runtime.rich_event" && failure === "emission") throw new Error("optional emission failed");
         emitted.push([type, payload, turn]);
       },
+      () => {},
       (...args: unknown[]) => diagnostics.push(args),
     );
     expect(emitted).toEqual([["runtime.event", expect.objectContaining({ tag: "usage_update", breakdown: expect.objectContaining({ inputTokens: 12, outputTokens: 3 }) }), "turn"]]);
@@ -835,6 +840,71 @@ describe("qualified ACPX runtime sidecar", () => {
     expect(wire.writes).toHaveLength(1);
     expect(wire.shutdownReasons).toHaveLength(1);
   });
+
+  it("coalesces a 13,558-delta reasoning burst through the real sidecar and completes the turn", async () => {
+    const { BURST_CHUNK_COUNT, BURST_TOTAL_CHARS, burstChunks } = await import("../test-support/acpx-delta-burst-host.mjs");
+    const root = mkdtempSync(join(tmpdir(), "acpx-sidecar-delta-burst-"));
+    const loader = join(root, "provider-loader.mjs");
+    const fakeHost = new URL("../test-support/acpx-delta-burst-host.mjs", import.meta.url).href;
+    writeFileSync(loader, `import { registerHooks } from "node:module";
+      registerHooks({ resolve(specifier, context, next) {
+        if (context.parentURL?.includes("/acpx-runtime-sidecar.") && specifier.endsWith("/runtime-host.js")) {
+          return { url: ${JSON.stringify(fakeHost)}, shortCircuit: true };
+        }
+        return next(specifier, context);
+      } });`);
+    const child = spawn(process.execPath, ["--import", "tsx", "--import", loader,
+      fileURLToPath(new URL("./acpx-runtime-sidecar.ts", import.meta.url))],
+    { stdio: ["pipe", "pipe", "pipe"], env: { PATH: process.env.PATH, PAPERCLIP_TEST_OUTPUT_ROOT: root } });
+    const exited = once(child, "exit");
+    let stderr = "", stdout = "";
+    child.stderr.setEncoding("utf8").on("data", text => { stderr += text; });
+    child.stdout.setEncoding("utf8").on("data", text => { stdout += text; });
+    const send = (id: number, command: string, params: Record<string, unknown>) => {
+      child.stdin.write(`${JSON.stringify({ protocolVersion: ACPX_SIDECAR_PROTOCOL_VERSION, id, command, params })}\n`);
+    };
+    const response = async (id: number) => {
+      await vi.waitFor(() => {
+        expect(child.exitCode, stderr).toBeNull();
+        expect(stdout.split("\n").some(line => line && JSON.parse(line).id === id), stderr).toBe(true);
+      }, { timeout: 5000 });
+      const frame = stdout.split("\n").filter(Boolean).map(line => JSON.parse(line)).find(frame => frame.id === id);
+      expect(frame.ok, JSON.stringify(frame)).toBeTruthy();
+    };
+    try {
+      send(1, "initialize", { agent: "codex", model: "gpt-5.6-sol" }); await response(1);
+      send(2, "session.open", { agent: "codex", model: "gpt-5.6-sol", runtimeDirectory: root,
+        workingDirectory: root, normalizedSessionId: "delta-burst-session", permissionMode: "deny-all",
+        systemInstructions: "Generate synthetic local output.", tools: [] }); await response(2);
+      send(3, "run.attach", { runId: "delta-burst-run", catalogRevision: 1, tools: [] }); await response(3);
+      send(4, "turn.start", { turnId: "delta-burst-turn", message: "Emit a long reasoning burst." });
+      await vi.waitFor(() => {
+        const frames = stdout.split("\n").filter(Boolean).map(line => JSON.parse(line));
+        expect(frames.some(frame => frame.eventType === "runtime.turn_terminal" && frame.payload?.status === "completed"), stderr).toBe(true);
+      }, { timeout: 8000 });
+      const frames = stdout.trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
+      const events = frames.filter(frame => typeof frame.sequence === "number");
+      const deltas = events.filter(frame => frame.eventType === "runtime.event");
+      const reconstructed = deltas.map(frame => String(frame.payload?.text ?? "")).join("");
+      expect(reconstructed).toBe(burstChunks().join(""));
+      expect(reconstructed).toHaveLength(BURST_TOTAL_CHARS);
+      expect(deltas.length).toBeGreaterThan(0);
+      expect(deltas.length).toBeLessThan(64);
+      expect(deltas.length).toBeLessThan(BURST_CHUNK_COUNT / 100);
+      expect(events.map(frame => frame.sequence)).toEqual(events.map((_frame, index) => index + 1));
+      expect(stderr).not.toContain("output_buffer_limit_exceeded");
+      expect(stderr).not.toContain("output_frame_too_large");
+      child.stdin.end();
+      expect(await exited).toEqual([0, null]);
+      const cleanup = JSON.parse(readFileSync(join(root, "provider-cleanup.json"), "utf8"));
+      expect(cleanup).toMatchObject({ closeCount: 1, code: 0, signal: null });
+    } finally {
+      child.stdin.end();
+      if (child.exitCode === null) child.kill("SIGKILL");
+      await exited.catch(() => undefined);
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 15_000);
 
   it("stops its owned provider under real stdout backpressure and exits with failure after draining", async () => {
     const root = mkdtempSync(join(tmpdir(), "acpx-sidecar-output-pressure-"));

@@ -1380,6 +1380,15 @@ fn stderr_diagnostic_categories(value: &str) -> BTreeSet<&'static str> {
             "persisted_session_identity_mismatch",
         ),
         ("SESSION_RESUME_REQUIRED", "session_resume_required"),
+        // Sidecar shutdown frames carry a fixed machine code. Categorizing
+        // them keeps provider-loss failures actionable without exposing any
+        // raw stderr bytes across the boundary.
+        ("output_buffer_limit_exceeded", "sidecar_output_buffer_limit_exceeded"),
+        ("output_frame_too_large", "sidecar_output_frame_too_large"),
+        ("sidecar_shutdown_requested", "sidecar_shutdown_requested"),
+        ("active_host_cleanup_failed", "sidecar_active_host_cleanup_failed"),
+        ("failed_admission_cleanup_failed", "sidecar_failed_admission_cleanup_failed"),
+        ("malformed_frame", "sidecar_malformed_frame"),
     ];
     let mut categories: BTreeSet<&'static str> = value
         .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
@@ -1990,6 +1999,25 @@ mod tests {
             response_error_classification(&error("VIOLET_CIRCUIT", "violet-circuit-4821")),
             "unclassified"
         );
+    }
+
+    #[test]
+    fn sidecar_output_backpressure_and_shutdown_codes_are_categorized() {
+        let categories = stderr_diagnostic_categories(
+            "[paperclip-acpx-sidecar] output_buffer_limit_exceeded\n             [paperclip-acpx-sidecar] sidecar_shutdown_requested: {\"reason\":\"ACPX sidecar output buffer limit exceeded\"}\n",
+        );
+        assert!(categories.contains("sidecar_output_buffer_limit_exceeded"));
+        assert!(categories.contains("sidecar_shutdown_requested"));
+        assert!(!categories.contains("unclassified"));
+
+        let frame_categories =
+            stderr_diagnostic_categories("[paperclip-acpx-sidecar] output_frame_too_large\n");
+        assert!(frame_categories.contains("sidecar_output_frame_too_large"));
+
+        let cleanup = stderr_diagnostic_categories(
+            "[paperclip-acpx-sidecar] active_host_cleanup_failed: provider died\n",
+        );
+        assert!(cleanup.contains("sidecar_active_host_cleanup_failed"));
     }
 }
 
