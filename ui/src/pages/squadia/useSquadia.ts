@@ -22,7 +22,9 @@ import { findAgentByTarget, isAgentUnavailable, type RoutingAgent } from "./agen
 
 export type OAuthKind = "google_ads" | "ga4" | "meta";
 
-const AGENCY_TABS: readonly AgencyTab[] = ["hoje", "agencia", "campanhas", "whatsapp", "resultados", "conexoes"];
+const AGENCY_TABS: readonly AgencyTab[] = [
+  "hoje", "agencia", "projetos", "campanhas", "whatsapp", "aprovacoes", "resultados", "conexoes",
+];
 
 function tabFromSearch(search: string): AgencyTab | null {
   const raw = new URLSearchParams(search).get("tab");
@@ -423,6 +425,7 @@ export function useSquadia() {
 
   async function handlePublishInstagram(event?: { preventDefault(): void }) {
     event?.preventDefault();
+    if (!window.confirm("Aprovar e publicar este post no Instagram? A publicação fica visível ao público.")) return;
     try {
       const res = await squadiaApi.publishInstagram(igImageUrl.trim(), igCaption.trim());
       setIgImageUrl("");
@@ -444,6 +447,7 @@ export function useSquadia() {
       flash("err", "Informe data e hora válidas para o agendamento.");
       return;
     }
+    if (!window.confirm("Aprovar o agendamento desta publicação no Instagram?")) return;
     try {
       const { schedule } = await squadiaApi.createSchedule({
         imageUrl: igImageUrl.trim(),
@@ -498,6 +502,7 @@ export function useSquadia() {
 
   async function handleSendWhatsApp(event: FormEvent) {
     event.preventDefault();
+    if (!window.confirm("Aprovar o envio desta mensagem de WhatsApp?")) return;
     try {
       const res = await squadiaApi.sendWhatsApp({
         to: waTo.trim(),
