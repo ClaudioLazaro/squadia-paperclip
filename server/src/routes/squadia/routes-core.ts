@@ -42,11 +42,15 @@ import {
   loadLeads,
   loadReports,
   loadSchedules,
+  currentSquadiaCompanyId,
+  findCompanyIdByLeadKey,
   newId,
   readRecentAudit,
   recordError,
   resolveSquadiaContextDir,
+  resolveSquadiaBaseDataDir,
   resolveSquadiaDataDir,
+  runWithSquadiaCompany,
   saveBusinessContext,
   saveIntegrations,
   saveReport,
@@ -156,7 +160,7 @@ function formatBRL(value: number): string {
   );
 }
 
-export function registerCoreRoutes(router: Router): void {
+export function registerCoreRoutes(router: Router, options: { allowLegacyWebhook?: boolean } = {}): void {
   router.get("/state", (_req: Request, res: Response) => {
     try {
       const cfg = loadIntegrations();
@@ -197,7 +201,7 @@ export function registerCoreRoutes(router: Router): void {
         // Keep the Paperclip plugin connections (Meta Ads/Instagram/WhatsApp) in
         // sync with what the Wizard/Connections tab just saved.
         try {
-          await syncStackPluginConnections({ force: true });
+          await syncStackPluginConnections({ force: true, companyId: currentSquadiaCompanyId() });
         } catch (err) {
           recordError("plugin-sync", err);
         }
@@ -215,7 +219,7 @@ export function registerCoreRoutes(router: Router): void {
   router.post("/plugin/sync", async (req: Request, res: Response) => {
     try {
       const force = Boolean((req.body ?? {}).force);
-      const result = await syncStackPluginConnections({ force });
+      const result = await syncStackPluginConnections({ force, companyId: currentSquadiaCompanyId() });
       res.json(result);
     } catch (err) {
       sendError(res, err);
@@ -340,23 +344,36 @@ export function registerCoreRoutes(router: Router): void {
     }
   });
 
-  // Public intake webhook — authenticated by the shared key, not the session token.
+  // Public intake webhook — authenticated by the company's shared key, not the session token.
   router.post("/webhooks/lead", (req: Request, res: Response) => {
-    try {
-      const cfg = loadIntegrations();
-      const expected = cfg.webhooks.leadKey.trim();
-      if (!expected) throw new SquadiaError(400, "Webhook de leads não configurado.");
-      const provided = String(req.query.key ?? req.get("x-squadia-key") ?? "").trim();
-      if (!provided || !timingSafeEquals(provided, expected)) {
-        throw new SquadiaError(401, "Chave de webhook inválida.");
+    const handle = () => {
+      try {
+        const cfg = loadIntegrations();
+        const expected = cfg.webhooks.leadKey.trim();
+        if (!expected) throw new SquadiaError(400, "Webhook de leads não configurado.");
+        const provided = String(req.query.key ?? req.get("x-squadia-key") ?? "").trim();
+        if (!provided || !timingSafeEquals(provided, expected)) {
+          throw new SquadiaError(401, "Chave de webhook inválida.");
+        }
+        const input = parseBody(leadInputSchema, req.body);
+        const lead = createLead({ ...input, source: input.source || "webhook" });
+        appendAudit("lead.webhook", { id: lead.id, source: lead.source });
+        res.status(201).json({ ok: true, id: lead.id });
+      } catch (err) {
+        sendError(res, err);
       }
-      const input = parseBody(leadInputSchema, req.body);
-      const lead = createLead({ ...input, source: input.source || "webhook" });
-      appendAudit("lead.webhook", { id: lead.id, source: lead.source });
-      res.status(201).json({ ok: true, id: lead.id });
-    } catch (err) {
-      sendError(res, err);
+    };
+    const provided = String(req.query.key ?? req.get("x-squadia-key") ?? "").trim();
+    const companyId = provided ? findCompanyIdByLeadKey(provided, resolveSquadiaBaseDataDir()) : null;
+    if (companyId) {
+      runWithSquadiaCompany(companyId, handle, { singleCompany: false });
+      return;
     }
+    if (options.allowLegacyWebhook) {
+      handle();
+      return;
+    }
+    res.status(401).json({ error: "Chave de webhook inválida." });
   });
 
   // -------------------------------------------------------------------------

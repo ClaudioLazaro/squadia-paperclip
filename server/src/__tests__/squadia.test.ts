@@ -371,7 +371,7 @@ describe("SquadIA API", () => {
           return jsonResponse({
             data: [
               {
-                id: "c1",
+                id: "4401",
                 name: "Campanha 1",
                 objective: "OUTCOME_LEADS",
                 status: "PAUSED",
@@ -406,7 +406,24 @@ describe("SquadIA API", () => {
         if (url.includes("/act_123/campaigns") && init?.method === "POST") {
           return jsonResponse({ id: "new-campaign" });
         }
-        if (url.includes("/c1") && init?.method === "POST") {
+        if (url.includes("/act_123?fields=currency")) {
+          return jsonResponse({ currency: "BRL", timezone_name: "America/Sao_Paulo" });
+        }
+        if (url.includes("/act_123?fields=currency,timezone_name")) {
+          return jsonResponse({ currency: "BRL", timezone_name: "America/Sao_Paulo" });
+        }
+        if (url.includes("/4401?fields=account_id,lifetime_budget,daily_budget,ads.limit")) {
+          return jsonResponse({
+            account_id: "123",
+            lifetime_budget: "5000",
+            daily_budget: "5000",
+            ads: { data: [{ id: "44", status: "ACTIVE", effective_status: "ACTIVE" }] },
+          });
+        }
+        if (url.includes("/4401?fields=account_id,lifetime_budget")) {
+          return jsonResponse({ account_id: "123", lifetime_budget: "0", daily_budget: "5000" });
+        }
+        if (url.includes("/4401") && init?.method === "POST") {
           return jsonResponse({ success: true });
         }
         return jsonResponse({ error: { message: `unexpected ${url}` } }, 500);
@@ -415,7 +432,7 @@ describe("SquadIA API", () => {
       const app = makeApp();
       const campaigns = await request(app).get("/api/squadia/meta/campaigns").expect(200);
       expect(campaigns.body.campaigns[0]).toMatchObject({
-        id: "c1",
+        id: "4401",
         name: "Campanha 1",
         dailyBudgetCents: 5000,
       });
@@ -427,8 +444,9 @@ describe("SquadIA API", () => {
       expect(insights.body).toMatchObject({
         datePreset: "last_30d",
         spend: 100.5,
-        leads: 15,
-        cpl: 100.5 / 15,
+        leads: 10,
+        conversations: 5,
+        cpl: 100.5 / 10,
       });
 
       const created = await request(app)
@@ -444,18 +462,18 @@ describe("SquadIA API", () => {
       });
 
       await request(app)
-        .post("/api/squadia/meta/campaigns/c1/status")
-        .send({ active: true })
+        .post("/api/squadia/meta/campaigns/4401/status")
+        .send({ active: true, approvedCents: 5000 })
         .expect(200)
         .expect({ status: "ACTIVE" });
 
       await request(app)
-        .post("/api/squadia/meta/campaigns/c1/budget")
-        .send({ dailyBudgetBrl: 1 })
+        .post("/api/squadia/meta/campaigns/4401/budget")
+        .send({ dailyBudgetBrl: 1, approvedCents: 100 })
         .expect(400);
       await request(app)
-        .post("/api/squadia/meta/campaigns/c1/budget")
-        .send({ dailyBudgetBrl: 80 })
+        .post("/api/squadia/meta/campaigns/4401/budget")
+        .send({ dailyBudgetBrl: 80, approvedCents: 8000 })
         .expect(200)
         .expect({ ok: true, dailyBudgetCents: 8000 });
     });

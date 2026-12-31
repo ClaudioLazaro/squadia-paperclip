@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { SquadiaError, fetchJson } from "./errors.js";
 import { syncStackPluginConnections } from "./plugin-sync.js";
-import { appendAudit, loadIntegrations, recordError, saveIntegrations } from "./storage.js";
+import { appendAudit, currentSquadiaCompanyId, loadIntegrations, recordError, runWithSquadiaCompany, saveIntegrations } from "./storage.js";
 import {
   GA4_SCOPE,
   GOOGLE_ADS_SCOPE,
@@ -22,6 +22,7 @@ interface OAuthState {
   verifier?: string;
   redirectUri: string;
   createdAt: number;
+  companyId?: string;
 }
 
 const pendingStates = new Map<string, OAuthState>();
@@ -50,7 +51,7 @@ export function buildGoogleAuthUrl(service: GoogleService, redirectUri: string):
   const state = crypto.randomBytes(16).toString("hex");
   const verifier = base64Url(crypto.randomBytes(32));
   const challenge = base64Url(crypto.createHash("sha256").update(verifier).digest());
-  pendingStates.set(state, { kind: "google", service, verifier, redirectUri, createdAt: Date.now() });
+  pendingStates.set(state, { kind: "google", service, verifier, redirectUri, createdAt: Date.now(), companyId: currentSquadiaCompanyId() ?? undefined });
 
   const params = new URLSearchParams({
     client_id: clientId,
@@ -79,7 +80,7 @@ export function buildMetaAuthUrl(redirectUri: string): { url: string; state: str
   }
   pruneStates();
   const state = crypto.randomBytes(16).toString("hex");
-  pendingStates.set(state, { kind: "meta", redirectUri, createdAt: Date.now() });
+  pendingStates.set(state, { kind: "meta", redirectUri, createdAt: Date.now(), companyId: currentSquadiaCompanyId() ?? undefined });
   const params = new URLSearchParams({
     client_id: appId,
     redirect_uri: redirectUri,
@@ -109,44 +110,46 @@ export async function handleGoogleCallback(query: Record<string, unknown>): Prom
   const code = typeof query.code === "string" ? query.code : "";
   if (!state || !code) throw new SquadiaError(400, "Callback OAuth do Google incompleto.");
   const entry = consumeState(state, "google");
-  const service = entry.service ?? "ga4";
+  const run = async () => {
+    const service = entry.service ?? "ga4";
+    const cfg = loadIntegrations();
+    const body = new URLSearchParams({
+      code,
+      client_id: cfg.oauth.googleClientId.trim(),
+      client_secret: cfg.oauth.googleClientSecret.trim(),
+      redirect_uri: entry.redirectUri,
+      grant_type: "authorization_code",
+      ...(entry.verifier ? { code_verifier: entry.verifier } : {}),
+    });
+    const data = await fetchJson<{ access_token?: string; refresh_token?: string; expires_in?: number }>(
+      GOOGLE_OAUTH_TOKEN_URL,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: body.toString(),
+      },
+      { retries: 1, label: "Google OAuth" },
+    );
+    const accessToken = String(data.access_token ?? "");
+    if (!accessToken) throw new SquadiaError(502, "O Google não retornou o access token.");
 
-  const cfg = loadIntegrations();
-  const body = new URLSearchParams({
-    code,
-    client_id: cfg.oauth.googleClientId.trim(),
-    client_secret: cfg.oauth.googleClientSecret.trim(),
-    redirect_uri: entry.redirectUri,
-    grant_type: "authorization_code",
-    ...(entry.verifier ? { code_verifier: entry.verifier } : {}),
-  });
-  const data = await fetchJson<{ access_token?: string; refresh_token?: string; expires_in?: number }>(
-    GOOGLE_OAUTH_TOKEN_URL,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: body.toString(),
-    },
-    { retries: 1, label: "Google OAuth" },
-  );
-  const accessToken = String(data.access_token ?? "");
-  if (!accessToken) throw new SquadiaError(502, "O Google não retornou o access token.");
+    const fresh = loadIntegrations();
+    const target = service === "google_ads" ? fresh.googleAds : fresh.ga4;
+    target.accessToken = accessToken;
+    if (data.refresh_token) target.refreshToken = String(data.refresh_token);
+    target.tokenExpiresAt = data.expires_in ? Date.now() + Number(data.expires_in) * 1000 : 0;
+    saveIntegrations(fresh);
+    appendAudit("oauth.google.callback", { service });
 
-  const fresh = loadIntegrations();
-  const target = service === "google_ads" ? fresh.googleAds : fresh.ga4;
-  target.accessToken = accessToken;
-  if (data.refresh_token) target.refreshToken = String(data.refresh_token);
-  target.tokenExpiresAt = data.expires_in ? Date.now() + Number(data.expires_in) * 1000 : 0;
-  saveIntegrations(fresh);
-  appendAudit("oauth.google.callback", { service });
-
-  return {
-    title: "Google conectado",
-    message:
-      service === "google_ads"
-        ? "Conta do Google Ads autorizada. Volte ao SquadIA e clique em Testar Ads."
-        : "Conta do GA4 autorizada. Volte ao SquadIA e clique em Testar GA4.",
+    return {
+      title: "Google conectado",
+      message:
+        service === "google_ads"
+          ? "Conta do Google Ads autorizada. Volte ao SquadIA e clique em Testar Ads."
+          : "Conta do GA4 autorizada. Volte ao SquadIA e clique em Testar GA4.",
+    };
   };
+  return entry.companyId ? runWithSquadiaCompany(entry.companyId, run, { singleCompany: false }) : run();
 }
 
 export async function handleMetaCallback(query: Record<string, unknown>): Promise<{ title: string; message: string }> {
@@ -159,68 +162,70 @@ export async function handleMetaCallback(query: Record<string, unknown>): Promis
   const code = typeof query.code === "string" ? query.code : "";
   if (!state || !code) throw new SquadiaError(400, "Callback OAuth da Meta incompleto.");
   const entry = consumeState(state, "meta");
+  const run = async () => {
+    const cfg = loadIntegrations();
+    const appId = cfg.oauth.metaAppId.trim();
+    const appSecret = cfg.oauth.metaAppSecret.trim();
+    const exchangeUrl =
+      `${META_OAUTH_TOKEN_URL}?client_id=${encodeURIComponent(appId)}` +
+      `&client_secret=${encodeURIComponent(appSecret)}` +
+      `&redirect_uri=${encodeURIComponent(entry.redirectUri)}` +
+      `&code=${encodeURIComponent(code)}`;
+    const shortLived = await fetchJson<{ access_token?: string }>(exchangeUrl, {}, { retries: 1, label: "Meta OAuth" });
+    let accessToken = String(shortLived.access_token ?? "");
+    let expiresIn = 0;
 
-  const cfg = loadIntegrations();
-  const appId = cfg.oauth.metaAppId.trim();
-  const appSecret = cfg.oauth.metaAppSecret.trim();
-  const exchangeUrl =
-    `${META_OAUTH_TOKEN_URL}?client_id=${encodeURIComponent(appId)}` +
-    `&client_secret=${encodeURIComponent(appSecret)}` +
-    `&redirect_uri=${encodeURIComponent(entry.redirectUri)}` +
-    `&code=${encodeURIComponent(code)}`;
-  const shortLived = await fetchJson<{ access_token?: string }>(exchangeUrl, {}, { retries: 1, label: "Meta OAuth" });
-  let accessToken = String(shortLived.access_token ?? "");
-  let expiresIn = 0;
-
-  if (accessToken) {
-    try {
-      const longUrl =
-        `${META_OAUTH_TOKEN_URL}?grant_type=fb_exchange_token` +
-        `&client_id=${encodeURIComponent(appId)}` +
-        `&client_secret=${encodeURIComponent(appSecret)}` +
-        `&fb_exchange_token=${encodeURIComponent(accessToken)}`;
-      const longLived = await fetchJson<{ access_token?: string; expires_in?: number }>(
-        longUrl,
-        {},
-        { retries: 1, label: "Meta OAuth" },
-      );
-      if (longLived.access_token) {
-        accessToken = String(longLived.access_token);
-        expiresIn = Number(longLived.expires_in ?? 0);
+    if (accessToken) {
+      try {
+        const longUrl =
+          `${META_OAUTH_TOKEN_URL}?grant_type=fb_exchange_token` +
+          `&client_id=${encodeURIComponent(appId)}` +
+          `&client_secret=${encodeURIComponent(appSecret)}` +
+          `&fb_exchange_token=${encodeURIComponent(accessToken)}`;
+        const longLived = await fetchJson<{ access_token?: string; expires_in?: number }>(
+          longUrl,
+          {},
+          { retries: 1, label: "Meta OAuth" },
+        );
+        if (longLived.access_token) {
+          accessToken = String(longLived.access_token);
+          expiresIn = Number(longLived.expires_in ?? 0);
+        }
+      } catch {
+        // Long-lived exchange is best effort; the short-lived token still works.
       }
-    } catch {
-      // Long-lived exchange is best effort; the short-lived token still works.
     }
-  }
-  if (!accessToken) throw new SquadiaError(502, "A Meta não retornou o access token.");
+    if (!accessToken) throw new SquadiaError(502, "A Meta não retornou o access token.");
 
-  const fresh = loadIntegrations();
-  fresh.meta.accessToken = accessToken;
-  fresh.meta.tokenExpiresAt = expiresIn > 0 ? Date.now() + expiresIn * 1000 : 0;
+    const fresh = loadIntegrations();
+    fresh.meta.accessToken = accessToken;
+    fresh.meta.tokenExpiresAt = expiresIn > 0 ? Date.now() + expiresIn * 1000 : 0;
 
-  // Best effort: discover the first ad account / Instagram business account.
-  try {
-    const me = await fetchJson<{ id?: string; name?: string }>(
-      `${META_GRAPH_BASE}/me/accounts?fields=id,name,instagram_business_account,adaccounts&limit=5`,
-      { headers: { Authorization: `Bearer ${accessToken}` } },
-      { retries: 0, label: "Meta" },
-    );
-    void me;
-  } catch {
-    // Discovery is optional; the user can still fill IDs manually.
-  }
+    // Best effort: discover the first ad account / Instagram business account.
+    try {
+      const me = await fetchJson<{ id?: string; name?: string }>(
+        `${META_GRAPH_BASE}/me/accounts?fields=id,name,instagram_business_account,adaccounts&limit=5`,
+        { headers: { Authorization: `Bearer ${accessToken}` } },
+        { retries: 0, label: "Meta" },
+      );
+      void me;
+    } catch {
+      // Discovery is optional; the user can still fill IDs manually.
+    }
 
-  saveIntegrations(fresh);
-  appendAudit("oauth.meta.callback", { expiresIn });
-  try {
-    await syncStackPluginConnections({ force: true });
-  } catch (err) {
-    recordError("oauth.plugin-sync", err);
-  }
-  return {
-    title: "Meta conectada",
-    message: "Token da Meta salvo. Volte ao SquadIA, preencha Conta de Anúncios/Instagram se necessário e clique em Testar.",
+    saveIntegrations(fresh);
+    appendAudit("oauth.meta.callback", { expiresIn });
+    try {
+      await syncStackPluginConnections({ force: true, companyId: entry.companyId });
+    } catch (err) {
+      recordError("oauth.plugin-sync", err);
+    }
+    return {
+      title: "Meta conectada",
+      message: "Token da Meta salvo. Volte ao SquadIA, preencha Conta de Anúncios/Instagram se necessário e clique em Testar.",
+    };
   };
+  return entry.companyId ? runWithSquadiaCompany(entry.companyId, run, { singleCompany: false }) : run();
 }
 
 export function oauthResultPage(ok: boolean, title: string, message: string): string {

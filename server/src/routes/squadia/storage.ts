@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -27,20 +28,181 @@ const MAX_SCHEDULES = 500;
 const MAX_REPORTS = 50;
 const MAX_RECENT_ERRORS = 50;
 
-export function resolveSquadiaDataDir(): string {
+export const LEGACY_DATA_FILES = [
+  INTEGRATIONS_FILE,
+  CONTEXT_JSON_FILE,
+  AUDIT_FILE,
+  LEADS_FILE,
+  SCHEDULES_FILE,
+  REPORTS_FILE,
+] as const;
+const LEGACY_MIGRATION_MARKER = ".legacy-migration-v1";
+
+interface SquadiaCompanyContext {
+  companyId: string;
+  singleCompany: boolean;
+}
+
+const companyStorage = new AsyncLocalStorage<SquadiaCompanyContext>();
+
+/** Runs synchronous/async storage operations under one company scope. */
+export function runWithSquadiaCompany<T>(
+  companyId: string,
+  fn: () => T,
+  options: { singleCompany?: boolean } = {},
+): T {
+  return companyStorage.run(
+    { companyId, singleCompany: options.singleCompany ?? false },
+    fn,
+  );
+}
+
+export function currentSquadiaCompanyId(): string | null {
+  return companyStorage.getStore()?.companyId ?? null;
+}
+
+export function currentSquadiaCompanyContext(): SquadiaCompanyContext | null {
+  return companyStorage.getStore() ?? null;
+}
+
+export function resolveSquadiaBaseDataDir(): string {
   const custom = process.env.SQUADIA_DATA_DIR?.trim();
   if (custom) return path.resolve(custom);
   return resolvePaperclipInstanceRoot();
 }
 
-export function resolveSquadiaContextDir(): string {
+export function companySquadiaDataDir(companyId: string, baseDataDir = resolveSquadiaBaseDataDir()): string {
+  if (!/^[0-9a-f-]{8,64}$/i.test(companyId)) throw new Error("companyId inválido");
+  return path.join(baseDataDir, "squadia", "companies", companyId);
+}
+
+/** Base data dir in legacy/unscoped calls; company-scoped dir inside a request. */
+export function resolveSquadiaDataDir(): string {
+  const companyId = currentSquadiaCompanyId();
+  if (companyId) return companySquadiaDataDir(companyId);
+  return resolveSquadiaBaseDataDir();
+}
+
+function legacyContextDir(): string {
   const custom = process.env.SQUADIA_CONTEXT_DIR?.trim();
   if (custom) return path.resolve(custom);
-  return path.join(resolveSquadiaDataDir(), "squadia-bundle", "context");
+  return path.join(resolveSquadiaBaseDataDir(), "squadia-bundle", "context");
+}
+
+export function resolveSquadiaContextDir(): string {
+  const companyId = currentSquadiaCompanyId();
+  if (companyId) return path.join(companySquadiaDataDir(companyId), "context");
+  return legacyContextDir();
 }
 
 function dataFile(name: string): string {
   return path.join(resolveSquadiaDataDir(), name);
+}
+
+/**
+ * Safely moves legacy instance-wide JSON/context files into a company scope.
+ * The caller must only invoke this when the database has a single company, so
+ * ambiguous installs are never assigned to an arbitrary company. Copies are
+ * atomic (temp + rename) and the legacy context markdown is copied (not moved)
+ * because the bundle sync treats it as a user-owned source file.
+ */
+export function migrateLegacySquadiaData(input: {
+  baseDataDir?: string;
+  companyId: string;
+  legacyContextDir?: string;
+}): { migrated: string[]; skipped: string[]; alreadyMigrated: boolean } {
+  const baseDataDir = input.baseDataDir ?? resolveSquadiaBaseDataDir();
+  const targetDir = companySquadiaDataDir(input.companyId, baseDataDir);
+  const marker = path.join(targetDir, LEGACY_MIGRATION_MARKER);
+  if (fs.existsSync(marker)) {
+    return { migrated: [], skipped: [], alreadyMigrated: true };
+  }
+  const migrated: string[] = [];
+  const skipped: string[] = [];
+  for (const name of LEGACY_DATA_FILES) {
+    const source = path.join(baseDataDir, name);
+    const target = path.join(targetDir, name);
+    if (!fs.existsSync(source)) continue;
+    if (fs.existsSync(target)) {
+      skipped.push(name);
+      continue;
+    }
+    try {
+      const content = fs.readFileSync(source, "utf-8");
+      writeFileAtomic(target, content, 0o600);
+      migrated.push(name);
+    } catch {
+      skipped.push(name);
+    }
+  }
+  const contextSource = input.legacyContextDir ?? legacyContextDir();
+  const contextTarget = path.join(targetDir, "context");
+  for (const name of ["business.md", "audience.md", "offers.md"]) {
+    const source = path.join(contextSource, name);
+    const target = path.join(contextTarget, name);
+    if (!fs.existsSync(source)) continue;
+    if (fs.existsSync(target)) {
+      skipped.push(`context/${name}`);
+      continue;
+    }
+    try {
+      const content = fs.readFileSync(source, "utf-8");
+      writeFileAtomic(target, content, 0o600);
+      migrated.push(`context/${name}`);
+    } catch {
+      skipped.push(`context/${name}`);
+    }
+  }
+  try {
+    writeFileAtomic(marker, JSON.stringify({ companyId: input.companyId, migrated, at: new Date().toISOString() }), 0o600);
+  } catch {
+    // Marker failure must not lose already-copied company data.
+  }
+  return { migrated, skipped, alreadyMigrated: false };
+}
+
+export function setProcessEnvFromIntegrations(cfg: IntegrationsConfig): void {
+  for (const [k, v] of collectEnvPairs(cfg)) {
+    process.env[k] = v;
+  }
+}
+
+/** Finds the company whose scoped lead webhook key matches a presented key. */
+export function findCompanyIdByLeadKey(
+  providedKey: string,
+  baseDataDir = resolveSquadiaBaseDataDir(),
+): string | null {
+  const trimmed = providedKey.trim();
+  if (!trimmed) return null;
+  const root = path.join(baseDataDir, "squadia", "companies");
+  let entries: string[] = [];
+  try {
+    entries = fs.readdirSync(root, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name);
+  } catch {
+    entries = [];
+  }
+  const matches: string[] = [];
+  for (const companyId of entries) {
+    try {
+      const raw = readJsonFile<Partial<IntegrationsConfig>>(
+        path.join(root, companyId, INTEGRATIONS_FILE),
+        {},
+      );
+      const stored = raw.webhooks?.leadKey;
+      if (typeof stored === "string" && stored.trim()) {
+        const left = Buffer.from(trimmed);
+        const right = Buffer.from(stored.trim());
+        if (left.length === right.length && crypto.timingSafeEqual(left, right)) {
+          matches.push(companyId);
+        }
+      }
+    } catch {
+      // skip unreadable company files
+    }
+  }
+  return matches.length === 1 ? matches[0] : null;
 }
 
 export function writeFileAtomic(filePath: string, content: string, mode = 0o600): void {
@@ -253,15 +415,19 @@ export function saveIntegrations(cfg: IntegrationsConfig): void {
   writeFileAtomic(dataFile(INTEGRATIONS_FILE), JSON.stringify(encrypted, null, 2), 0o600);
 
   const pairs = collectEnvPairs(cfg);
-  for (const [k, v] of pairs) {
-    process.env[k] = v;
+  const context = currentSquadiaCompanyContext();
+  // Legacy unscoped mode (tests/CLI) keeps in-memory env sync. Inside a
+  // company-scoped request, credentials stay in the company's encrypted store
+  // and are synchronized to that company's native Paperclip connections.
+  if (!context) {
+    for (const [k, v] of pairs) {
+      process.env[k] = v;
+    }
   }
 
   // Legacy plaintext mirror to the Paperclip instance `.env`. Disabled by
-  // default: agents inherit these variables from the server process env
-  // (populated in memory by syncProcessEnvFromIntegrations). Set
-  // SQUADIA_SYNC_ENV=1 only if an external tool needs the `.env` file.
-  if (process.env.SQUADIA_SYNC_ENV !== "1") return;
+  // default and never written for company-scoped requests.
+  if (context || process.env.SQUADIA_SYNC_ENV !== "1") return;
   try {
     const instanceRoot = resolvePaperclipInstanceRoot();
     fs.mkdirSync(instanceRoot, { recursive: true });
@@ -283,6 +449,7 @@ export function saveIntegrations(cfg: IntegrationsConfig): void {
  * plaintext `.env` file on disk. Called once when the router is created.
  */
 export function syncProcessEnvFromIntegrations(): void {
+  if (currentSquadiaCompanyContext()) return;
   try {
     const cfg = loadIntegrations();
     for (const [k, v] of collectEnvPairs(cfg)) {
@@ -533,9 +700,27 @@ export function saveBusinessContext(input: Partial<BusinessContextForm>): Busine
   const { businessMd, audienceMd, offersMd } = renderContextMarkdown(form);
 
   writeFileAtomic(dataFile(CONTEXT_JSON_FILE), JSON.stringify(form, null, 2), 0o600);
-  fs.writeFileSync(path.join(dir, "business.md"), businessMd, "utf-8");
-  fs.writeFileSync(path.join(dir, "audience.md"), audienceMd, "utf-8");
-  fs.writeFileSync(path.join(dir, "offers.md"), offersMd, "utf-8");
+  writeFileAtomic(path.join(dir, "business.md"), businessMd, 0o600);
+  writeFileAtomic(path.join(dir, "audience.md"), audienceMd, 0o600);
+  writeFileAtomic(path.join(dir, "offers.md"), offersMd, 0o600);
+
+  // In single-company installs, keep the legacy context path in sync so
+  // already-running agents that read SQUADIA_CONTEXT_DIR see the new context.
+  // Multi-company installs never mirror into a shared location.
+  const context = currentSquadiaCompanyContext();
+  if (context?.singleCompany) {
+    const legacyDir = legacyContextDir();
+    if (path.resolve(legacyDir) !== path.resolve(dir)) {
+      try {
+        fs.mkdirSync(legacyDir, { recursive: true });
+        writeFileAtomic(path.join(legacyDir, "business.md"), businessMd, 0o600);
+        writeFileAtomic(path.join(legacyDir, "audience.md"), audienceMd, 0o600);
+        writeFileAtomic(path.join(legacyDir, "offers.md"), offersMd, 0o600);
+      } catch {
+        // Mirror is best-effort; the company-scoped copy is authoritative.
+      }
+    }
+  }
 
   return loadBusinessContext();
 }
@@ -550,16 +735,30 @@ export interface RecentError {
   message: string;
 }
 
-const recentErrors: RecentError[] = [];
+// Diagnostics are scoped per company so an error from one workspace never
+// appears in another workspace's UI/API. Unscoped/legacy calls keep their
+// own bucket.
+const recentErrorsByCompany = new Map<string, RecentError[]>();
+
+function recentErrorsBucket(): RecentError[] {
+  const key = currentSquadiaCompanyId() ?? "__legacy__";
+  let bucket = recentErrorsByCompany.get(key);
+  if (!bucket) {
+    bucket = [];
+    recentErrorsByCompany.set(key, bucket);
+  }
+  return bucket;
+}
 
 export function recordError(context: string, err: unknown): void {
   const message = err instanceof Error ? err.message : String(err);
-  recentErrors.push({ ts: new Date().toISOString(), context, message });
-  if (recentErrors.length > MAX_RECENT_ERRORS) recentErrors.splice(0, recentErrors.length - MAX_RECENT_ERRORS);
+  const bucket = recentErrorsBucket();
+  bucket.push({ ts: new Date().toISOString(), context, message });
+  if (bucket.length > MAX_RECENT_ERRORS) bucket.splice(0, bucket.length - MAX_RECENT_ERRORS);
 }
 
 export function getRecentErrors(): RecentError[] {
-  return [...recentErrors];
+  return [...recentErrorsBucket()];
 }
 
 export function appendAudit(action: string, detail: Record<string, unknown> = {}): void {
