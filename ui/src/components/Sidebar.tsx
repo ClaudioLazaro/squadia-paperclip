@@ -28,8 +28,13 @@ import {
   Database,
   Sparkles,
   Palette,
+  Home,
+  Megaphone,
+  BarChart3,
+  ShieldCheck,
+  type LucideIcon,
 } from "lucide-react";
-import { lazy, Suspense, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { SidebarSection } from "./SidebarSection";
 import { SidebarNavItem } from "./SidebarNavItem";
@@ -57,43 +62,133 @@ import { PluginSlotOutlet } from "@/plugins/slots";
 import { PluginLauncherOutlet } from "@/plugins/launchers";
 import { SidebarCompanyMenu } from "./SidebarCompanyMenu";
 import { primarySidebarStyles } from "./primary-sidebar-styles";
+import { DEVICE_STORAGE_KEYS } from "@/lib/device-storage";
 
 const CoordinatorSidebar = lazy(() =>
   import("./CoordinatorSidebar").then((module) => ({ default: module.CoordinatorSidebar })),
 );
 
+type SquadiaUiMode = "agency" | "advanced";
+
+function readSquadiaUiMode(): SquadiaUiMode {
+  try {
+    const raw = window.localStorage.getItem(DEVICE_STORAGE_KEYS.squadiaUiMode);
+    if (raw === "advanced" || raw === "agency") return raw;
+  } catch {
+    // Storage unavailable: keep the business-friendly default.
+  }
+  return "agency";
+}
+
+function companyRelativePath(pathname: string): string {
+  const segments = pathname.split("/").filter(Boolean);
+  if (segments.length > 1 && /^[A-Za-z0-9][A-Za-z0-9_-]{1,31}$/.test(segments[0] ?? "")) {
+    const boardRoots = new Set([
+      "squadia",
+      "studio",
+      "projects",
+      "approvals",
+      "chats",
+      "issues",
+      "inbox",
+      "artifacts",
+      "agents",
+      "skills",
+      "apps",
+      "company",
+    ]);
+    if (boardRoots.has(segments[1] ?? "")) return "/" + segments.slice(1).join("/");
+  }
+  return "/" + segments.join("/");
+}
+
+/**
+ * Business-facing navigation (Modo Agência). Technical Paperclip surfaces
+ * remain one toggle away in Modo Avançado; the choice is persisted per device.
+ */
+function SquadiaAgencySidebar() {
+  const location = useLocation();
+  const tr = useSquadiaText();
+  const relativePath = companyRelativePath(location.pathname);
+  const params = new URLSearchParams(location.search);
+  const requestedTab = params.get("tab");
+  const agencyTab = requestedTab || "hoje";
+  const onAgency = relativePath.replace(/\/$/, "") === "/squadia";
+  const on = (root: string) => relativePath === root || relativePath.startsWith(root + "/");
+  const items: Array<{
+    to: string;
+    label: string;
+    icon: LucideIcon;
+    active: boolean;
+  }> = [
+    { to: "/squadia?tab=hoje", label: "Início", icon: Home, active: onAgency && agencyTab === "hoje" },
+    { to: "/squadia?tab=agencia", label: "Minha agência", icon: Sparkles, active: onAgency && agencyTab === "agencia" },
+    { to: "/projects", label: "Projetos", icon: FolderOpen, active: on("/projects") },
+    { to: "/squadia?tab=campanhas", label: "Campanhas", icon: Megaphone, active: onAgency && agencyTab === "campanhas" },
+    { to: "/studio", label: "Materiais", icon: Palette, active: on("/studio") },
+    { to: "/squadia?tab=whatsapp", label: "Clientes", icon: Users, active: onAgency && agencyTab === "whatsapp" },
+    { to: "/approvals", label: "Aprovações", icon: ShieldCheck, active: on("/approvals") },
+    { to: "/squadia?tab=resultados", label: "Resultados", icon: BarChart3, active: onAgency && agencyTab === "resultados" },
+    { to: "/squadia?tab=conexoes", label: "Configurações", icon: Settings, active: onAgency && agencyTab === "conexoes" },
+  ];
+  return (
+    <aside className="flex h-full flex-col overflow-auto border-r border-border bg-background">
+      <div className="flex h-(--sz-60px) shrink-0 items-center px-3">
+        <SidebarCompanyMenu />
+      </div>
+      <nav className={primarySidebarStyles.nav} aria-label={tr("Minha agência")}>
+        <div className={primarySidebarStyles.group}>
+          {items.map((item) => (
+            <SidebarNavItem
+              key={item.to}
+              to={item.to}
+              label={tr(item.label)}
+              icon={item.icon}
+              active={item.active}
+            />
+          ))}
+        </div>
+        <div className={primarySidebarStyles.group}>
+          <SidebarNavItem to="/chats" label={tr("Falar com a agência")} icon={MessageCircle} active={on("/chats")} />
+        </div>
+      </nav>
+    </aside>
+  );
+}
+
 export function Sidebar({ children }: { children?: ReactNode }) {
   const { enabled } = useCoordinatorWorkspaceEnabled();
-  const {pathname}=useLocation();
-  const tr=useSquadiaText();
-  const [advanced,setAdvanced]=useState(false);
-  const agency=/\/squadia\/?$/.test(pathname);
-  const original=enabled ? (
+  const tr = useSquadiaText();
+  const [mode, setMode] = useState<SquadiaUiMode>(readSquadiaUiMode);
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(DEVICE_STORAGE_KEYS.squadiaUiMode, mode);
+    } catch {
+      // Storage unavailable: mode still applies for this session.
+    }
+  }, [mode]);
+  const original = enabled ? (
     <Suspense fallback={null}>
       <CoordinatorSidebar>{children}</CoordinatorSidebar>
     </Suspense>
   ) : (
     <ClassicSidebar>{children}</ClassicSidebar>
   );
-  if(!agency)return original;
-  return <div className="flex h-full min-h-0 flex-col">
-    <div className="min-h-0 flex-1">
-    {advanced?original:<aside className="flex h-full flex-col overflow-auto border-r border-border bg-background">
-      <div className="flex h-(--sz-60px) shrink-0 items-center px-3"><SidebarCompanyMenu/></div>
-      <nav className={primarySidebarStyles.nav} aria-label={tr("Minha agência")}>
-        <div className={primarySidebarStyles.group}>
-          <SidebarNavItem to="/squadia" label={tr("Minha agência")} icon={Sparkles}/>
-          <SidebarNavItem to="/studio" label={tr("Materiais")} icon={Palette}/>
-          <SidebarNavItem to="/issues" label={tr("Solicitações")} icon={CircleCheck}/>
-          <SidebarNavItem to="/inbox" label={tr("Caixa de entrada")} icon={Inbox}/>
-        </div>
-      </nav>
-    </aside>}
+  return (
+    <div className="flex h-full min-h-0 w-full max-w-full flex-col overflow-hidden">
+      <div className="min-h-0 flex-1">
+        {mode === "agency" ? <SquadiaAgencySidebar /> : original}
+      </div>
+      <button
+        type="button"
+        aria-pressed={mode === "advanced"}
+        className="w-full shrink-0 border-t p-3 text-left text-sm hover:bg-muted"
+        onClick={() => setMode(mode === "advanced" ? "agency" : "advanced")}
+      >
+        {mode === "advanced" ? tr("Modo agência") : tr("Modo avançado")}
+      </button>
     </div>
-    <button type="button" aria-pressed={advanced} className="shrink-0 border-t p-3 text-sm hover:bg-muted" onClick={()=>setAdvanced(!advanced)}>
-      {advanced?tr("Modo agência"):tr("Modo avançado")}
-    </button>
-  </div>;
+  );
 }
 
 function ClassicSidebar({ children }: { children?: ReactNode }) {
