@@ -4172,11 +4172,38 @@ export class PaperclipRunnerToolAuthority {
 
   async #setDependencies(input: Record<string, unknown>): Promise<unknown> {
     const idempotencyKey = requiredString(input.idempotencyKey);
-    if (!Array.isArray(input.blockedByTaskIds)) {
+    const optionalIds = (value: unknown, field: string): string[] | undefined => {
+      if (value === undefined) return undefined;
+      if (!Array.isArray(value)) throw new Error(`paperclip_runner_tool_input_invalid:${field}`);
+      return value.map(requiredString);
+    };
+    const replacement = optionalIds(input.blockedByTaskIds, "blockedByTaskIds");
+    const addIds = optionalIds(input.addBlockedByTaskIds, "addBlockedByTaskIds") ?? [];
+    const removeIds = optionalIds(input.removeBlockedByTaskIds, "removeBlockedByTaskIds") ?? [];
+    const hasIncremental = addIds.length > 0 || removeIds.length > 0;
+    if (replacement !== undefined && hasIncremental) {
       throw new Error("paperclip_runner_tool_input_invalid");
     }
-    const blockedByIssueIds = input.blockedByTaskIds.map(requiredString);
+    if (replacement === undefined && !hasIncremental) {
+      throw new Error("paperclip_runner_tool_input_invalid");
+    }
     return this.#withMutationReceipt("set_dependencies", idempotencyKey, input, async (tx, context) => {
+      let blockedByIssueIds: string[];
+      if (replacement !== undefined) {
+        blockedByIssueIds = [...new Set(replacement)];
+      } else {
+        // Incremental updates read the authoritative relations under the same
+        // transaction so existing blockers are preserved explicitly.
+        const currentRelations = await issueService(tx).getRelationSummaries(this.binding.issueId, {
+          companyId: this.binding.companyId,
+        });
+        const existing = currentRelations.blockedBy.map((relation) => relation.id);
+        const removeSet = new Set(removeIds);
+        blockedByIssueIds = [...new Set([
+          ...existing.filter((id) => !removeSet.has(id)),
+          ...addIds,
+        ])];
+      }
       if (this.binding.museRuntime) for (const issueId of blockedByIssueIds) {
         const decision = await authorizationService(tx).decide({ actor: this.#privacyActor(context.run), action: "issue:read",
           resource: { type: "issue", companyId: this.binding.companyId, issueId } });

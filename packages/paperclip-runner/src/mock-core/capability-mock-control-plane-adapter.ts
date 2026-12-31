@@ -946,11 +946,28 @@ export class CapabilityMockControlPlaneAdapter implements CapabilityMockControlP
         break;
       }
       case "set_dependencies": {
-        this.#replaceDependencies(task, command.blockedByTaskIds);
-        if (command.blockedByTaskIds.length > 0) {
-          this.#transitionTask(run, task, "blocked", command.kind);
+        const currentBlockers = this.#state.blockers
+          .filter((blocker) => blocker.taskId === task.id)
+          .map((blocker) => blocker.blockedByTaskId);
+        const hasReplacement = command.blockedByTaskIds !== undefined;
+        const hasIncremental = (command.addBlockedByTaskIds?.length ?? 0) > 0 || (command.removeBlockedByTaskIds?.length ?? 0) > 0;
+        if (hasReplacement && hasIncremental) {
+          throw new CapabilityMockControlPlaneError("validation_error", "Do not combine replacement with add/remove dependencies");
         }
-        entityRefs.push(...command.blockedByTaskIds.map((id) => `task:${id}`));
+        if (!hasReplacement && !hasIncremental) {
+          throw new CapabilityMockControlPlaneError("validation_error", "Provide blockedByTaskIds or add/remove dependencies");
+        }
+        const removeSet = new Set(command.removeBlockedByTaskIds ?? []);
+        const next = hasReplacement
+          ? [...new Set(command.blockedByTaskIds ?? [])]
+          : [...new Set([...currentBlockers.filter((id) => !removeSet.has(id)), ...(command.addBlockedByTaskIds ?? [])])];
+        this.#replaceDependencies(task, next);
+        if (next.length > 0) {
+          this.#transitionTask(run, task, "blocked", command.kind);
+        } else if (task.status === "blocked") {
+          this.#transitionTask(run, task, "todo", command.kind);
+        }
+        entityRefs.push(...next.map((id) => `task:${id}`));
         break;
       }
       case "create_task": {
