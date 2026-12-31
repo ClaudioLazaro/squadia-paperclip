@@ -14351,7 +14351,7 @@ export class CreativeEngine {
     const issueId = await this.resolveIssueId(params.issueId, runCtx);
     if (adapter === "local") {
       await report(15, "Gerando site estático para publicação local");
-      const siteDir = path.join(this.layout.root, "landing-published", slug);
+      const siteDir = path.join(this.layout.root, "landing-published", safeSegment(companyId, "company"), slug);
       await rm(siteDir, { recursive: true, force: true }).catch(() => undefined);
       const leadEndpoint = `/api/squadia/creative/landing/sites/${slug}/leads`;
       const eventsEndpoint = `/api/squadia/creative/landing/sites/${slug}/events`;

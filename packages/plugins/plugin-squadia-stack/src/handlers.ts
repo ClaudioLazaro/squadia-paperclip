@@ -77,6 +77,12 @@ function normalizePhone(raw: unknown): string {
   return digits;
 }
 
+function approvalRequired(action: string): never {
+  throw new Error(
+    `${action} exige aprovação registrada na Central de Aprovações do SquadIA (aba Aprovações) com as condições exatas da operação. Ferramentas de agente não podem executar efeitos externos diretamente.`,
+  );
+}
+
 function requireString(value: unknown, message: string): string {
   const trimmed = typeof value === "string" ? value.trim() : "";
   if (!trimmed) throw new Error(message);
@@ -294,27 +300,11 @@ export function createStackHandlers(fetchImpl: FetchLike = fetch): Record<string
     // Instagram
     // -----------------------------------------------------------------------
     "instagram:instagram_publish_post": async (params, runCtx) => {
-      const token = requireCredential(runCtx);
-      const igId = requireString(
-        settingsOf(runCtx).instagramAccountId,
-        "Instagram Business ID não configurado.",
-      );
-      const imageUrl = requireHttpUrl(params.imageUrl, "uma URL pública válida para a imagem");
-      const caption = typeof params.caption === "string" ? params.caption.trim() : "";
-      const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
-      const container = await fetchJson<{ id?: string }>(fetchImpl, `${META_GRAPH_BASE}/${igId}/media`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ image_url: imageUrl, caption }),
-      });
-      const creationId = String(container.id ?? "");
-      if (!creationId) throw new Error("A Meta não retornou o ID da mídia.");
-      const published = await fetchJson<{ id?: string }>(
-        fetchImpl,
-        `${META_GRAPH_BASE}/${igId}/media_publish`,
-        { method: "POST", headers, body: JSON.stringify({ creation_id: creationId }) },
-      );
-      return ok({ id: String(published.id ?? creationId), creationId });
+      // Direct external publication from an agent tool is forbidden; the
+      // operator must approve the exact payload in the central approvals UI.
+      void params;
+      void runCtx;
+      return approvalRequired("Publicar no Instagram");
     },
 
     "instagram:instagram_get_recent_media": async (params, runCtx) => {
@@ -350,59 +340,15 @@ export function createStackHandlers(fetchImpl: FetchLike = fetch): Record<string
     // WhatsApp — Cloud API
     // -----------------------------------------------------------------------
     "whatsapp:whatsapp_send_text": async (params, runCtx) => {
-      const token = requireCredential(runCtx);
-      const phoneId = requireString(settingsOf(runCtx).phoneNumberId, "Phone Number ID não configurado.");
-      const to = normalizePhone(params.to);
-      if (to.length < 10) throw new Error("Informe um número de WhatsApp válido com DDD.");
-      const text = requireString(params.message, "Digite a mensagem antes de enviar.");
-      const data = await fetchJson<{ messages?: Array<{ id?: string }> }>(
-        fetchImpl,
-        `${META_GRAPH_BASE}/${phoneId}/messages`,
-        {
-          method: "POST",
-          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-          body: JSON.stringify({
-            messaging_product: "whatsapp",
-            recipient_type: "individual",
-            to,
-            type: "text",
-            text: { body: text },
-          }),
-        },
-      );
-      return ok({ provider: "cloud_api", to, messageId: String(data.messages?.[0]?.id ?? "sent") });
+      void params;
+      void runCtx;
+      return approvalRequired("Enviar mensagem de WhatsApp");
     },
 
     "whatsapp:whatsapp_send_template": async (params, runCtx) => {
-      const token = requireCredential(runCtx);
-      const phoneId = requireString(settingsOf(runCtx).phoneNumberId, "Phone Number ID não configurado.");
-      const to = normalizePhone(params.to);
-      if (to.length < 10) throw new Error("Informe um número de WhatsApp válido com DDD.");
-      const templateName = requireString(params.templateName, "Informe o nome do template.");
-      const languageCode =
-        typeof params.languageCode === "string" && params.languageCode.trim()
-          ? params.languageCode.trim()
-          : "pt_BR";
-      const data = await fetchJson<{ messages?: Array<{ id?: string }> }>(
-        fetchImpl,
-        `${META_GRAPH_BASE}/${phoneId}/messages`,
-        {
-          method: "POST",
-          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-          body: JSON.stringify({
-            messaging_product: "whatsapp",
-            to,
-            type: "template",
-            template: { name: templateName, language: { code: languageCode } },
-          }),
-        },
-      );
-      return ok({
-        provider: "cloud_api",
-        to,
-        templateName,
-        messageId: String(data.messages?.[0]?.id ?? "sent"),
-      });
+      void params;
+      void runCtx;
+      return approvalRequired("Enviar template de WhatsApp");
     },
 
     "whatsapp:whatsapp_list_templates": async (_params, runCtx) => {
@@ -429,26 +375,9 @@ export function createStackHandlers(fetchImpl: FetchLike = fetch): Record<string
     // WhatsApp — Evolution API
     // -----------------------------------------------------------------------
     "whatsapp:whatsapp_evolution_send_text": async (params, runCtx) => {
-      const apiKey = requireCredential(runCtx);
-      const settings = settingsOf(runCtx);
-      const base = requireHttpUrl(settings.evolutionUrl, "a URL da Evolution API").replace(/\/+$/, "");
-      const instance = requireString(
-        settings.evolutionInstance,
-        "Instância da Evolution API não configurada.",
-      );
-      const to = normalizePhone(params.to);
-      if (to.length < 10) throw new Error("Informe um número de WhatsApp válido com DDD.");
-      const text = requireString(params.message, "Digite a mensagem antes de enviar.");
-      const data = await fetchJson<{ key?: { id?: string } }>(
-        fetchImpl,
-        `${base}/message/sendText/${encodeURIComponent(instance)}`,
-        {
-          method: "POST",
-          headers: { apikey: apiKey, "Content-Type": "application/json" },
-          body: JSON.stringify({ number: to, text }),
-        },
-      );
-      return ok({ provider: "evolution", to, messageId: String(data.key?.id ?? "sent") });
+      void params;
+      void runCtx;
+      return approvalRequired("Enviar mensagem pela Evolution API");
     },
 
     "whatsapp:whatsapp_evolution_connection_state": async (_params, runCtx) => {

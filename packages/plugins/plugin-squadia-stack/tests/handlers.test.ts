@@ -130,49 +130,32 @@ describe("squadia stack handlers", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("publishes an Instagram post via container + publish", async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(jsonResponse({ id: "container-1" }))
-      .mockResolvedValueOnce(jsonResponse({ id: "media-1" }));
+  it("blocks direct Instagram publication from agent tools to prevent approval bypass", async () => {
+    const fetchMock = vi.fn();
     const handlers = createStackHandlers(fetchMock as unknown as typeof fetch);
-    const result = await handlers["instagram:instagram_publish_post"](
+    await expect(handlers["instagram:instagram_publish_post"](
       { imageUrl: "https://cdn.example.com/a.jpg", caption: "Oi" },
       ctx({ instagramAccountId: "ig_1" }),
-    );
-    expect(result.data).toEqual({ id: "media-1", creationId: "container-1" });
-    expect((fetchMock.mock.calls[0] as unknown as [string])[0]).toBe(`${META_GRAPH_BASE}/ig_1/media`);
-    expect((fetchMock.mock.calls[1] as unknown as [string])[0]).toBe(`${META_GRAPH_BASE}/ig_1/media_publish`);
+    )).rejects.toThrow(/Central de Aprovações/);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("sends WhatsApp Cloud text with Brazilian phone normalization", async () => {
-    const fetchMock = vi.fn(async () => jsonResponse({ messages: [{ id: "wamid.1" }] }));
+  it("blocks direct WhatsApp sends from agent tools to prevent approval bypass", async () => {
+    const fetchMock = vi.fn();
     const handlers = createStackHandlers(fetchMock as unknown as typeof fetch);
-    const result = await handlers["whatsapp:whatsapp_send_text"](
+    await expect(handlers["whatsapp:whatsapp_send_text"](
       { to: "(11) 99999-8888", message: "Olá" },
       ctx({ phoneNumberId: "pn1" }, "wa-token"),
-    );
-    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe(`${META_GRAPH_BASE}/pn1/messages`);
-    expect(JSON.parse(String(init.body))).toMatchObject({
-      to: "5511999998888",
-      type: "text",
-      text: { body: "Olá" },
-    });
-    expect(result.data).toEqual({ provider: "cloud_api", to: "5511999998888", messageId: "wamid.1" });
-  });
-
-  it("sends WhatsApp Evolution text with apikey header", async () => {
-    const fetchMock = vi.fn(async () => jsonResponse({ key: { id: "EVO1" } }));
-    const handlers = createStackHandlers(fetchMock as unknown as typeof fetch);
-    const result = await handlers["whatsapp:whatsapp_evolution_send_text"](
+    )).rejects.toThrow(/Central de Aprovações/);
+    await expect(handlers["whatsapp:whatsapp_send_template"](
+      { to: "(11) 99999-8888", templateName: "aviso" },
+      ctx({ phoneNumberId: "pn1" }, "wa-token"),
+    )).rejects.toThrow(/Central de Aprovações/);
+    await expect(handlers["whatsapp:whatsapp_evolution_send_text"](
       { to: "11999998888", message: "Oi" },
       ctx({ evolutionUrl: "https://evo.example.com/", evolutionInstance: "inst" }, "evo-key"),
-    );
-    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe("https://evo.example.com/message/sendText/inst");
-    expect((init.headers as Record<string, string>).apikey).toBe("evo-key");
-    expect(result.data).toEqual({ provider: "evolution", to: "5511999998888", messageId: "EVO1" });
+    )).rejects.toThrow(/Central de Aprovações/);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("returns provider error details as errors", async () => {
