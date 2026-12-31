@@ -237,8 +237,15 @@ export class NativeRunCoordinatorStore {
     const payloadDigest = sha256(canonicalPayload);
 
     return this.#db.transaction(async (tx) => {
+      // Project only the fields this path uses. A full heartbeat_runs row
+      // carries large JSON snapshots (for example context_snapshot); fetching
+      // and detoasting it on every streamed delta made event commits one to
+      // two orders of magnitude slower under reasoning bursts.
       const [run] = await tx
-        .select()
+        .select({
+          id: heartbeatRuns.id,
+          nextEventSeq: heartbeatRuns.nextEventSeq,
+        })
         .from(heartbeatRuns)
         .where(
           and(
@@ -258,7 +265,12 @@ export class NativeRunCoordinatorStore {
       if (!run) throw new Error("native_event_run_not_authorized");
 
       const [existing] = await tx
-        .select()
+        .select({
+          seq: heartbeatRunEvents.seq,
+          sourcePayloadSha256: heartbeatRunEvents.sourcePayloadSha256,
+          sourceInstanceId: heartbeatRunEvents.sourceInstanceId,
+          sourceSeq: heartbeatRunEvents.sourceSeq,
+        })
         .from(heartbeatRunEvents)
         .where(
           and(

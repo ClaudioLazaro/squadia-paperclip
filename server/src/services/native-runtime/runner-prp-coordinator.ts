@@ -285,8 +285,8 @@ export function runnerPrpCoordinator(
           if (event.eventType === "runtime_request.created") {
             await projectNativeRuntimeRequest({ db, binding: storeBinding, event });
           }
-          await nativeStore.reconcileTerminalEvent(event);
           if (event.eventType === "run.terminal") {
+            await nativeStore.reconcileTerminalEvent(event);
             const stored = await nativeStore.readCompletedRun();
             if (!stored) throw new Error("native_terminal_result_missing");
             completedRun = await withProviderSession(stored);
