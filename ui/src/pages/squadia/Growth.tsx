@@ -70,7 +70,39 @@ export function Results({ squadia: s, compact }: Props) {
   const [revision, refresh] = useState(0);
   const [mode, setMode] = useState<"campaigns" | "ads">("campaigns");
   const [objective, setObjective] = useState("");
+  const [pendingApprovals, setPendingApprovals] = useState<number | null>(null);
   const period = s.metaPeriod;
+  useEffect(() => {
+    const companyId = s.selectedCompanyId;
+    if (!compact || !companyId) {
+      setPendingApprovals(null);
+      return;
+    }
+    let live = true;
+    const readApprovals = async () => {
+      if (typeof api.get !== "function") return;
+      try {
+        const rows = await api.get<Array<{ status?: string }>>(
+          `/companies/${encodeURIComponent(companyId)}/approvals`,
+        );
+        if (!live) return;
+        const list = Array.isArray(rows) ? rows : [];
+        setPendingApprovals(
+          list.filter((row) => row.status === "pending" || row.status === "revision_requested").length,
+        );
+      } catch {
+        if (live) setPendingApprovals(null);
+      }
+    };
+    void readApprovals();
+    const id = window.setInterval(() => {
+      if (!document.hidden) void readApprovals();
+    }, 60000);
+    return () => {
+      live = false;
+      window.clearInterval(id);
+    };
+  }, [compact, s.selectedCompanyId, revision]);
   useEffect(() => {
     let live = true;
     setData(undefined);
@@ -117,6 +149,9 @@ export function Results({ squadia: s, compact }: Props) {
   const totals = data?.start ? data.totals : null;
   const pending = s.leads.filter((l) => l.status === "novo").length;
   const missing = s.leads.filter((l) => l.status === "ganho" && (!l.sale || l.sale.voidedAt)).length;
+  const confirmedSales = s.leads.filter((l) => l.status === "ganho" && l.sale && !l.sale.voidedAt);
+  const confirmedRevenue = confirmedSales.reduce((sum, lead) => sum + (lead.sale?.cents ?? 0), 0);
+  const activeCampaigns = s.metaCampaigns.filter((campaign) => campaign.status === "ACTIVE");
   const rows = data?.[mode].filter((r) => !objective || r.objective === objective) ?? [];
   const best = rows[0];
   const comparable =
@@ -129,21 +164,26 @@ export function Results({ squadia: s, compact }: Props) {
     best.roas !== rows[1]?.roas;
   const insights = s.metaInsights?.available && s.metaInsights.datePreset === period ? s.metaInsights : null;
   const needsProfile = !s.bizForm.isConfigured;
+  const hasApprovals = !needsProfile && (pendingApprovals ?? 0) > 0;
   const hasContacts = !s.leadError && pending + missing > 0;
   const action = needsProfile
     ? tr("Configurar meu negócio")
-    : hasContacts
-      ? tr("Ver contatos")
-      : tr("Planejar campanha");
+    : hasApprovals
+      ? tr("Revisar aprovações")
+      : hasContacts
+        ? tr("Ver contatos")
+        : tr("Planejar campanha");
   const heading = needsProfile
     ? tr("Vamos conhecer seu negócio?")
-    : missing && !s.leadError
-      ? tr("Confirme o valor das vendas")
-      : hasContacts
-        ? tr("Há novos contatos para atender")
-        : totals
-          ? tr("Seu desempenho no período")
-          : tr("Comece pela sua oferta");
+    : hasApprovals
+      ? tr("Há aprovações aguardando você")
+      : missing && !s.leadError
+        ? tr("Confirme o valor das vendas")
+        : hasContacts
+          ? tr("Há novos contatos para atender")
+          : totals
+            ? tr("Seu desempenho no período")
+            : tr("Comece pela sua oferta");
   return (
     <div className="space-y-4">
       {compact && (
@@ -153,6 +193,8 @@ export function Results({ squadia: s, compact }: Props) {
           <p className="text-sm">
             {needsProfile ? (
               tr("Informe sua oferta e o público para orientar a equipe.")
+            ) : hasApprovals ? (
+              tr("Revise o que aguarda sua decisão antes de publicar ou investir.")
             ) : hasContacts ? (
               <>
                 <span className="inline-block mr-4">
@@ -168,18 +210,57 @@ export function Results({ squadia: s, compact }: Props) {
               tr("Defina uma meta e peça uma proposta sem conectar contas nem iniciar gastos.")
             )}
           </p>
-          <div className="flex gap-2">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            {(
+              [
+                ["Aprovações pendentes", pendingApprovals === null ? "—" : pendingApprovals],
+                [
+                  "Campanhas ativas",
+                  !connected
+                    ? "—"
+                    : s.campaignError
+                      ? "—"
+                      : activeCampaigns.length,
+                ],
+                ["Clientes", s.leadError ? "—" : s.leads.length],
+                ["Vendas confirmadas", s.leadError ? "—" : confirmedSales.length],
+              ] as const
+            ).map(([label, value]) => (
+              <div key={label} className="rounded-lg border bg-card p-3">
+                <div className="text-xs text-muted-foreground">{tr(label)}</div>
+                <strong className="text-lg">{value}</strong>
+              </div>
+            ))}
+          </div>
+          {!needsProfile && !s.leadError && confirmedSales.length > 0 && (
+            <p className="text-sm text-muted-foreground">
+              {tr("Receita confirmada")} · {money(confirmedRevenue)}
+            </p>
+          )}
+          {!needsProfile && connected && comparable && best && (
+            <p className="text-sm">
+              <strong>{tr("Melhor campanha observada")}</strong> · {best.name} ·{" "}
+              {best.roas?.toLocaleString("pt-BR", {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              })}
+              ×
+            </p>
+          )}
+          <div className="flex flex-wrap gap-2">
             <Button
               onClick={() => {
                 if (needsProfile) {
                   s.setWizardStep(1);
                   s.setWizardOpen(true);
+                } else if (hasApprovals) {
+                  s.navigate("/approvals");
                 } else s.setTab(hasContacts ? "whatsapp" : "campanhas");
               }}
             >
               {action}
             </Button>
-            {hasContacts && !needsProfile && (
+            {!needsProfile && (hasContacts || hasApprovals) && (
               <Button variant="outline" onClick={() => s.setTab("campanhas")}>
                 {tr("Planejar campanha")}
               </Button>
@@ -450,7 +531,7 @@ export function Results({ squadia: s, compact }: Props) {
                                 totals,
                                 rows: rows.slice(0, 20),
                               }),
-                            "Head de Aquisição",
+                            "head-aquisicao",
                           )
                         }
                       >
@@ -719,7 +800,7 @@ export function Journey({ squadia: s }: Props) {
                         "Plano e materiais · " + plan.name,
                         "Prepare diagnóstico, estratégia, duas imagens, textos, página rastreável e plano de mensuração. Delegue à equipe. Não publique nem altere gastos. Dados do cliente: " +
                           brief,
-                        "CEO / Estrategista",
+                        "ceo-estrategista",
                         true,
                       );
                       if (issue) change({ issue });

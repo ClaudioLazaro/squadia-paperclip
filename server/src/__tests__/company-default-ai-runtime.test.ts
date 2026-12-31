@@ -17,8 +17,10 @@ import {
   toolConnections,
 } from "@paperclipai/db";
 import {
+  COMPANY_DEFAULT_AI_RUNTIME_DIAGNOSTIC_KEY,
   COMPANY_DEFAULT_AI_RUNTIME_MARKER_KEY,
   applyCompanyDefaultAiRuntime,
+  inspectCompanyDefaultAiRuntime,
   isAgentRuntimeUnconfigured,
   reconcileCompanyDefaultAiRuntimes,
   shouldApplyCompanyDefaultAiRuntime,
@@ -391,5 +393,74 @@ describe("agent creation inherits the company default AI runtime", () => {
     expect(explicitRes.status, JSON.stringify(explicitRes.body)).toBe(201);
     expect(explicitRes.body.adapterConfig).toMatchObject({ model: "claude-sonnet-5-5" });
     expect(explicitRes.body.runtimeConfig.aiConnection).toBeUndefined();
+  });
+});
+
+describe("company default AI runtime diagnostics and update inheritance", () => {
+  it("diagnoses disabled connections, preserves agent config, and clears the diagnostic when healthy again", async () => {
+    const f = await companyFixture();
+    const agentId = await insertAgent(f.companyId, { name: "Unconfigured specialist" });
+    expect((await reconcileCompanyDefaultAiRuntimes(db, { companyId: f.companyId })).updated).toBe(1);
+
+    await db.update(toolConnections).set({ enabled: false }).where(eq(toolConnections.id, f.connectionId));
+    const inspection = await inspectCompanyDefaultAiRuntime(db, f.companyId);
+    expect(inspection).toMatchObject({ status: "unavailable", code: "connection_disabled" });
+    const down = await reconcileCompanyDefaultAiRuntimes(db, { companyId: f.companyId });
+    expect(down).toMatchObject({ updated: 0, diagnosed: 1, errors: 0 });
+    const diagnosed = await getAgent(agentId);
+    expect(diagnosed.adapterConfig).toMatchObject({ model: "deepseek-flash" });
+    expect(diagnosed.metadata).toMatchObject({
+      [COMPANY_DEFAULT_AI_RUNTIME_DIAGNOSTIC_KEY]: {
+        state: "unavailable",
+        code: "connection_disabled",
+        message: "A conexão de IA está desabilitada ou inativa.",
+      },
+    });
+    // Idempotent while still broken.
+    expect((await reconcileCompanyDefaultAiRuntimes(db, { companyId: f.companyId })).diagnosed).toBe(0);
+
+    await db.update(toolConnections).set({ enabled: true }).where(eq(toolConnections.id, f.connectionId));
+    const back = await reconcileCompanyDefaultAiRuntimes(db, { companyId: f.companyId });
+    expect(back.updated).toBe(1);
+    const recovered = await getAgent(agentId);
+    expect((recovered.metadata as Record<string, unknown>)[COMPANY_DEFAULT_AI_RUNTIME_DIAGNOSTIC_KEY]).toBeUndefined();
+  });
+
+  it("serializes concurrent reconciliation without duplicating updates", async () => {
+    const f = await companyFixture();
+    await insertAgent(f.companyId, { name: "Unconfigured specialist" });
+    const results = await Promise.all([
+      reconcileCompanyDefaultAiRuntimes(db, { companyId: f.companyId }),
+      reconcileCompanyDefaultAiRuntimes(db, { companyId: f.companyId }),
+    ]);
+    expect(results.reduce((total, result) => total + result.updated, 0)).toBe(1);
+    expect(results.every((result) => result.errors === 0)).toBe(true);
+  });
+
+  it("applies the company default when an agent update leaves its runtime unconfigured", async () => {
+    const f = await companyFixture();
+    const agentId = await insertAgent(f.companyId, { name: "Unconfigured specialist" });
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      (req as any).actor = { type: "board", userId: f.userId, source: "session", isInstanceAdmin: true, companyIds: [f.companyId] };
+      next();
+    });
+    app.use("/api", agentRoutes(db));
+    app.use(errorHandler);
+
+    const response = await request(app)
+      .patch(`/api/agents/${agentId}`)
+      .send({ title: "Especialista atualizado" });
+    expect(response.status, JSON.stringify(response.body)).toBe(200);
+    expect(response.body.adapterConfig).toMatchObject({ model: "deepseek-flash" });
+    expect(response.body.runtimeConfig.aiConnection).toMatchObject({
+      mode: "shared",
+      connectionId: f.connectionId,
+      grantId: f.grantId,
+    });
+    expect(response.body.metadata).toMatchObject({
+      [COMPANY_DEFAULT_AI_RUNTIME_MARKER_KEY]: { source: "company_fast_response", model: "deepseek-flash" },
+    });
   });
 });

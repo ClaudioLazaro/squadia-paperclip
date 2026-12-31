@@ -10,6 +10,7 @@ import {
   saveReport,
   writeFileAtomic,
   recordError,
+  currentSquadiaCompanyId,
 } from "./storage.js";
 import { requireMeta, metaFetchJson } from "./providers.js";
 import { META_GRAPH_BASE } from "./types.js";
@@ -73,14 +74,21 @@ export function executive(data: Awaited<ReturnType<typeof fetchPerformance>>) {
       ),
   ].join(" · ");
 }
-let running = false,
-  nextCheck = 0;
+// Throttle and mutual exclusion are tracked per company so every workspace
+// gets its own monitoring pass instead of one company starving the others.
+const monitorState = new Map<string, { running: boolean; nextCheck: number }>();
 export async function monitor(now = Date.now()) {
-  if (running || now < nextCheck) return;
+  const scopeKey = currentSquadiaCompanyId() ?? "__legacy__";
+  let state = monitorState.get(scopeKey);
+  if (!state) {
+    state = { running: false, nextCheck: 0 };
+    monitorState.set(scopeKey, state);
+  }
+  if (state.running || now < state.nextCheck) return;
   const cfg = loadIntegrations();
   if (!cfg.meta.accessToken || !cfg.meta.adAccountId) return;
-  running = true;
-  nextCheck = now + 300000;
+  state.running = true;
+  state.nextCheck = now + 300000;
   try {
     const target = file();
     const current = rules();
@@ -147,6 +155,6 @@ export async function monitor(now = Date.now()) {
       );
     }
   } finally {
-    running = false;
+    state.running = false;
   }
 }

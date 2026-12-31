@@ -9,6 +9,7 @@ import { resolveNewAgentRunnerForCompany } from "./agent-runner-selection.js";
 import {
   applyCompanyDefaultAiRuntime,
   resolveCompanyDefaultAiRuntime,
+  shouldApplyCompanyDefaultAiRuntime,
 } from "./company-default-ai-runtime.js";
 import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
@@ -5790,16 +5791,15 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
           );
           const importedRuntimeConfig = sanitizeImportedAgentRuntimeConfig(manifestAgent.runtimeConfig, existingImportAgent?.runtimeConfig);
           const companyDefaultRuntime = await resolveCompanyDefaultAiRuntime(db, targetCompany.id);
+          const importAgentInput = {
+            adapterType: normalizedAdapter.adapterType,
+            adapterConfig: normalizedAdapter.adapterConfig,
+            runtimeConfig: importedRuntimeConfig,
+            metadata: manifestAgent.metadata,
+          };
           const inheritedRuntime = companyDefaultRuntime
-            ? applyCompanyDefaultAiRuntime(
-                {
-                  adapterType: normalizedAdapter.adapterType,
-                  adapterConfig: normalizedAdapter.adapterConfig,
-                  runtimeConfig: importedRuntimeConfig,
-                  metadata: manifestAgent.metadata,
-                },
-                companyDefaultRuntime,
-              )
+            && shouldApplyCompanyDefaultAiRuntime(importAgentInput)
+            ? applyCompanyDefaultAiRuntime(importAgentInput, companyDefaultRuntime)
             : null;
           const patch = {
             name: planAgent.plannedName,

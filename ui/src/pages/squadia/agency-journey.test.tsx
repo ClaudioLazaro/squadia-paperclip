@@ -78,8 +78,10 @@ describe("SquadIA agency journeys", () => {
       "Social Media",
       "Dev / Automações",
     ]));
+    const agentKeys = SPECIALISTS.map((specialist) => specialist.slug);
     for (const playbook of QUICK_PLAYBOOKS) {
       expect(agentNames).toContain(playbook.agentName);
+      expect(agentKeys).toContain(playbook.agentKey);
     }
     const html = renderToStaticMarkup(
       <TodayTab squadia={fixture({ openAgentChat: vi.fn(), handleDispatchPlaybook: vi.fn() })} />,

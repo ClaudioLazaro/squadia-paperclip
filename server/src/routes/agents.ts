@@ -73,6 +73,7 @@ import {
   applyCompanyDefaultAiRuntime,
   isAgentRuntimeUnconfigured,
   resolveCompanyDefaultAiRuntime,
+  shouldApplyCompanyDefaultAiRuntime,
 } from "../services/company-default-ai-runtime.js";
 import { assertAiConnectionCreateAccess, canInstallSharedAiConnectionForNewAgent, canManageAiConnections, responsibleUserForAiRequest } from "./ai-connections.js";
 import { isAiConnectionCompatible } from "@paperclipai/shared";
@@ -6634,7 +6635,7 @@ function inlineAgentFileMimeType(filename: string): string | null {
         adapterConfig: patchData.adapterConfig,
       }, existing, requestedAdapterType, existing.adapterType);
     }
-    const nextAiConfig = (patchData.adapterConfig ?? existing.adapterConfig) as Record<string, unknown>;
+    let nextAiConfig = (patchData.adapterConfig ?? existing.adapterConfig) as Record<string, unknown>;
     if (
       isProviderApiPlacementAgent({
         adapterType: requestedAdapterType,
@@ -6656,6 +6657,35 @@ function inlineAgentFileMimeType(filename: string): string | null {
         && (existingBinding.mode === "router" || isAiConnectionCompatible(existingBinding,
           requestedAdapterType, nextAiConfig.model, nextAiConfig.provider, nextAiConfig.acpxAgent))) {
         requestedRuntimeConfig.aiConnection = existingBinding;
+      }
+    }
+    const effectiveAiRuntimeConfig = requestedRuntimeConfig ?? existing.runtimeConfig;
+    const effectiveAiMetadata = patchData.metadata !== undefined ? patchData.metadata : existing.metadata;
+    if (
+      !isAgentSetupDraft(existing)
+      && !(asRecord(effectiveAiRuntimeConfig)?.aiConnection)
+      && shouldApplyCompanyDefaultAiRuntime({
+        adapterType: requestedAdapterType,
+        adapterConfig: nextAiConfig,
+        runtimeConfig: effectiveAiRuntimeConfig,
+        metadata: effectiveAiMetadata,
+      })
+    ) {
+      const companyDefaultRuntime = await resolveCompanyDefaultAiRuntime(db, existing.companyId);
+      if (companyDefaultRuntime) {
+        const applied = applyCompanyDefaultAiRuntime({
+          adapterType: requestedAdapterType,
+          adapterConfig: nextAiConfig,
+          runtimeConfig: effectiveAiRuntimeConfig,
+          metadata: effectiveAiMetadata,
+        }, companyDefaultRuntime);
+        if (applied) {
+          patchData.adapterConfig = applied.adapterConfig;
+          nextAiConfig = applied.adapterConfig;
+          requestedRuntimeConfig = applied.runtimeConfig;
+          patchData.runtimeConfig = applied.runtimeConfig;
+          patchData.metadata = applied.metadata;
+        }
       }
     }
     if (!requestedRuntimeConfig?.aiConnection && !existing.runtimeConfig.aiConnection

@@ -2,6 +2,8 @@ import { executive } from "./monitor.js";
 import {fetchPerformance} from "./media-plan.js";
 import { spawn } from "node:child_process";
 import type { Request, Response, Router } from "express";
+import { desc, eq } from "drizzle-orm";
+import { heartbeatRuns, type Db } from "@paperclipai/db";
 import { SquadiaError, asSquadiaError, requireHttpUrl, sendError } from "./errors.js";
 import {
   fetchGa4Summary,
@@ -42,11 +44,15 @@ import {
   loadLeads,
   loadReports,
   loadSchedules,
+  currentSquadiaCompanyId,
+  findCompanyIdByLeadKey,
   newId,
   readRecentAudit,
   recordError,
   resolveSquadiaContextDir,
+  resolveSquadiaBaseDataDir,
   resolveSquadiaDataDir,
+  runWithSquadiaCompany,
   saveBusinessContext,
   saveIntegrations,
   saveReport,
@@ -156,7 +162,84 @@ function formatBRL(value: number): string {
   );
 }
 
-export function registerCoreRoutes(router: Router): void {
+interface CompanyRunSummary {
+  total: number;
+  succeeded: number;
+  failed: number;
+  interrupted: number;
+  timedOut: number;
+  cancelled: number;
+  active: number;
+  failureRate: number | null;
+  avgDurationSeconds: number | null;
+  latestRunAt: string | null;
+}
+
+async function summarizeCompanyRuns(db: Db, companyId: string): Promise<CompanyRunSummary | null> {
+  try {
+    const rows = await db
+      .select({
+        status: heartbeatRuns.status,
+        startedAt: heartbeatRuns.startedAt,
+        finishedAt: heartbeatRuns.finishedAt,
+      })
+      .from(heartbeatRuns)
+      .where(eq(heartbeatRuns.companyId, companyId))
+      .orderBy(desc(heartbeatRuns.startedAt))
+      .limit(200);
+    const summary: CompanyRunSummary = {
+      total: rows.length,
+      succeeded: 0,
+      failed: 0,
+      interrupted: 0,
+      timedOut: 0,
+      cancelled: 0,
+      active: 0,
+      failureRate: null,
+      avgDurationSeconds: null,
+      latestRunAt: null,
+    };
+    let durationSamples = 0;
+    let durationSeconds = 0;
+    for (const row of rows) {
+      const started = row.startedAt ? new Date(row.startedAt).getTime() : null;
+      if (started && Number.isFinite(started) && !summary.latestRunAt) {
+        summary.latestRunAt = new Date(started).toISOString();
+      }
+      switch (row.status) {
+        case "succeeded": summary.succeeded += 1; break;
+        case "failed": summary.failed += 1; break;
+        case "interrupted": summary.interrupted += 1; break;
+        case "timed_out": summary.timedOut += 1; break;
+        case "cancelled": summary.cancelled += 1; break;
+        case "running":
+        case "queued":
+        case "scheduled_retry": summary.active += 1; break;
+        default: break;
+      }
+      if (started && row.finishedAt) {
+        const finished = new Date(row.finishedAt).getTime();
+        if (Number.isFinite(finished) && finished >= started) {
+          durationSeconds += (finished - started) / 1000;
+          durationSamples += 1;
+        }
+      }
+    }
+    const terminal = summary.succeeded + summary.failed + summary.interrupted + summary.timedOut + summary.cancelled;
+    const unsuccessful = summary.failed + summary.interrupted + summary.timedOut;
+    summary.failureRate = terminal > 0 ? unsuccessful / terminal : null;
+    summary.avgDurationSeconds = durationSamples > 0 ? Math.round(durationSeconds / durationSamples) : null;
+    return summary;
+  } catch {
+    // Diagnostics must stay available even if a partial schema/host cannot query runs.
+    return null;
+  }
+}
+
+export function registerCoreRoutes(
+  router: Router,
+  options: { allowLegacyWebhook?: boolean; db?: Db } = {},
+): void {
   router.get("/state", (_req: Request, res: Response) => {
     try {
       const cfg = loadIntegrations();
@@ -197,7 +280,7 @@ export function registerCoreRoutes(router: Router): void {
         // Keep the Paperclip plugin connections (Meta Ads/Instagram/WhatsApp) in
         // sync with what the Wizard/Connections tab just saved.
         try {
-          await syncStackPluginConnections({ force: true });
+          await syncStackPluginConnections({ force: true, companyId: currentSquadiaCompanyId() });
         } catch (err) {
           recordError("plugin-sync", err);
         }
@@ -215,7 +298,7 @@ export function registerCoreRoutes(router: Router): void {
   router.post("/plugin/sync", async (req: Request, res: Response) => {
     try {
       const force = Boolean((req.body ?? {}).force);
-      const result = await syncStackPluginConnections({ force });
+      const result = await syncStackPluginConnections({ force, companyId: currentSquadiaCompanyId() });
       res.json(result);
     } catch (err) {
       sendError(res, err);
@@ -247,9 +330,13 @@ export function registerCoreRoutes(router: Router): void {
     }
   });
 
-  router.get("/diagnostics", (_req: Request, res: Response) => {
+  router.get("/diagnostics", async (_req: Request, res: Response) => {
     try {
       const cfg = loadIntegrations();
+      const companyId = currentSquadiaCompanyId();
+      const runs = options.db && companyId
+        ? await summarizeCompanyRuns(options.db, companyId)
+        : null;
       res.json({
         app: {
           version: process.env.SQUADIA_APP_VERSION?.trim() || "1.0.0",
@@ -270,6 +357,7 @@ export function registerCoreRoutes(router: Router): void {
         },
         recentErrors: getRecentErrors(),
         recentAudit: readRecentAudit(15),
+        runs,
       });
     } catch (err) {
       sendError(res, err);
@@ -340,23 +428,36 @@ export function registerCoreRoutes(router: Router): void {
     }
   });
 
-  // Public intake webhook — authenticated by the shared key, not the session token.
+  // Public intake webhook — authenticated by the company's shared key, not the session token.
   router.post("/webhooks/lead", (req: Request, res: Response) => {
-    try {
-      const cfg = loadIntegrations();
-      const expected = cfg.webhooks.leadKey.trim();
-      if (!expected) throw new SquadiaError(400, "Webhook de leads não configurado.");
-      const provided = String(req.query.key ?? req.get("x-squadia-key") ?? "").trim();
-      if (!provided || !timingSafeEquals(provided, expected)) {
-        throw new SquadiaError(401, "Chave de webhook inválida.");
+    const handle = () => {
+      try {
+        const cfg = loadIntegrations();
+        const expected = cfg.webhooks.leadKey.trim();
+        if (!expected) throw new SquadiaError(400, "Webhook de leads não configurado.");
+        const provided = String(req.query.key ?? req.get("x-squadia-key") ?? "").trim();
+        if (!provided || !timingSafeEquals(provided, expected)) {
+          throw new SquadiaError(401, "Chave de webhook inválida.");
+        }
+        const input = parseBody(leadInputSchema, req.body);
+        const lead = createLead({ ...input, source: input.source || "webhook" });
+        appendAudit("lead.webhook", { id: lead.id, source: lead.source });
+        res.status(201).json({ ok: true, id: lead.id });
+      } catch (err) {
+        sendError(res, err);
       }
-      const input = parseBody(leadInputSchema, req.body);
-      const lead = createLead({ ...input, source: input.source || "webhook" });
-      appendAudit("lead.webhook", { id: lead.id, source: lead.source });
-      res.status(201).json({ ok: true, id: lead.id });
-    } catch (err) {
-      sendError(res, err);
+    };
+    const provided = String(req.query.key ?? req.get("x-squadia-key") ?? "").trim();
+    const companyId = provided ? findCompanyIdByLeadKey(provided, resolveSquadiaBaseDataDir()) : null;
+    if (companyId) {
+      runWithSquadiaCompany(companyId, handle, { singleCompany: false });
+      return;
     }
+    if (options.allowLegacyWebhook) {
+      handle();
+      return;
+    }
+    res.status(401).json({ error: "Chave de webhook inválida." });
   });
 
   // -------------------------------------------------------------------------

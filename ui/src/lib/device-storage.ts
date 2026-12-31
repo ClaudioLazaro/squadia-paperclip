@@ -35,5 +35,6 @@ export const DEVICE_STORAGE_KEYS = {
   designSidebarWidth: "paperclip.design-proposal.sidebar-width",
   designPropertiesPaneWidth: "paperclip.design-proposal.properties-pane-width",
   outageSimulator: "paperclipSimulateOutage",
+  squadiaUiMode: "squadia.ui.mode",
   selectionDebug: "paperclipDebugSelection",
 } as const;

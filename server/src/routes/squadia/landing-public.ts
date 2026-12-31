@@ -1,14 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
 import { appendFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { copyFileSync, existsSync, mkdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { agents } from "@paperclipai/db";
-import type { Request, Response, Router } from "express";
+import type { NextFunction, Request, Response, Router } from "express";
 import { issueService } from "../../services/issues.js";
 import { SquadiaError, sendError } from "./errors.js";
-import { appendAudit, createLead } from "./storage.js";
+import { appendAudit, createLead, currentSquadiaCompanyId, runWithSquadiaCompany } from "./storage.js";
 import { countLandingLeads, finishLandingLead, reserveLandingLead } from "./landing-lead-store.js";
 
 /**
@@ -171,12 +172,40 @@ async function loadSiteMeta(slug: string): Promise<SiteMeta | null> {
   }
 }
 
-function leadsFile(slug: string): string {
-  return path.join(resolveCreativeDataDir(), "landing-leads", `${slug}.json`);
+function safeCompanySegment(companyId: string): string {
+  return /^[0-9a-f-]{8,64}$/i.test(companyId) ? companyId : "_unassigned";
 }
 
-function eventsFile(slug: string): string {
-  return path.join(resolveCreativeDataDir(), "landing-events", `${slug}.jsonl`);
+/**
+ * Rich lead/event files are stored per owning company. The previous global
+ * layout is migrated lazily for the site's declared company only, so legacy
+ * data is never blindly assigned when a slug history could be ambiguous.
+ */
+function leadsFileScoped(companyId: string, slug: string): string {
+  const dir = path.join(resolveCreativeDataDir(), "companies", safeCompanySegment(companyId), "landing-leads");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const target = path.join(dir, `${slug}.json`);
+  const legacy = path.join(resolveCreativeDataDir(), "landing-leads", `${slug}.json`);
+  if (!existsSync(target) && existsSync(legacy)) {
+    try {
+      copyFileSync(legacy, target);
+      if (existsSync(legacy + ".sqlite")) copyFileSync(legacy + ".sqlite", target + ".sqlite");
+    } catch { /* lazy copy is best-effort */ }
+  }
+  return target;
+}
+
+function eventsFileScoped(companyId: string, slug: string): string {
+  const dir = path.join(resolveCreativeDataDir(), "companies", safeCompanySegment(companyId), "landing-events");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const target = path.join(dir, `${slug}.jsonl`);
+  const legacy = path.join(resolveCreativeDataDir(), "landing-events", `${slug}.jsonl`);
+  if (!existsSync(target) && existsSync(legacy)) {
+    try {
+      copyFileSync(legacy, target);
+    } catch { /* lazy copy is best-effort */ }
+  }
+  return target;
 }
 
 // ---------------------------------------------------------------------------
@@ -369,37 +398,42 @@ async function handleLead(req: Request, res: Response, db?: Db): Promise<void> {
     crmLeadId: null as string | null,
   };
 
-  const file = leadsFile(slug);
+  const file = leadsFileScoped(meta.companyId, slug);
   if (!reserveLandingLead(file, record)) {
     res.status(200).json({ ok: true, id: leadId, duplicate: true });
     return;
   }
 
-  // 1) SquadIA CRM inbox (existing squadia-leads.json store + audit log)
+  // 1) SquadIA CRM inbox, scoped to the owning company.
   let crmLeadId: string | null = null;
-  try {
-    const summaryParts = [
-      message,
-      utm.utm_source ? `origem: ${utm.utm_source}${utm.utm_medium ? `/${utm.utm_medium}` : ""}` : "",
-      utm.utm_campaign ? `campanha: ${utm.utm_campaign}` : "",
-      variant ? `variante A/B: ${variant}` : "",
-    ].filter(Boolean);
-    const crmLead = createLead({
-      name,
-      email,
-      phone,
-      attribution: {
-        channel: utm.utm_source, page: slug, campaignId: utm.utm_campaign,
-        adSetId: utm.utm_term, adId: utm.utm_content, variant: variant ?? undefined,
-      },
-      source: `landing:${slug}`,
-      message: summaryParts.join(" · ").slice(0, 1000),
-    });
-    crmLeadId = crmLead.id;
-    record.crmLeadId = crmLeadId;
-    appendAudit("landing.lead", { id: leadId, siteSlug: slug, source: `landing:${slug}`, crmLeadId });
-  } catch {
-    // CRM inbox write failure must not lose the lead: it is still stored in the rich lead log.
+  const companyId = asString(meta.companyId);
+  if (companyId) {
+    try {
+      const summaryParts = [
+        message,
+        utm.utm_source ? `origem: ${utm.utm_source}${utm.utm_medium ? `/${utm.utm_medium}` : ""}` : "",
+        utm.utm_campaign ? `campanha: ${utm.utm_campaign}` : "",
+        variant ? `variante A/B: ${variant}` : "",
+      ].filter(Boolean);
+      crmLeadId = runWithSquadiaCompany(companyId, () => {
+        const crmLead = createLead({
+          name,
+          email,
+          phone,
+          attribution: {
+            channel: utm.utm_source, page: slug, campaignId: utm.utm_campaign,
+            adSetId: utm.utm_term, adId: utm.utm_content, variant: variant ?? undefined,
+          },
+          source: `landing:${slug}`,
+          message: summaryParts.join(" · ").slice(0, 1000),
+        });
+        appendAudit("landing.lead", { id: leadId, siteSlug: slug, source: `landing:${slug}`, crmLeadId: crmLead.id });
+        return crmLead.id;
+      });
+      record.crmLeadId = crmLeadId;
+    } catch {
+      // CRM inbox write failure must not lose the lead: it is still stored in the rich lead log.
+    }
   }
 
   // 2) Webhook / CRM / CDP forwarding (from site metadata configured on the landing doc)
@@ -531,7 +565,7 @@ async function handleEvent(req: Request, res: Response): Promise<void> {
     utm,
     sessionId: asString(rawBody.sessionId).slice(0, 64) || null,
   };
-  const file = eventsFile(slug);
+  const file = eventsFileScoped(meta.companyId, slug);
   await mkdir(path.dirname(file), { recursive: true });
   const info = await stat(file).catch(() => null);
   if (info && info.size > MAX_EVENTS_FILE_BYTES) {
@@ -556,41 +590,20 @@ async function handleEvent(req: Request, res: Response): Promise<void> {
 // ---------------------------------------------------------------------------
 
 export function registerLandingPublicRoutes(router: Router, db?: Db): void {
-  // Read-only internal helper for the Studio UI: published site summary (no credentials/logs).
-  router.get("/creative/landing/sites/:slug/summary", async (req: Request, res: Response) => {
-    try {
-      const slug = String(req.params.slug ?? "").toLowerCase();
-      if (!SLUG_RE.test(slug)) throw new SquadiaError(400, "Identificador de site inválido.");
-      const meta = await loadSiteMeta(slug);
-      if (!meta) throw new SquadiaError(404, "Site publicado não encontrado.");
-      const leadCount = countLandingLeads(leadsFile(slug));
-      const eventsRaw = await readFile(eventsFile(slug), "utf8").catch(() => "");
-      const eventLines = eventsRaw.split(/\r?\n/).filter(Boolean);
-      const eventCounts: Record<string, number> = {};
-      for (const line of eventLines) {
-        try {
-          const parsed = asRecord(JSON.parse(line));
-          const name = asString(parsed.event);
-          if (name) eventCounts[name] = (eventCounts[name] ?? 0) + 1;
-        } catch { /* skip */ }
-      }
-      res.json({
-        site: { slug: meta.slug, name: meta.name, companyId: meta.companyId, projectId: meta.projectId, projectVersion: meta.projectVersion ?? null, publishedAt: meta.publishedAt ?? null, sourceHash: meta.sourceHash ?? null, url: `/api/squadia/creative/landing/sites/${slug}/` },
-        leads: leadCount,
-        events: { total: eventLines.length, counts: eventCounts },
-      });
-    } catch (err) {
-      sendError(res, err);
-    }
-  });
   // GET /creative/landing/sites/:slug and /:slug/<file>
-  router.get(/^\/creative\/landing\/sites\/([a-z0-9][a-z0-9-]{1,80})(?:\/(.*))?$/i, async (req: Request, res: Response) => {
+  router.get(/^\/creative\/landing\/sites\/([a-z0-9][a-z0-9-]{1,80})(?:\/(.*))?$/i, async (req: Request, res: Response, next: NextFunction) => {
     try {
       const params = req.params as unknown as Record<string, string>;
       const slug = String(params["0"] ?? "").toLowerCase();
       if (!SLUG_RE.test(slug)) throw new SquadiaError(400, "Identificador de site inválido.");
       let rel = params["1"] ?? "";
       try { rel = decodeURIComponent(rel); } catch { /* keep raw */ }
+      // `/summary` belongs to the protected Studio route registered after the
+      // session guard, never to the public static file handler.
+      if (rel === "summary") {
+        next();
+        return;
+      }
       // Directory URL without trailing slash: redirect so relative assets resolve.
       const rawUrl = req.originalUrl.split("?")[0] ?? "";
       if (!rel && !rawUrl.endsWith("/")) {
@@ -639,6 +652,45 @@ export function registerLandingPublicRoutes(router: Router, db?: Db): void {
     }
   });
 
+}
+
+
+/**
+ * Protected summary endpoint. Must be registered after the SquadIA session
+ * guard and company context middleware so counts/owner metadata cannot be read
+ * anonymously or across companies.
+ */
+export function registerLandingSummaryRoutes(router: Router): void {
+  router.get("/creative/landing/sites/:slug/summary", async (req: Request, res: Response) => {
+    try {
+      const slug = String(req.params.slug ?? "").toLowerCase();
+      if (!SLUG_RE.test(slug)) throw new SquadiaError(400, "Identificador de site inválido.");
+      const meta = await loadSiteMeta(slug);
+      if (!meta) throw new SquadiaError(404, "Site publicado não encontrado.");
+      const scopedCompanyId = currentSquadiaCompanyId();
+      if (scopedCompanyId && meta.companyId !== scopedCompanyId) {
+        throw new SquadiaError(404, "Site publicado não encontrado.");
+      }
+      const leadCount = countLandingLeads(leadsFileScoped(meta.companyId, slug));
+      const eventsRaw = await readFile(eventsFileScoped(meta.companyId, slug), "utf8").catch(() => "");
+      const eventLines = eventsRaw.split(/\r?\n/).filter(Boolean);
+      const eventCounts: Record<string, number> = {};
+      for (const line of eventLines) {
+        try {
+          const parsed = asRecord(JSON.parse(line));
+          const name = asString(parsed.event);
+          if (name) eventCounts[name] = (eventCounts[name] ?? 0) + 1;
+        } catch { /* skip */ }
+      }
+      res.json({
+        site: { slug: meta.slug, name: meta.name, companyId: meta.companyId, projectId: meta.projectId, projectVersion: meta.projectVersion ?? null, publishedAt: meta.publishedAt ?? null, sourceHash: meta.sourceHash ?? null, url: `/api/squadia/creative/landing/sites/${slug}/` },
+        leads: leadCount,
+        events: { total: eventLines.length, counts: eventCounts },
+      });
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
 }
 
 // Expose helpers for tests (read-only helpers, no route side effects).

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fetchJson } from "./errors.js";
 import { normalizeAdAccountId } from "./providers.js";
-import { appendAudit, loadIntegrations, recordError, resolveSquadiaDataDir } from "./storage.js";
+import { appendAudit, loadIntegrations, recordError, resolveSquadiaBaseDataDir } from "./storage.js";
 import type { IntegrationsConfig } from "./types.js";
 
 /**
@@ -65,7 +65,7 @@ function localBaseUrl(): string | null {
 
 function readCompanyIdFromMarker(): string | null {
   try {
-    const raw = fs.readFileSync(path.join(resolveSquadiaDataDir(), ".squadia-seeded-v1"), "utf-8");
+    const raw = fs.readFileSync(path.join(resolveSquadiaBaseDataDir(), ".squadia-seeded-v1"), "utf-8");
     const parsed = JSON.parse(raw) as { company?: { id?: string } };
     const id = parsed?.company?.id;
     return typeof id === "string" && id.trim() ? id.trim() : null;
@@ -376,7 +376,7 @@ async function syncCreativeEngineAccess(
  * settings on the existing connection).
  */
 export async function syncStackPluginConnections(
-  options: { force?: boolean } = {},
+  options: { force?: boolean; companyId?: string | null } = {},
 ): Promise<StackSyncResult> {
   const result: StackSyncResult = { ok: true, synced: [], errors: [] };
   const base = localBaseUrl();
@@ -389,7 +389,7 @@ export async function syncStackPluginConnections(
     const plugins = extractList(
       await fetchJson(`${base}/api/plugins`, {}, { label: "Paperclip" }),
     );
-    const companyId = await resolveCompanyId(base);
+    const companyId = options.companyId?.trim() || await resolveCompanyId(base);
     if (companyId) {
       try {
         result.creative = await syncCreativeEngineAccess(base, companyId, plugins);

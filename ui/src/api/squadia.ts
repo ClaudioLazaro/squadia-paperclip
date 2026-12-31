@@ -12,6 +12,12 @@ const TOKEN_QUERY_PARAM = "__squadia_token";
 const TOKEN_STORAGE_KEY = "squadia.sessionToken";
 
 let memoryToken = "";
+let currentCompanyId = "";
+
+/** Sets the company scope sent on every SquadIA request (isolated per company). */
+export function setSquadiaCompanyId(companyId: string | null | undefined): void {
+  currentCompanyId = (companyId ?? "").trim();
+}
 
 /**
  * Reads the per-launch token from the URL on every call. Tauri can navigate to
@@ -72,6 +78,7 @@ export async function squadiaRequest<T>(method: string, path: string, body?: unk
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const token = getSquadiaSessionToken();
   if (token) headers["x-squadia-token"] = token;
+  if (currentCompanyId) headers["x-squadia-company-id"] = currentCompanyId;
 
   let res: Response;
   try {
@@ -298,6 +305,18 @@ export interface SquadiaDiagnostics {
   counts: { leads: number; schedules: number; reports: number };
   recentErrors: RecentError[];
   recentAudit: AuditEntry[];
+  runs?: {
+    total: number;
+    succeeded: number;
+    failed: number;
+    interrupted: number;
+    timedOut: number;
+    cancelled: number;
+    active: number;
+    failureRate: number | null;
+    avgDurationSeconds: number | null;
+    latestRunAt: string | null;
+  } | null;
 }
 
 export interface LeadInput {

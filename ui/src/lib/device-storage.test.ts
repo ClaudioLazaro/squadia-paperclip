@@ -32,6 +32,7 @@ const OWNERS: Record<keyof typeof DEVICE_STORAGE_KEYS, string[]> = {
   designSidebarWidth: ["../storybook/support/DesignPageShell.tsx"],
   designPropertiesPaneWidth: ["components/PropertiesPanel.tsx"],
   outageSimulator: ["api/client.ts"],
+  squadiaUiMode: ["components/Sidebar.tsx"],
   selectionDebug: ["lib/document-annotation-debug.ts"],
 };
 

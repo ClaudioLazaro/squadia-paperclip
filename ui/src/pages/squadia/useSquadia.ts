@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { api } from "@/api/client";
 import {
+  setSquadiaCompanyId,
   squadiaApi,
   type GoogleCampaign,
   type Lead,
@@ -15,11 +16,18 @@ import {
   type WhatsAppTemplate,
 } from "@/api/squadia";
 import { useCompany } from "@/context/CompanyContext";
-import { useNavigate } from "@/lib/router";
+import { useLocation, useNavigate } from "@/lib/router";
 import { EMPTY_CONTEXT, type AgencyTab } from "./constants";
-import { findAgentByTarget, type RoutingAgent } from "./agent-routing";
+import { findAgentByTarget, isAgentUnavailable, type RoutingAgent } from "./agent-routing";
 
 export type OAuthKind = "google_ads" | "ga4" | "meta";
+
+const AGENCY_TABS: readonly AgencyTab[] = ["hoje", "agencia", "campanhas", "whatsapp", "resultados", "conexoes"];
+
+function tabFromSearch(search: string): AgencyTab | null {
+  const raw = new URLSearchParams(search).get("tab");
+  return raw && (AGENCY_TABS as readonly string[]).includes(raw) ? (raw as AgencyTab) : null;
+}
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -32,15 +40,36 @@ function toLocalInputValue(date: Date): string {
 
 export function useSquadia() {
   const navigate = useNavigate();
+  const location = useLocation();
   const { selectedCompanyId } = useCompany();
 
   const [loading, setLoading] = useState(true);
   const [state, setState] = useState<SquadiaState | null>(null);
   const [wizardOpen, setWizardOpen] = useState(false);
   const [wizardStep, setWizardStep] = useState<1 | 2 | 3>(1);
-  const [tab, setTab] = useState<AgencyTab>("hoje");
+  const [tab, setTabState] = useState<AgencyTab>(() => tabFromSearch(location.search) ?? "hoje");
   const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const noticeTimer = useRef<number | null>(null);
+  const onAgencyPage = /\/squadia\/?$/.test(location.pathname);
+
+  // Sidebar links navigate with `?tab=`; keep the visible tab in sync without
+  // remounting the controller or losing form drafts.
+  useEffect(() => {
+    if (!onAgencyPage) return;
+    const requested = tabFromSearch(location.search);
+    if (requested) setTabState(requested);
+  }, [location.search, onAgencyPage]);
+
+  const setTab = useCallback(
+    (next: AgencyTab) => {
+      setTabState(next);
+      if (!onAgencyPage) return;
+      const params = new URLSearchParams(location.search);
+      params.set("tab", next);
+      navigate({ search: `?${params.toString()}` }, { replace: true });
+    },
+    [location.search, navigate, onAgencyPage],
+  );
 
   const [bizForm, setBizForm] = useState<SquadiaBusinessContext>(EMPTY_CONTEXT);
   const [savingContext, setSavingContext] = useState(false);
@@ -244,8 +273,10 @@ export function useSquadia() {
   );
 
   useEffect(() => {
+    setSquadiaCompanyId(selectedCompanyId);
+    setLoading(true);
     void loadState(true);
-  }, [loadState]);
+  }, [selectedCompanyId, loadState]);
 
   useEffect(() => {
     if (state?.integrationsStatus.metaConfigured) {
@@ -557,8 +588,13 @@ export function useSquadia() {
       const found = findAgentByTarget(agents, agentTarget);
       if (!found)
         throw new Error(
-          `Especialista "${agentTarget}" indisponível. Confira a equipe em Minha agência antes de tentar novamente.`,
+          `Especialista "${agentTarget}" indisponível ou ambíguo. Confira a equipe em Minha agência antes de tentar novamente.`,
         );
+      if (isAgentUnavailable(found)) {
+        throw new Error(
+          `Especialista "${found.name}" está pausado ou indisponível. Retome-o em Agentes antes de enviar novas demandas.`,
+        );
+      }
 
       const created = await api.post<{ id: string; identifier?: string }>(
         `/companies/${selectedCompanyId}/issues`,

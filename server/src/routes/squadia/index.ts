@@ -4,9 +4,10 @@ import { registerCoreRoutes } from "./routes-core.js";
 import { registerMarketingRoutes } from "./routes-marketing.js";
 import { registerOAuthRoutes, timingSafeEquals } from "./routes-oauth.js";
 import { registerStudioRoutes } from "./routes-studio.js";
-import { registerLandingPublicRoutes } from "./landing-public.js";
+import { registerLandingPublicRoutes, registerLandingSummaryRoutes } from "./landing-public.js";
 import { startScheduler } from "./scheduler.js";
 import { syncProcessEnvFromIntegrations } from "./storage.js";
+import { squadiaCompanyContextMiddleware } from "./company-context.js";
 
 /** Routes that are authenticated by their own mechanism (OAuth state / webhook key). */
 const PUBLIC_PATHS = new Set([
@@ -57,17 +58,21 @@ function sessionTokenGuard(req: Request, res: Response, next: NextFunction): voi
 
 export function squadiaRoutes(db?: Db) {
   const router = Router();
-  // Make stored integration credentials available to agent child processes
-  // (in memory only — no plaintext .env is written by default).
-  syncProcessEnvFromIntegrations();
+  // Legacy unscoped mode (tests/CLI without a database) keeps the old env sync.
+  // Company-scoped requests never copy one company's credentials into process.env.
+  if (!db) syncProcessEnvFromIntegrations();
   // Public locally-published landing pages + lead/event intake must bypass the session guard.
   registerLandingPublicRoutes(router, db);
   router.use(sessionTokenGuard);
-  registerCoreRoutes(router);
+  if (db) {
+    router.use(squadiaCompanyContextMiddleware(db));
+  }
+  registerLandingSummaryRoutes(router);
+  registerCoreRoutes(router, { allowLegacyWebhook: !db, db });
   registerOAuthRoutes(router);
   registerMarketingRoutes(router);
   registerStudioRoutes(router, db);
-  startScheduler();
+  startScheduler(db);
   return router;
 }
 
